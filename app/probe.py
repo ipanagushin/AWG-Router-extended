@@ -1,5 +1,5 @@
 """Проверка выхода. Запускается внутри сети контейнера Amnezia:
-    nsenter -t PID -n -- python3 probe.py <fwmark> [--udp] [имя=IP ...]
+    nsenter -t PID -n -- python3 probe.py <fwmark> [--interface IFACE] [--udp] [имя=IP ...]
 Помечает свои сокеты fwmark'ом, поэтому идёт тем же путём, что и трафик клиентов.
 Печатает JSON: внешний IP, страна, задержка, для --udp — проходит ли UDP (QUIC)."""
 import ipaddress
@@ -13,7 +13,7 @@ import time
 
 SO_MARK = 36
 MARK = 0          # аргументы — в main(): модуль импортируют и тесты
-IFACE = ""        # фоновая проверка привязана к интерфейсу даже при смене правил маршрутизации
+IFACE = ""        # привязка проверки к интерфейсу даже при смене правил маршрутизации
 UDP = False
 HOSTS: dict = {}  # адреса, которые панель разобрала сама: резолвера контейнера Amnezia может не быть
 TARGETS = ("1.1.1.1", "8.8.8.8")
@@ -156,8 +156,9 @@ def udp_ok(timeout=3):
 def main():
     global MARK, IFACE, UDP, HOSTS
     MARK = int(sys.argv[1]) if len(sys.argv) > 1 else 0
-    IFACE = sys.argv[3] if sys.argv[2:3] == ["--health"] else ""
-    if IFACE:
+    mode = sys.argv[2] if len(sys.argv) > 2 else ""
+    IFACE = sys.argv[3] if mode in ("--health", "--interface") else ""
+    if mode == "--health":
         for host in TARGETS:
             try:
                 print(json.dumps({"latency_ms": round(answer_ms(host, timeout=2))}))

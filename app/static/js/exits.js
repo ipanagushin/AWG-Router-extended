@@ -1,39 +1,69 @@
 // Вкладка «Выходы»: карточки выходов и окно выхода (AmneziaWG и SOCKS5).
 "use strict";
 
+function remainingHtml(quota, remaining) {
+  if (!quota) return `<span class="muted">${esc(t("pool.unlimited"))}</span>`;
+  if (remaining == null) return `<span class="muted">—</span>`;
+  const ratio = Math.min(1, Math.max(0, remaining / quota));
+  return `<div class="pool-quota"><b>${esc(fmtBytes(remaining))}</b> <span class="small muted">${esc(t("pool.of_total", { total: fmtBytes(quota) }))}</span>
+    <div class="meter ${ratio <= .1 ? "hot" : ""}" aria-hidden="true"><span style="width:${ratio * 100}%"></span></div></div>`;
+}
+function poolLoadHtml(u) {
+  if (!u.speed) return "—";
+  const ratio = u.rate_down && u.rate_up ? Math.max(u.speed[1] * 8e-6 / u.rate_down, u.speed[0] * 8e-6 / u.rate_up) : null;
+  const speed = speedHtml(u, false);
+  return ratio == null ? speed : `<b>${esc(numFmt({ style: "percent", maximumFractionDigits: 1 }).format(ratio))}</b> <span class="small muted">${speed}</span>`;
+}
+const POOL_STATUS_DOTS = { available: "ok", slow: "warn", checking: "warn", unavailable: "bad" };
+function poolStatusHtml(status) {
+  return `<span class="state"><span class="dot ${POOL_STATUS_DOTS[status]}"></span>${esc(t("pool." + status))}</span>`;
+}
 function viewPool() {
-  const exits = S.pool || [];
+  const order = Object.keys(POOL_STATUS_DOTS);
+  const exits = [...(S.pool || [])].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name, LANG));
   const rows = exits.map((u) => `<tr><td><bdi>${esc(u.name)}</bdi></td>
-    <td data-m="right">${esc(t("pool." + u.status))}</td>
-    <td data-m="sub">${rateHtml(u.rate_down, u.rate_up) || "—"}</td>
-    <td data-m="month"><span class="m-label">${esc(t("pool.remaining"))}: </span>${u.remaining == null ? "—" : esc(fmtBytes(u.remaining))}</td></tr>`).join("");
+    <td data-m="right">${poolStatusHtml(u.status)}</td>
+    <td data-m="sub"><span class="m-label">${esc(t("pool.load"))}: </span>${poolLoadHtml(u)}</td>
+    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td>
+    <td data-m="month"><span class="m-label">${esc(t("pool.remaining"))}: </span>${remainingHtml(u.quota, u.remaining)}</td></tr>`).join("");
   return `<section class="section">
     <div class="section-head"><h2>${esc(t("pool.title"))}</h2></div>
-    ${rows ? `<div class="panel"><table class="table responsive">
+    ${rows && S.acct?.state === "off" ? `<div class="notice warn">${esc(t("ex.acct_unavailable"))}</div>` : ""}
+    ${rows ? `<div class="panel"><table class="table responsive pool-table">
       <thead><tr><th>${esc(t("ex.name"))}</th><th>${esc(t("pool.status"))}</th>
-        <th>${esc(t("ex.rate"))}</th><th>${esc(t("pool.remaining"))}</th></tr></thead>
+        <th>${esc(t("pool.load"))}</th><th>${esc(t("ex.rate"))}</th><th>${esc(t("pool.remaining"))}</th></tr></thead>
       <tbody>${rows}</tbody></table></div>` : `<div class="panel empty">${esc(t("bal.no_exits"))}</div>`}
   </section>`;
 }
 
 /* ================================================================ выходы */
-function exitTrafficDetails(u) {
+function exitTrafficDetails(u, showSpeed = true) {
   const h = u.health || {};
   if (!acctOn()) return `<div><span>${esc(t("ex.traffic"))}</span><b>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</b></div>`;
   return `<div><span>${esc(t("ex.month"))}</span><b>${arrows(u.traffic)}</b></div>
     <div><span>${esc(t("ex.all_time"))}</span><b>${arrows(u.traffic, "total")}</b></div>
-    ${u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u)}</b></div>` : ""}`;
+    ${showSpeed && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u, false)}</b></div>` : ""}`;
 }
 function viewExits() {
   const group = groupAdmin();
+  const accounting = acctOn();
   const cards = S.upstreams.map((u) => {
     const h = u.health || {};
+    const groupReady = h.healthy && u.verified && !["checking", "unreachable"].includes(h.group_quality);
     let st = stateBadge(u);
-    if (group && u.enabled && h.healthy && h.group_quality === "slow") st = `<span class="state"><span class="dot warn"></span>${esc(t("pool.slow"))}</span>`;
-    else if (!group && u.enabled && h.healthy && !quotaSwitched(u)) st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t("ex.working", { ago: fmtAge(h.handshake_age) }))}</span>`;
+    if (group && u.enabled && h.healthy) {
+      if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
+      else if (!u.verified || h.group_quality === "checking") st = poolStatusHtml("checking");
+      else if (h.group_quality === "slow") st = poolStatusHtml("slow");
+    } else if (!group && u.enabled && h.healthy && !quotaSwitched(u)) st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t("ex.working", { ago: fmtAge(h.handshake_age) }))}</span>`;
     else if (u.enabled && u.kind === "socks5" && h.error && h.state !== "error") st += ` <span class="small warn-text">${esc(tm(h.error))}</span>`;
     else if (u.enabled && h.state === "error") st = `<span class="state"><span class="dot bad"></span>${esc(tm(h.error) || t("st.error"))}</span>`;
     else if (!group && u.enabled && h.handshake_age) st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }))}</span>`;
+    const healthInfo = group && u.enabled ? [
+      h.group_latency_ms != null ? t("probe.ms", { n: h.group_latency_ms }) : "",
+      h.handshake_age != null ? t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }) : "",
+    ].filter(Boolean).join(" · ") : "";
+    const caps = rateHtml(u.rate_down, u.rate_up, false);
     const ver = u.kind === "socks5" ? "SOCKS5" : u.version ? `AWG ${u.version}` : u.config_error ? "" : "WireGuard";
     return `
     <div class="panel exit ${u.enabled ? "" : "disabled-exit"}" style="--c:${lineVar(u)}">
@@ -43,25 +73,30 @@ function viewExits() {
           <h3><bdi>${esc(u.name)}</bdi>${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
           ${group ? "" : `<label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled"))}"><span></span></label>`}
         </div>
-        <div>${st}${!group && h.group_quality === "slow" ? ` <span class="small warn-text">${esc(t("pool.slow"))}</span>` : ""}</div>
-        ${group && u.enabled && u.over_quota ? `<div class="small warn-text">${esc(t("st.quota"))}</div>` : ""}
+        <div>${st}${healthInfo ? ` <span class="small muted">· ${esc(healthInfo)}</span>` : ""}${!group && h.group_quality === "slow" ? ` <span class="small warn-text">${esc(t("pool.slow"))}</span>` : ""}</div>
+        ${group && accounting && u.enabled && u.over_quota ? `<div class="small warn-text">${esc(t("st.quota"))}</div>` : ""}
         ${!group && u.pool_access ? `<div class="small muted">${esc(t("pool.scope_" + u.pool_access.scope))}</div>` : ""}
         ${!group && u.owner && u.group_preference !== "normal" ? `<div class="small muted">${esc(t("pool.preference"))} · ${esc(t("pool.pref_" + u.group_preference))}</div>` : ""}
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
-        ${group ? "" : `<div class="kv">
+        <div class="kv">
+          ${group ? `
+            <div><span>${esc(t("ex.month"))}</span><b>${accounting ? esc(fmtBytes(monthBytes(u))) : "—"}</b></div>
+            ${accounting && u.enabled ? `<div><span>${esc(t("pool.load"))}</span><div>${groupReady ? poolLoadHtml(u) : "—"}</div></div>` : ""}
+            ${caps ? `<div><span>${esc(t("ex.rate"))}</span><b>${caps}</b></div>` : ""}
+            <div><span>${esc(t("pool.remaining"))}</span>${remainingHtml(u.quota, accounting ? Math.max(0, u.quota - monthBytes(u)) : null)}</div>` : `
           <div><span>${esc(t("ex.server"))}</span><b><bdi>${esc(u.endpoint || "—")}</bdi></b></div>
           ${u.kind === "socks5" ? `<div><span>${esc(t("ex.socks_user"))}</span><b><bdi>${esc(u.socks_user || t("ex.socks_noauth"))}</bdi></b></div>`
             : `<div><span>${esc(t("ex.address"))}</span><b><bdi>${esc(u.address || "—")}</bdi></b></div>`}
           ${exitTrafficDetails(u)}
-          ${(u.rate_down || u.rate_up) && !(acctOn() && u.enabled) ? `<div><span>${esc(t("ex.rate"))}</span><b>${rateHtml(u.rate_down, u.rate_up)}</b></div>` : ""}
+          ${caps ? `<div><span>${esc(t("ex.rate"))}</span><b>${caps}</b></div>` : ""}
           ${balOn() && u.balance ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: u.bal_clients }))}</b></div>` : ""}
           ${u.quota ? `<div><span>${esc(t(u.quota_action === "notify" ? "ex.limit_notify" : "ex.limit"))}</span><b>${exitQuota(u)}</b></div>` : ""}
           ${u.quota && u.quota_action !== "notify" ? `<div><span>${esc(t("ex.quota_action"))}</span><b>${outChip(u.quota_action)}</b></div>` : ""}
-          <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>
-        </div>`}
+          <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>`}
+        </div>
         ${u.refs.length ? `<div class="small muted">${esc(t("ex.used_by", { refs: tm(u.refs) }))}</div>` : ""}
         <div class="actions">
-          ${group ? "" : `<button class="btn sm" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>`}
+          <button class="btn sm" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>
           <button class="btn sm" data-edit="${u.id}">${esc(t("btn.edit"))}</button>
           ${u.owner && !u.primary ? `<button class="btn sm" data-primary="${u.id}" title="${esc(t("acc.primary_hint"))}">${esc(t("acc.make_primary"))}</button>` : ""}
           <button class="btn sm ghost danger" data-del="${u.id}">${esc(t("btn.delete"))}</button>
@@ -118,9 +153,13 @@ bind.exits = () => {
 
 /** удаление выхода: если он где-то используется — выбрать, что встанет на его место */
 async function deleteUpstream(u) {
-  if (!u.refs.length) {
+  let info;
+  try { info = await api("GET", `upstreams/${u.id}/delete-info`); }
+  catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); return; }
+  const expected = info.pins.map((c) => c.key);
+  if (!info.refs.length && !info.pins.length) {
     if (!confirm(t("ex.delete_confirm", { name: u.name }))) return;
-    try { await api("DELETE", "upstreams/" + u.id); toast(t("toast.exit_deleted")); refresh(); }
+    try { await api("DELETE", "upstreams/" + u.id, { expected_pins: expected }); toast(t("toast.exit_deleted")); refresh(); }
     catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); }
     return;
   }
@@ -129,18 +168,31 @@ async function deleteUpstream(u) {
   const fb = u.fallback && u.fallback !== self && (u.fallback === "direct" || u.fallback === "block"
     || upstreamById(u.fallback.slice(3))) ? u.fallback : "direct";
   openModal(t("ex.delete_title", { name: u.name }), `
-    <p style="margin-top:0">${esc(t("ex.delete_used"))}</p>
-    <ul class="small" style="margin:0 0 12px;padding-inline-start:20px">${u.refs.map((r) => `<li><bdi>${esc(tm(r))}</bdi></li>`).join("")}</ul>
+    ${info.refs.length ? `<p style="margin-top:0">${esc(t("ex.delete_used"))}</p>
+    <ul class="small" style="margin:0 0 12px;padding-inline-start:20px">${info.refs.map((r) => `<li><bdi>${esc(tm(r))}</bdi></li>`).join("")}</ul>
     <label class="field"><span>${esc(t("ex.delete_replace"))}</span>
       <select id="del-repl">${outOptions(fb, { exclude: self })}</select>
-      <span class="hint">${esc(t("ex.delete_hint"))}</span></label>`,
+      <span class="hint">${esc(t("ex.delete_hint"))}</span></label>` : ""}
+    ${info.pins.length ? `<p style="margin-top:0">${esc(t("ex.delete_pinned"))}</p>
+    <ul class="small" style="margin:0 0 12px;padding-inline-start:20px">${info.pins.map((c) => `<li><bdi>${esc(c.name)}</bdi></li>`).join("")}</ul>
+    <label class="field"><span>${esc(t("ex.delete_pin_route"))}</span>
+      <select id="del-pin" data-field="fixed_exit" required><option value="">—</option>
+        <option value="auto">${esc(t("ex.delete_unpin"))}</option>
+        ${info.pin_choices.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
+    </label>` : ""}`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn danger" id="del-go">${esc(t("btn.delete"))}</button>`);
   $("#del-go").onclick = async () => {
-    $("#del-go").disabled = true;
+    const pin = $("#del-pin"), replacement = $("#del-repl"), button = $("#del-go");
+    if (pin && !pin.reportValidity()) return;
+    const body = { expected_pins: expected };
+    if (pin) body.replace_fixed = pin.value === "auto" ? null : pin.value;
+    if (replacement) body.replace = replacement.value;
+    button.disabled = true;
     try {
-      await api("DELETE", "upstreams/" + u.id, { replace: $("#del-repl").value });
+      await api("DELETE", "upstreams/" + u.id, body);
       closeModal(); toast(t("toast.exit_deleted")); refresh();
-    } catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); $("#del-go").disabled = false; }
+    } catch (err) { if (!(err instanceof AuthError)) { toast(err.message, true); markField(err, $("#modal")); } }
+    finally { button.disabled = false; }
   };
 }
 
@@ -238,7 +290,7 @@ async function editUpstream(id) {
     </label>
     <div class="row2">
       <label class="field"><span>${esc(t("ex.quota"))}</span>
-        <input type="number" data-field="quota_gb" id="u-quota" min="0" step="any" inputmode="decimal" ${capacityAttrs} value="${u && u.quota ? +(u.quota / 1024 ** 3).toFixed(3) : ""}"></label>
+        <input type="number" data-field="quota_gb" id="u-quota" min="0" step="any" inputmode="decimal" placeholder="${esc(t("pool.unlimited"))}" value="${u && u.quota ? +(u.quota / 1024 ** 3).toFixed(3) : ""}"></label>
       <label class="field" ${groupAdminEditing || u?.owner ? "hidden" : ""}><span>${esc(t("ex.quota_action"))}</span>
         <select data-field="quota_action" id="u-qa">${quotaOptions(u)}</select></label>
     </div>
@@ -256,7 +308,7 @@ async function editUpstream(id) {
         `<option value="${option}" ${option === (u?.group_preference || "normal") ? "selected" : ""}>${esc(t("pool.pref_" + option))}</option>`).join("")}</select>
       <span class="hint">${esc(t("pool.preference_hint"))}</span></label>` : ""}
     ${groupAdminEditing && u ? `<details id="u-traffic"><summary>${esc(t("ex.traffic"))}</summary>
-      <div class="kv">${exitTrafficDetails(u)}</div></details>` : ""}
+      <div class="kv">${exitTrafficDetails(u, false)}</div></details>` : ""}
   `, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="u-save">${esc(t(u ? "btn.save" : "btn.add"))}</button>`,
   !groupAdminEditing && u && u.iface);
   const F = { host: $("#u-sh"), port: $("#u-sp"), user: $("#u-su"), pass: $("#u-sw") };

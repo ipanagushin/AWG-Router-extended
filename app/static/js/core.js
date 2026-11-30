@@ -249,19 +249,21 @@ function fmtMbps(bps) {
   return numFmt({ maximumSignificantDigits: m < 10 ? 2 : 3 }).format(m < 0.01 ? 0 : m);
 }
 /** части «↓ 12» «↑ 3» — каждая без переноса, числа слева направо (в fa тоже); единица — на языке интерфейса */
-const mbpsHtml = (parts) => parts.map((x) => `<bdi dir="ltr" class="nowrap">${esc(x)}</bdi>`).join(" ") +
-  ` <span class="nowrap">${esc(t("u.mbps"))}</span>`;
+const mbpsHtml = (parts, withUnit = true) => parts.map((x) => `<bdi dir="ltr" class="nowrap">${esc(x)}</bdi>`).join(" ") +
+  (withUnit ? ` <span class="nowrap">${esc(t("u.mbps"))}</span>` : "");
 /** ограничение скорости (Мбит/с) «↓ 80 ↑ 20 Мбит/с» (HTML); пусто — ничего не задано */
-function rateHtml(down, up) {
+function rateHtml(down, up, withUnit = true) {
   const parts = [];
   if (down) parts.push("↓ " + fmtNum(down));
   if (up) parts.push("↑ " + fmtNum(up));
-  return parts.length ? mbpsHtml(parts) : "";
+  if (!parts.length) return "";
+  const rates = mbpsHtml(parts, withUnit);
+  return withUnit ? rates : `<span title="${esc(t("ex.rate_units"))}">${rates}</span>`;
 }
 /** скорость выхода сейчас (HTML); при ограничении — «12 / 80» */
-function speedHtml(u) {
+function speedHtml(u, withLimit = true) {
   const sp = u.speed || [0, 0];
-  const part = (v, cap) => fmtMbps(v) + (cap ? " / " + fmtNum(cap) : "");
+  const part = (v, cap) => fmtMbps(v) + (withLimit && cap ? " / " + fmtNum(cap) : "");
   return mbpsHtml([`↓ ${part(sp[1], u.rate_down)}`, `↑ ${part(sp[0], u.rate_up)}`]);
 }
 function shapingNotice() {
@@ -782,18 +784,32 @@ function stateBadge(u) {
 function probeHtml(k) {
   const p = probes[k];
   if (!p) return "";
-  if (p === "…") return `<span class="muted">${esc(t("probe.checking"))}</span>`;
-  if (!p.ok) return `<span class="err">${esc(tm(p.error))}</span>`;
+  if (p.pending) return `<span class="muted">${esc(t("probe.checking"))}</span>`;
+  const requested = k.startsWith("up:") ? upstreamById(k.slice(3)) : null;
+  const via = requested && p.via !== requested.num
+    ? (p.via === "direct" ? t("out.direct") : upstreamByNum(p.via)?.name) : "";
+  const route = via ? esc(t("probe.via", { name: via })) : "";
+  if (!p.ok) return `<span class="err">${esc(tm(p.error))}</span>${route ? " · " + route : ""}`;
   const parts = [p.ip ? `<bdi>${esc(p.ip)}</bdi>` : esc(tm(p.warn) || "?")];
   if (p.cc) parts.push(esc(countryName(p.cc)));
   if (p.latency_ms != null) parts.push(esc(t("probe.ms", { n: p.latency_ms })));
   if (p.udp != null) parts.push(esc(t(p.udp ? "probe.udp_ok" : "probe.udp_no")));
+  if (route) parts.push(route);
   return parts.join(" · ");
 }
 async function runProbe(k, after) {
-  probes[k] = "…"; after();
-  try { probes[k] = await api("POST", "probe", { outbound: k }); }
-  catch (e) { probes[k] = { ok: false, error: e.message }; }
+  if (probes[k]?.pending) return;
+  const pending = { pending: true };
+  probes[k] = pending;
+  after();
+  let result;
+  try {
+    result = groupAdmin() ? await api("POST", `upstreams/${encodeURIComponent(k.slice(3))}/probe`) :
+      await api("POST", "probe", { outbound: k });
+  }
+  catch (e) { result = { ok: false, error: e.message }; }
+  if (probes[k] !== pending) return;
+  probes[k] = result;
   after();
 }
 

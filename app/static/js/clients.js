@@ -92,7 +92,7 @@ function clientRow(c, groupLabel) {
     (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
     (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
     (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
-  const wanted = p.outbound !== "inherit" ? p.outbound : c.default;
+  const wanted = c.fixed_exit ? "up:" + c.fixed_exit : p.outbound !== "inherit" ? p.outbound : c.default;
   const query = [c.name, c.ip, p.note, groupLabel].join(" ").toLowerCase();
   const autoOff = c.limits?.auto_off || "";
   const stopped = autoOff === "exp" ? "cl.tag_expired" : autoOff.startsWith("quota:") ? "cl.tag_quota" : "cl.disabled_tag";
@@ -100,14 +100,14 @@ function clientRow(c, groupLabel) {
   const activity = !c.enabled ? `<span class="muted">${group ? esc(t(stopped)) : "—"}</span>`
     : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`
       + (online && !group ? `<span class="cl-speed small muted" data-speed="${esc(c.public_key)}"></span>` : "");
-  const manual = group ? c.fixed_exit_assigned : p.outbound !== "inherit";
+  const manual = c.manual_route;
   return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc(query)}">
     <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
     <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
     <td data-m="sub">${activity}</td>
     <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${group ? esc(fmtBytes(monthBytes(c))) : trafficCell(c)}</td>
-    <td data-m="right">${c.shared_exit ? esc(t("acc.shared_exit")) : effChip(c.effective, wanted)}${manual ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
-      : !group && c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
+    <td data-m="right">${c.shared_exit ? `<bdi>${esc(c.shared_exit_name || t("acc.shared_exit"))}</bdi>` : effChip(c.effective, wanted)}${manual ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
+      : c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
   </tr>`];
 }
 /* Скорость клиентов сейчас (1.23.0): S.speeds приходит с каждым ответом опроса, и короткий ответ «ничего не

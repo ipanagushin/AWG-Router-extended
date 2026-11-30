@@ -58,6 +58,7 @@ def _pool_overview(st: dict, account: str) -> list[dict]:
     """Ровно те поля пула, которые нужны администратору группы."""
     keys = {pk for pk, owner in st.get("client_owners", {}).items() if owner == account}
     skip = set((st["routing"].get("balance") or {}).get("skip") or [])
+    accounting = engine.acct_state == "ok"
     rows = []
     for u in st["upstreams"]:
         uid = u["id"]
@@ -67,17 +68,22 @@ def _pool_overview(st: dict, account: str) -> list[dict]:
         ):
             continue
         health = engine.health.get(uid, {})
+        quality = health.get("group_quality")
         if engine._group_exit_available(st, u, skip):
-            status = "slow" if health.get("group_quality") == "slow" else "available"
-        elif u.get("enabled", True) and (health.get("group_quality") == "checking"
-                                         or health.get("state") == "connecting"):
+            status = "slow" if quality == "slow" else "available"
+        elif u.get("enabled", True) and quality != "unreachable" and (
+            quality == "checking" or health.get("state") == "connecting"
+            or health.get("healthy") and u.get("owner") and not u.get("verified")
+        ):
             status = "checking"
         else:
             status = "unavailable"
         quota = u.get("quota")
         rows.append({"name": u["name"], "status": status, "rate_down": u.get("rate_down"),
-                     "rate_up": u.get("rate_up"),
-                     "remaining": max(0, quota - engine.traffic.out_used(uid)) if quota else None})
+                     "rate_up": u.get("rate_up"), "quota": quota,
+                     "remaining": max(0, quota - engine.traffic.out_used(uid)) if accounting and quota else None,
+                     "speed": [round(x) for x in engine.balancer.rate(uid)]
+                     if accounting and status in ("available", "slow") else None})
     return rows
 
 
@@ -125,6 +131,8 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
         share_of.setdefault(sh.get("pk"), tok)
     ingress_ips = engine.srv.ingress_ips()
     own_exits = {u["id"] for u in st["upstreams"] if u.get("owner") == account} if account else set()
+    exits_by_num = {u["num"]: u for u in st["upstreams"]}
+    skipped = set((st["routing"].get("balance") or {}).get("skip") or [])
     rows = []
     for c in engine.clients:
         pk = c["public_key"]
@@ -134,6 +142,7 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
         cp = st["clients"].get(pk, {})
         pol = engine.policy_for(st, pk)
         out = engine.default_out(st, pk, pol)
+        effective = engine.resolve_client(out, st, pk)
         host = (st.get("chost") or {}).get(pk)
         row = {
             **c,
@@ -148,20 +157,23 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
             "host": host if host and ":" not in host and (not ingress_ips or host in ingress_ips) else None,
             "fixed_exit": cp.get("fixed_exit") if not account or cp.get("fixed_exit") in own_exits else None,
             "fixed_exit_assigned": bool(cp.get("fixed_exit")),
+            "manual_route": bool(cp.get("fixed_exit") or cp.get("outbound", "inherit") != "inherit"),
+            "balanced": bool(pol.get("group") or pol["balanced"]),
             "fixed_choices": [u["id"] for u in st["upstreams"] if u.get("owner") == account
                               and Store.pool_allows(u, pk, owner)],
         }
         if owner and default_rates and owner in default_rates:
             row["default_rates"] = default_rates[owner]
         if account:
-            u = Store.upstream(st, out[3:]) if out.startswith("up:") else None
+            actual = exits_by_num.get(effective)
+            shared = actual and actual["id"] not in own_exits and Store.pool_allows(actual, pk, owner)
             if "by_out" in row["traffic"]:
                 row["traffic"]["by_out"] = {uid: value for uid, value in row["traffic"]["by_out"].items() if uid in own_exits}
             row.update(policy={"outbound": "inherit", "rules_mode": "inherit", "rules": [], "note": cp.get("note", "")},
-                       default=out if u and u.get("owner") == account else "block",
-                       effective=u["num"] if u and u.get("owner") == account else "block",
-                       shared_exit=bool(u and u.get("owner") != account and not pol.get("fixed_exit")),
-                       balanced=bool(u) and not pol.get("fixed_exit"))
+                       default=out if not out.startswith("up:") or out[3:] in own_exits else "block",
+                       effective=effective if effective in ("direct", "block") or actual and actual["id"] in own_exits else "block",
+                       shared_exit=bool(shared),
+                       shared_exit_name=actual["name"] if shared and actual["id"] not in skipped else None)
             rows.append(row)
             continue
         rows.append({**row,
@@ -173,8 +185,7 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
             # остальным окно клиента берёт его отдельным запросом (/api/rule-traffic/…): опрос не должен расти
             **({"rule_traffic": engine.traffic.client_rules(c["public_key"])}
                if cp.get("rules_mode") == "custom" else {}),
-            "balanced": pol["balanced"] and out != pol["default"],
-            "effective": engine.resolve_client(out, st, pk),
+            "effective": effective,
         })
     rows.sort(key=lambda c: tuple(int(x) for x in (c.get("ip") or "255.255.255.255").split(".")))
     return rows

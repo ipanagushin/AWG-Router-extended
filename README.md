@@ -354,10 +354,10 @@ Everything that's applied is visible on the **System** tab under **What's applie
 
 The panel effectively has root access to the server.
 - The system administrator creates accounts on the **Administrators** tab. Choose **Edit** to change a password, control sign-in, or reset 2FA. A reset ends the account's sessions and cancels any pending 2FA setup. The **Clients** tab groups clients by administrator. Group administrators manage their own clients and exits. They can create clients after one of their own exits passes its first check.
-- Groups prefer their own stable exits and use spare exits in the shared pool during outages, high latency or congestion. Group exit quotas influence selection and keep the exit available. The system administrator manages pool membership and thresholds under **Routing → Shared exit pool**.
+- Groups prefer their own stable exits and use spare exits in the shared pool during outages, high latency or congestion. Open TCP connections forwarded by the default route stay on their current exit while it remains healthy and allowed for that client. Group exit quotas influence selection and keep the exit available. Leave the allowance blank for unlimited traffic. The system administrator manages pool membership and thresholds under **Routing → Shared exit pool**.
 - In exit settings, the system administrator can allow all clients, the owner's clients and selected clients, or only selected clients. The **Exit pool** tab shows group administrators the exits available to their group, their status, configured speeds, and remaining monthly traffic.
 - If group assignments are lost during a restore, owner-scoped exits keep the client allowlist captured in the backup.
-- In a client's **Manage** tab, an administrator can pin the client to one of their own exits. The client uses that exit and traffic is blocked if it fails. Choose **Automatic** to restore regular routing.
+- In a client's **Manage** tab, an administrator can pin the client to one of their own exits. The client uses that exit and traffic is blocked if it fails. Choose **Automatic** to restore regular routing. When deleting an exit, select a replacement for any pinned clients or remove their pins.
 - A group administrator can set each of their exits to normal, preferred or standby for their own clients. Preferred exits take more clients at similar utilization. Standby exits serve the group when its regular exits lack capacity. Other groups follow the shared pool rules.
 - The primary exit sets a group's default download and upload limits on every route. The first exit is primary by default. Group administrators can change it under **Exits** and set individual limits in the client card.
 - The installer generates a random password. It also chooses a random port and a secret path for direct and SSH access.
@@ -395,7 +395,7 @@ python3 -m app.demo                                                    # local d
 The demo is at `http://127.0.0.1:8080/` with default password `demo`. It includes example clients and stores changes in `demo/`.
 Use `--port` to change the port or `--data-dir` to keep a separate demo scenario.
 To try alternate configs, select both example IPs under **Server → AWG listen addresses**, then create a client and choose an address for each download.
-To test roles, sign in as `demo-admin` with password `demo-admin`. Add the demo exit `socks5://203.0.113.10:1080` under **Exits** and enter the monthly allowance and both speeds. Once the exit passes its check, create a client. The `admin` account uses the initial password `demo` and can manage groups.
+To test roles, sign in as `demo-admin` with password `demo-admin`. Add the demo exit `socks5://203.0.113.10:1080` under **Exits** and enter both speeds. The monthly allowance is optional. Once the exit passes its check, create a client. The `admin` account uses the initial password `demo` and can manage groups.
 A new demo directory includes the `Demo reserve` exit. After creating a client, disable the group's own exit to check failover to the shared pool.
 
 The panel has no Python dependencies outside the standard library. The Docker image adds `amneziawg-go`, `amneziawg-tools`, `hev-socks5-tunnel` and `lego`.

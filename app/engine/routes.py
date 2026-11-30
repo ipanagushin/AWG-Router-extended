@@ -264,7 +264,8 @@ class RoutesMixin:
         pol = pol or self.policy_for(st, pk)
         if uid := pol.get("fixed_exit"):
             u = Store.upstream(st, uid)
-            if u and uid in self.rt and self.resolve_client("up:" + uid, st, pk) == u["num"]:
+            quality = self.health.get(uid, {}).get("group_quality", "stable")
+            if u and uid in self.rt and quality in ("stable", "slow") and self.resolve_client("up:" + uid, st, pk) == u["num"]:
                 return "up:" + uid
             return "block"
         if pol.get("group"):
@@ -408,6 +409,8 @@ class RoutesMixin:
             # задан; не выбрасываются вместе с dom выше: правило, ведущее туда же, нужно ради своего DNS
             out = {"rules": ip_rules, "default": default, "domain": dom,
                    "dns": dns if any(x[2] for x in dns) else []}
+            if pol.get("group"):
+                out["group"] = True
             if labels:
                 out["slots"], out["dslots"] = slots, dslots
                 if any(x is not None for x in lims + dlims):      # без ограничений ключи политик — прежние
@@ -423,6 +426,22 @@ class RoutesMixin:
             if scoped or pol["custom"] or pol["balanced"] or pol.get("rbal"):
                 cps[c["ip"]] = conv(pol, c["public_key"])
         return gp, cps
+
+    def _group_tcp(self, st: dict, policies: dict) -> dict[str, tuple[int, tuple[int, ...]]]:
+        """Рабочие выходы группы для уже открытых TCP-соединений каждого клиента."""
+        grouped = [c for c in self.clients if c.get("ip") and policies.get(c["ip"], {}).get("group")]
+        if not grouped:
+            return {}
+        skip = set((st["routing"].get("balance") or {}).get("skip") or ())
+        available = [u for u in st["upstreams"] if self._group_exit_available(st, u, skip)]
+        pools = {}
+        for c in grouped:
+            ip = c["ip"]
+            selected = policies[ip]["default"]
+            allowed = tuple(sorted(u["num"] for u in available if self._pool_allows(st, u, c["public_key"])))
+            if selected in allowed:
+                pools[ip] = (selected, allowed)
+        return pools
 
     def _up_list(self, st: dict) -> list[dict]:
         ups = []
@@ -457,7 +476,8 @@ class RoutesMixin:
                                strict=sniff_port is None and self.strict(st), slots=self._sniff_slots, labels=labels,
                                limits=self.limit_rates(st) if labels else None,
                                fixed_ips={c["ip"] for c in self.clients if c.get("ip")
-                                          and st["clients"].get(c["public_key"], {}).get("fixed_exit")})
+                                          and st["clients"].get(c["public_key"], {}).get("fixed_exit")},
+                               group_tcp=None if hold else self._group_tcp(st, cps))
 
     def limit_rates(self, st: dict) -> dict[int, tuple[int, int]]:
         """Ограничения скорости правил для nftgen: {номер j: (к клиентам, от клиентов) байт/с; 0 — без ограничения}."""

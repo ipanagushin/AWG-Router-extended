@@ -77,14 +77,22 @@ class DiagMixin:
                 if f"up:{u['id']}" != via and u.get("enabled", True)
                 and (self.health.get(u["id"]) or {}).get("healthy")]
 
-    def probe(self, out: str) -> dict:
+    def probe(self, out: str, *, owner: str | None = None) -> dict:
         """Проверка выхода: внешний IP, страна, задержка."""
         t = self.target
         if not t:
             raise system.SysError(self.target_error if isinstance(self.target_error, Msg)
                                   else Msg("sys.no_container"))
         st = self.store.snapshot()
-        eff = self.resolve(out, st)
+        iface = None
+        if owner:
+            u = Store.upstream(st, out[3:]) if out.startswith("up:") else None
+            r = self.rt.get(u["id"]) if u and u.get("owner") == owner and u.get("enabled", True) else None
+            if not r or r.num != u["num"]:
+                return {"ok": False, "error": Msg("probe.blocked")}
+            eff, iface = r.num, r.iface
+        else:
+            eff = self.resolve(out, st)
         if eff == "block":
             return {"ok": False, "error": Msg("probe.blocked")}
         mark = 0 if eff == "direct" else nftgen.mark_for(eff)
@@ -102,7 +110,8 @@ class DiagMixin:
             return {**res, "udp": False} if socks else res
         # имена разбираем в сети панели — в сети контейнера может не быть DNS
         hosts = [f"{h}={ip}" for h, ip in awgconf.resolve_many(PROBE_HOSTS, 4).items()]
-        p = t.ns(["python3", PROBE, str(mark), *(["--udp"] if socks else []), *hosts],
+        p = t.ns(["python3", PROBE, str(mark), *(["--interface", iface] if iface else []),
+                  *(["--udp"] if socks else []), *hosts],
                  check=False, timeout=35)
         try:
             res = json.loads(p.stdout)
