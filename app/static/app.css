@@ -304,8 +304,23 @@ textarea.short { min-height: 64px; }
 .table .client-group-head th { background: var(--surface-2); border-top: 1px solid var(--rule); color: var(--ink); font-weight: 600; }
 .client-group-count { color: var(--muted); font-weight: 400; margin-inline-start: 8px; }
 .client-name { font-weight: 550; }
+.client-route { overflow-wrap: anywhere; }
+.client-route > bdi { font-weight: 600; }
 .m-label { display: none; }   /* подпись ячейки — только в карточках на телефоне */
 .pool-table td:first-child { overflow-wrap: anywhere; }
+.pool-exit-name { display: inline-flex; align-items: center; gap: 4px; }
+.pool-exit-name bdi { min-width: 0; }
+.pool-status { position: relative; flex: none; }
+.pool-status-dot { display: grid; place-items: center; width: 24px; height: 24px; padding: 0;
+  border: 0; background: transparent; cursor: pointer; }
+.pool-status-tip { display: none; position: absolute; z-index: 2; inset-block-start: 100%; inset-inline-start: 0;
+  width: max-content; max-width: 70vw; padding: 5px 8px; border: 1px solid var(--rule-strong);
+  border-radius: 6px; background: var(--surface-2); color: var(--ink); box-shadow: var(--shadow);
+  font-size: .82rem; pointer-events: none; }
+.pool-status-dot[aria-expanded="true"] + .pool-status-tip { display: block; }
+@media (hover: hover) {
+  .pool-status-dot:hover + .pool-status-tip { display: block; }
+}
 .pool-quota { max-width: 220px; }
 .pool-quota b { font-weight: 550; }
 .tag { display: inline-block; font-size: .76rem; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--rule); color: var(--ink-2); margin-inline-start: 6px; vertical-align: 1px; }
@@ -328,8 +343,7 @@ textarea.short { min-height: 64px; }
   /* «Напрямую вместо X» не сжимает имя клиента до пары букв: подпись переносится под выход */
   .table.responsive td[data-m="right"] { max-width: 48vw; }
   .table.responsive td[data-m="right"] .line.fallback { flex-wrap: wrap; white-space: normal; row-gap: 0; }
-  .pool-table.responsive td[data-m="right"] { grid-row: 1; align-self: start; }
-  .pool-table.responsive td[data-m="month"] { grid-row: 2 / span 2; max-width: 39vw; }
+  .pool-table.responsive tr { grid-template-columns: minmax(0, 1fr); }
 }
 
 /* ---------- exits ---------- */

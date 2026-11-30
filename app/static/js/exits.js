@@ -20,21 +20,55 @@ function poolStatusHtml(status) {
 }
 function viewPool() {
   const order = Object.keys(POOL_STATUS_DOTS);
-  const exits = [...(S.pool || [])].sort((a, b) => order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name, LANG));
-  const rows = exits.map((u) => `<tr><td><bdi>${esc(u.name)}</bdi></td>
-    <td data-m="right">${poolStatusHtml(u.status)}</td>
+  const exits = [...(S.pool || []).entries()].sort(([, a], [, b]) =>
+    order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name, LANG));
+  const opened = $(".pool-status-dot[aria-expanded=true]");
+  const active = S.pool_active_clients;
+  const activeLabel = esc(t("pool.active_clients"));
+  const rows = exits.map(([index, u]) => {
+    const status = t("pool." + u.status);
+    const detail = esc(u.latency_ms == null ? status : `${status} (${t("probe.ms", { n: u.latency_ms })})`);
+    const tip = `pool-status-${index}`;
+    const expanded = opened?.getAttribute("aria-controls") === tip && opened.dataset.exit === u.name;
+    return `<tr><td><span class="pool-exit-name">
+      <span class="pool-status">
+        <button type="button" class="pool-status-dot" data-exit="${esc(u.name)}" aria-label="${detail}"
+          aria-expanded="${expanded}" aria-controls="${tip}">
+          <span class="dot ${POOL_STATUS_DOTS[u.status]}" aria-hidden="true"></span>
+        </button>
+        <span class="pool-status-tip" id="${tip}" role="tooltip">${detail}</span>
+      </span>
+      <bdi>${esc(u.name)}</bdi>
+    </span></td>
+    <td data-m="sub"><span class="m-label">${activeLabel} · </span>${u.active_clients == null ? "—" : esc(fmtNum(u.active_clients))}</td>
     <td data-m="sub"><span class="m-label">${esc(t("pool.load"))}: </span>${poolLoadHtml(u)}</td>
-    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td>
-    <td data-m="month"><span class="m-label">${esc(t("pool.remaining"))}: </span>${remainingHtml(u.quota, u.remaining)}</td></tr>`).join("");
+    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td></tr>`;
+  }).join("");
   return `<section class="section">
-    <div class="section-head"><h2>${esc(t("pool.title"))}</h2></div>
+    <div class="section-head"><h2>${esc(t("pool.title"))}</h2>
+      ${active != null && exits.length ? `<p class="small"><b>${esc(t("pool.active_total", { n: active }))}</b></p>` : ""}</div>
     ${rows && S.acct?.state === "off" ? `<div class="notice warn">${esc(t("ex.acct_unavailable"))}</div>` : ""}
     ${rows ? `<div class="panel"><table class="table responsive pool-table">
-      <thead><tr><th>${esc(t("ex.name"))}</th><th>${esc(t("pool.status"))}</th>
-        <th>${esc(t("pool.load"))}</th><th>${esc(t("ex.rate"))}</th><th>${esc(t("pool.remaining"))}</th></tr></thead>
+      <thead><tr><th>${esc(t("ex.name"))}</th>
+        <th title="${esc(t("pool.active_hint"))}">${activeLabel}</th>
+        <th>${esc(t("pool.load"))}</th><th>${esc(t("ex.rate"))}</th></tr></thead>
       <tbody>${rows}</tbody></table></div>` : `<div class="panel empty">${esc(t("bal.no_exits"))}</div>`}
+    ${active != null && rows ? `<p class="small muted">${esc(t("pool.active_hint"))}</p>` : ""}
   </section>`;
 }
+
+document.addEventListener("click", (e) => {
+  if (tab !== "pool") return;
+  const opened = $(".pool-status-dot[aria-expanded=true]");
+  const clicked = e.target.closest?.(".pool-status-dot");
+  if (opened) opened.setAttribute("aria-expanded", "false");
+  if (clicked && clicked !== opened) clicked.setAttribute("aria-expanded", "true");
+});
+document.addEventListener("keydown", (e) => {
+  if (tab === "pool" && e.key === "Escape") {
+    $(".pool-status-dot[aria-expanded=true]")?.setAttribute("aria-expanded", "false");
+  }
+});
 
 /* ================================================================ выходы */
 function exitTrafficDetails(u, showSpeed = true) {

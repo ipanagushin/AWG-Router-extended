@@ -320,26 +320,36 @@ class GroupAccountTest(unittest.TestCase):
             {"id": "pending", "num": 5, "owner": "anna", "name": "Pending", "quota": 150},
         ]
         st["routing"]["balance"] = {"skip": ["skip"]}
-        health = {"shared": {"healthy": True, "group_quality": "slow"}, "pending": {"healthy": True}}
+        health = {"shared": {"healthy": True, "group_quality": "slow", "group_latency_ms": 180},
+                  "pending": {"healthy": True}}
+        recent = {
+            "peer": ["shared", "mine"],
+            "another": ["shared", "private"],
+            "system-client": ["shared"],
+            "hidden-client": ["private", "skip", "direct"],
+        }
         with (mock.patch.object(state.engine, "rt", {"shared": object(), "pending": object()}),
               mock.patch.object(state.engine, "health", health),
+              mock.patch.object(state.engine, "recent_client_exits", recent),
               mock.patch.object(state.engine, "acct_state", "ok"),
               mock.patch.object(state.engine.balancer, "rate", return_value=[125000, 625000]),
               mock.patch.object(state.engine.traffic, "out_used", return_value=115)):
-            rows = state._pool_overview(st, "anna")
+            rows, active = state._pool_overview(st, "anna")
             with mock.patch.object(state.engine, "acct_state", "off"):
-                without_accounting = state._pool_overview(st, "anna")
+                without_accounting, unknown = state._pool_overview(st, "anna")
+        self.assertEqual(active, 3)
+        self.assertIsNone(unknown)
         self.assertEqual(rows, [
             {"name": "Shared", "status": "slow", "rate_down": 50, "rate_up": 10, "quota": 100,
-             "remaining": 0, "speed": [125000, 625000]},
+             "remaining": 0, "speed": [125000, 625000], "active_clients": 3, "latency_ms": 180},
             {"name": "Selected", "status": "unavailable", "rate_down": None, "rate_up": None, "quota": None,
-             "remaining": None, "speed": None},
+             "remaining": None, "speed": None, "active_clients": 1, "latency_ms": None},
             {"name": "Pending", "status": "checking", "rate_down": None, "rate_up": None, "quota": 150,
-             "remaining": 35, "speed": None},
+             "remaining": 35, "speed": None, "active_clients": 0, "latency_ms": None},
         ])
-        self.assertEqual(without_accounting[0], {**rows[0], "remaining": None, "speed": None})
-        self.assertEqual(without_accounting[1], rows[1])
-        self.assertEqual(without_accounting[2], {**rows[2], "remaining": None})
+        self.assertEqual(without_accounting[0], {**rows[0], "remaining": None, "speed": None, "active_clients": None})
+        self.assertEqual(without_accounting[1], {**rows[1], "active_clients": None})
+        self.assertEqual(without_accounting[2], {**rows[2], "remaining": None, "active_clients": None})
 
     def test_group_client_traffic_does_not_disclose_other_groups_exit_ids(self):
         def seed(st):

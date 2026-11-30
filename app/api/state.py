@@ -54,11 +54,17 @@ def _counts(plan: dict) -> dict[str, int]:
     return out
 
 
-def _pool_overview(st: dict, account: str) -> list[dict]:
+def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
     """Ровно те поля пула, которые нужны администратору группы."""
     keys = {pk for pk, owner in st.get("client_owners", {}).items() if owner == account}
     skip = set((st["routing"].get("balance") or {}).get("skip") or [])
     accounting = engine.acct_state == "ok"
+    active_by_exit: dict[str, set[str]] = {}
+    if accounting:
+        for pk, uids in engine.recent_client_exits.items():
+            for uid in uids:
+                active_by_exit.setdefault(uid, set()).add(pk)
+    active_in_pool = set()
     rows = []
     for u in st["upstreams"]:
         uid = u["id"]
@@ -79,12 +85,16 @@ def _pool_overview(st: dict, account: str) -> list[dict]:
         else:
             status = "unavailable"
         quota = u.get("quota")
+        active = active_by_exit.get(uid, set())
+        active_in_pool.update(active)
         rows.append({"name": u["name"], "status": status, "rate_down": u.get("rate_down"),
                      "rate_up": u.get("rate_up"), "quota": quota,
+                     "latency_ms": health.get("group_latency_ms") if u.get("enabled", True) else None,
+                     "active_clients": len(active) if accounting else None,
                      "remaining": max(0, quota - engine.traffic.out_used(uid)) if accounting and quota else None,
                      "speed": [round(x) for x in engine.balancer.rate(uid)]
                      if accounting and status in ("available", "slow") else None})
-    return rows
+    return rows, len(active_in_pool) if accounting else None
 
 
 def _state_tag(out: dict) -> str:
@@ -223,6 +233,7 @@ def _state_view(account: str | None = None) -> dict:
     rows = _client_rows(st, account, Store.group_default_rates(st, primary), bot_name=bot_name)
     primary_ids = {u["id"] for u in primary.values()}
     if account:
+        pool, pool_active = _pool_overview(st, account)
         upstreams = []
         for u in st["upstreams"]:
             if u.get("owner") == account:
@@ -235,7 +246,7 @@ def _state_view(account: str | None = None) -> dict:
                 "target": {"exists": t.exists} if t else None,
                 "engine": {"last_reconcile": engine.last_reconcile}, "phase": engine.phase(),
                 "clients": rows, "bot_invites": bool(bot_name), "upstreams": upstreams,
-                "hosts": hosts, "pool": _pool_overview(st, account),
+                "hosts": hosts, "pool": pool, "pool_active_clients": pool_active,
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
                 "can_create_clients": Store.can_add_client(st, account),
                 "routing": {"default": "block", "rules": []}, "lists": [], "settings": {}}

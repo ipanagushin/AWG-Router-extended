@@ -499,9 +499,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 log.exception("exit traffic")
             recent = self.traffic.take_recent()
             client_exits: dict[str, list[str]] = {}
-            group_clients = st.get("client_owners", {})
+            enabled = {c["public_key"] for c in self.clients if c.get("enabled", True)}
             for (uid, pk), delta in recent.items():
-                if pk in group_clients and any(delta):
+                if pk in enabled and any(delta):
                     client_exits.setdefault(pk, []).append(uid)
             self.recent_client_exits = client_exits
             self.balancer.feed(recent, time.time())

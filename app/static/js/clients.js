@@ -46,9 +46,7 @@ function viewClients() {
     <div class="section-head">
       <div><h2>${esc(t("cl.title"))}</h2>${grouped ? `<p class="muted small">${esc(t("cl.subtitle"))}</p>` : ""}</div>
       <div class="add-row">
-        ${S.clients.length ? `<input type="search" id="client-search" aria-label="${esc(search)}" placeholder="${esc(search)}" style="max-width:240px">
-          <select id="client-sort" aria-label="${esc(t("cl.sort"))}" style="width:auto">${CLIENT_SORTS.map((k) =>
-            `<option value="${k}" ${k === clientSort ? "selected" : ""}>${esc(t("cl.sort_" + k))}</option>`).join("")}</select>` : ""}
+        ${S.clients.length ? `<input type="search" id="client-search" aria-label="${esc(search)}" placeholder="${esc(search)}" style="max-width:320px">` : ""}
         <button class="btn primary" id="add-client" ${serverMissing() || !S.target || needsExit ? "disabled" : ""}>${esc(t("cl.add"))}</button>
       </div>
     </div>${needsExit ? `<div class="notice">${esc(t("err.own_exit_required"))}</div>` : ""}`;
@@ -56,7 +54,7 @@ function viewClients() {
   if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p>${needsExit ? "" : `<p class="small">${esc(t("cl.empty_hint2"))}</p>`}</div></section>`;
   const byOwner = new Map();
   const systemGroup = t("cl.system_group");
-  for (const c of sortedClients()) {
+  for (const c of S.clients) {
     const owner = grouped ? c.owner || "" : "";
     if (!byOwner.has(owner)) byOwner.set(owner, []);
     byOwner.get(owner).push(clientRow(c, grouped ? owner || systemGroup : ""));
@@ -81,6 +79,32 @@ function viewClients() {
   clientParts = { shell, rows: groups.flatMap(([, rows]) => rows), order, html, banner: "" };
   return html;
 }
+function clientRoute(c) {
+  const wanted = c.fixed_exit ? "up:" + c.fixed_exit : c.policy.outbound !== "inherit" ? c.policy.outbound : c.default;
+  const preferred = wanted?.startsWith("up:") ? upstreamById(wanted.slice(3)) : null;
+  const upstream = upstreamByNum(c.effective);
+  const blocked = c.enabled && !c.shared_exit && c.effective === "block";
+  const reserve = c.fixed_exit_assigned && c.balanced;
+  if (!c.enabled) return { name: "", note: "", blocked, preferred };
+  if (blocked) {
+    const explicit = wanted === "block" && !c.balanced && !c.fixed_exit_assigned;
+    const note = reserve ? t("cl.route_no_reserve") : preferred ? t("cl.route_exit_down", { name: preferred.name }) : "";
+    return { name: t(explicit ? "out.block" : "cl.route_unavailable"), note, blocked, preferred };
+  }
+  const name = c.shared_exit ? c.shared_exit_name || t("acc.shared_exit")
+    : upstream?.name || t(c.effective === "direct" ? "out.direct" : "out.deleted");
+  const fallback = reserve || (preferred && preferred !== upstream);
+  let note = "";
+  if (fallback) {
+    note = t(c.shared_pool ? "cl.route_pool_reserve" : "cl.route_reserve");
+    if (preferred) note += " " + t("out.instead", { name: preferred.name });
+  } else if (c.shared_pool) note = t("cl.route_pool");
+  else if (c.fixed_exit_assigned) note = t("cl.route_pinned");
+  else if (c.manual_route) note = t("cl.manual");
+  else if (c.balanced) note = t("pool.fixed_auto");
+  return { name, note, blocked, preferred };
+}
+
 function clientRow(c, groupLabel) {
   const group = groupAdmin();
   const live = c.live || {};
@@ -92,25 +116,21 @@ function clientRow(c, groupLabel) {
     (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
     (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
     (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
-  const wanted = c.fixed_exit ? "up:" + c.fixed_exit : p.outbound !== "inherit" ? p.outbound : c.default;
-  const query = [c.name, c.ip, p.note, groupLabel].join(" ").toLowerCase();
+  const route = clientRoute(c);
+  const query = [c.name, c.ip, p.note, groupLabel, route.name, route.preferred?.name].join(" ").toLowerCase();
   const autoOff = c.limits?.auto_off || "";
   const stopped = autoOff === "exp" ? "cl.tag_expired" : autoOff.startsWith("quota:") ? "cl.tag_quota" : "cl.disabled_tag";
   // Скорость сейчас заполняет fillSpeeds: строка не меняется на каждом опросе.
   const activity = !c.enabled ? `<span class="muted">${group ? esc(t(stopped)) : "—"}</span>`
     : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`
       + (online && !group ? `<span class="cl-speed small muted" data-speed="${esc(c.public_key)}"></span>` : "");
-  const manual = c.manual_route;
-  const pool = c.enabled && (c.shared_pool ? "cl.shared_pool" : c.pool_traffic?.length ? "cl.shared_pool_traffic" : "");
   return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc(query)}">
     <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
     <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
     <td data-m="sub">${activity}</td>
     <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${group ? esc(fmtBytes(monthBytes(c))) : trafficCell(c)}</td>
-    <td data-m="right">${c.shared_exit ? `<bdi>${esc(c.shared_exit_name || t("acc.shared_exit"))}</bdi>` : effChip(c.effective, wanted)}
-      ${pool ? `<div class="small muted">${esc(t(pool))}</div>` : ""}
-      ${manual ? `<div class="small muted" style="margin-top:3px">${esc(t(c.fixed_exit_assigned && c.balanced ? "pool.fixed_failover_active" : "cl.manual"))}</div>`
-        : c.balanced && !pool ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
+    <td data-m="right" class="client-route"><bdi class="${route.blocked ? "err" : ""}">${esc(route.name || "—")}</bdi>
+      ${route.note ? `<div class="small muted">${esc(route.note)}</div>` : ""}</td>
   </tr>`];
 }
 /* Скорость клиентов сейчас (1.23.0): S.speeds приходит с каждым ответом опроса, и короткий ответ «ничего не
@@ -124,18 +144,8 @@ function fillSpeeds() {
     if (el.innerHTML !== html) el.innerHTML = html;
   });
 }
-const CLIENT_SORTS = ["ip", "name", "traffic", "activity"];
-let clientSort = (() => { try { return localStorage.getItem("awgr.sort") || "ip"; } catch { return "ip"; } })();
 function monthBytes(c) { const x = c.traffic || {}; return (x.month_rx || 0) + (x.month_tx || 0); }
 function totalBytes(c) { const x = c.traffic || {}; return (x.total_rx || 0) + (x.total_tx || 0); }
-function sortedClients() {
-  const list = [...S.clients];
-  const hs = (c) => (c.enabled && c.live && c.live.handshake) || 0;
-  if (clientSort === "name") list.sort((a, b) => (a.name || "").localeCompare(b.name || "", LANG));
-  else if (clientSort === "traffic") list.sort((a, b) => monthBytes(b) - monthBytes(a));
-  else if (clientSort === "activity") list.sort((a, b) => hs(b) - hs(a));
-  return list;
-}
 function isoDay(ts) {
   const d = new Date(ts * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -238,12 +248,6 @@ bind.clients = () => {
   const soon = $("#client-soon");
   if (soon) soon.onclick = () => { clientSoon = !clientSoon; soon.setAttribute("aria-pressed", clientSoon); filterClients(); };
   if (clientSoon && s) filterClients();
-  const so = $("#client-sort");
-  if (so) so.onchange = () => {
-    clientSort = so.value;
-    try { localStorage.setItem("awgr.sort", clientSort); } catch { /* нет хранилища */ }
-    render();
-  };
   const add = $("#add-client");
   if (add) add.onclick = addClient;
   $$("[data-goto]").forEach((b) => b.onclick = () => goTab(b.dataset.goto));
