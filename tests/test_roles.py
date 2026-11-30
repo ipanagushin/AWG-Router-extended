@@ -2,6 +2,7 @@
 import os
 import random
 import tempfile
+import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
@@ -13,7 +14,8 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 
 from app import balance, checks, nftgen, totp  # noqa: E402
 from app.api import auth, backup, clients, exits, state  # noqa: E402
-from app.engine.common import UpRT  # noqa: E402
+from app.engine import Engine, sni  # noqa: E402
+from app.engine.common import HelperRT, UpRT  # noqa: E402
 from app.engine.routes import RoutesMixin  # noqa: E402
 from app.engine.speed import SpeedMixin  # noqa: E402
 from app.engine.tunnels import TunnelsMixin  # noqa: E402
@@ -114,6 +116,7 @@ class GroupAccountTest(unittest.TestCase):
 
             for uid, body, actor in (("other", {"group_preference": "preferred"}, "anna"),
                                      ("mine", {"fallback": "direct"}, "anna"), ("mine", {"owner": "boris"}, "anna"),
+                                     ("mine", {"pool_access": None}, "anna"), ("mine", {"enabled": False}, "anna"),
                                      ("mine", {"group_preference": "unknown"}, "anna"),
                                      ("sys", {"group_preference": "standby"}, None)):
                 with self.subTest(uid=uid, body=body):
@@ -125,6 +128,92 @@ class GroupAccountTest(unittest.TestCase):
             self.assertEqual(self.store.peek(lambda st: Store.upstream(st, "mine")["group_preference"]), "preferred")
             edit("mine", {"group_preference": "normal"})
             self.assertNotIn("group_preference", self.store.peek(lambda st: Store.upstream(st, "mine")))
+            access = {"scope": "owner", "clients": ["A" * 43 + "="]}
+            edit("sys", {"pool_access": access}, None)
+            self.assertEqual(self.store.peek(lambda st: Store.upstream(st, "sys")["pool_access"]), access)
+
+    def test_backup_preserves_pool_access_and_fixed_exit(self):
+        from test_api import good_state
+
+        st = good_state()
+        pk = next(iter(st["clients"]))
+        u = st["upstreams"][0]
+        u["pool_access"] = {"scope": "selected", "clients": [pk]}
+        st["clients"][pk]["fixed_exit"] = u["id"]
+        restored = backup.clean_backup_state(st)
+        self.assertEqual(restored["upstreams"][0]["pool_access"], u["pool_access"])
+        self.assertEqual(restored["clients"][pk]["fixed_exit"], u["id"])
+
+    def test_owner_scope_restore_keeps_membership_when_group_accounts_are_absent(self):
+        from test_api import good_state
+
+        source = good_state()
+        system_key = next(iter(source["keys"]))
+        group_key = "B" * 42 + "A="
+        source["keys"][group_key] = source["keys"][system_key]
+        source["client_owners"] = {group_key: "anna"}
+        source["upstreams"][0]["pool_access"] = {"scope": "owner", "clients": []}
+        group_exit = {**source["upstreams"][0], "id": "u000002", "num": 2, "owner": "anna"}
+        source["upstreams"].append(group_exit)
+        self.store.mutate(lambda st: st.update(source))
+        with mock.patch.object(backup, "store", self.store), mock.patch.object(backup.engine, "target", None):
+            saved = backup.make_backup()["state"]
+        self.assertNotIn("panel_accounts", saved)
+        self.assertNotIn("client_owners", saved)
+        self.store.mutate(lambda st: backup.restore_state(st, backup.clean_backup_state(saved)))
+        self.assertTrue(all(u["pool_access"]["scope"] == "owner" for u in self.store.snapshot()["upstreams"]))
+
+        target = self.enterContext(tempfile.TemporaryDirectory())
+        fresh = Store(os.path.join(target, "state.json"))
+        fresh.mutate(lambda st: backup.restore_state(st, backup.clean_backup_state(saved)))
+        restored = fresh.snapshot()
+        self.assertNotIn("pool_access_backup", restored)
+        self.assertEqual([u["pool_access"] for u in restored["upstreams"]],
+                         [{"scope": "selected", "clients": [system_key]}, {"scope": "selected", "clients": [group_key]}])
+
+    def test_client_pin_uses_own_exit_and_preserves_original_policy(self):
+        pk = "A" * 43 + "="
+        self.store.mutate(lambda st: st.update(
+            client_owners={pk: "anna"},
+            clients={pk: {"note": "keep", "outbound": "direct", "rules_mode": "inherit"}},
+            upstreams=[{"id": "mine", "owner": "anna"}, {"id": "other", "owner": "boris"}, {"id": "system"}],
+        ))
+        with (mock.patch.object(clients, "store", self.store), mock.patch.object(clients.engine, "trigger")):
+            def pin(uid, account):
+                clients.put_client(SimpleNamespace(account=account, json=lambda: {"fixed_exit": uid}), pk)
+
+            for uid, account in (("other", "anna"), ("system", "anna"), ("mine", None), ([], "anna")):
+                with self.subTest(uid=uid, account=account), self.assertRaises(HTTPError):
+                    pin(uid, account)
+            pin("mine", "anna")
+            self.assertEqual(self.store.snapshot()["clients"][pk]["fixed_exit"], "mine")
+            pin("system", None)
+            self.assertEqual(self.store.snapshot()["clients"][pk]["fixed_exit"], "system")
+            pin(None, "anna")
+        restored = self.store.snapshot()["clients"][pk]
+        self.assertEqual((restored["note"], restored["outbound"], restored["rules_mode"]), ("keep", "direct", "inherit"))
+        self.assertNotIn("fixed_exit", restored)
+
+    def test_pool_overview_shows_only_allowed_exits_and_public_metadata(self):
+        st = self.store.snapshot()
+        st["client_owners"] = {"peer": "anna", "another": "boris"}
+        selected = lambda pk: {"scope": "selected", "clients": [pk]}
+        st["upstreams"] = [
+            {"id": "shared", "num": 1, "name": "Shared", "config": "sensitive", "rate_down": 50,
+             "rate_up": 10, "quota": 100, "owner": "boris", "verified": True},
+            {"id": "private", "num": 2, "name": "Hidden", "pool_access": selected("another")},
+            {"id": "mine", "num": 3, "name": "Selected", "pool_access": selected("peer")},
+            {"id": "skip", "num": 4, "name": "Excluded"},
+        ]
+        st["routing"]["balance"] = {"skip": ["skip"]}
+        with (mock.patch.object(state.engine, "rt", {"shared": object()}),
+              mock.patch.object(state.engine, "health", {"shared": {"healthy": True, "group_quality": "slow"}}),
+              mock.patch.object(state.engine.traffic, "out_used", return_value=115)):
+            rows = state._pool_overview(st, "anna")
+        self.assertEqual(rows, [
+            {"name": "Shared", "status": "slow", "rate_down": 50, "rate_up": 10, "remaining": 0},
+            {"name": "Selected", "status": "unavailable", "rate_down": None, "rate_up": None, "remaining": None},
+        ])
 
     def test_group_client_traffic_does_not_disclose_other_groups_exit_ids(self):
         def seed(st):
@@ -270,6 +359,66 @@ class GroupTotpTest(unittest.TestCase):
 
 
 class GroupRoutingTest(unittest.TestCase):
+    def test_live_sni_restarts_immediately_when_exit_access_changes(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        t = SimpleNamespace(key="demo", pid=4242)
+        proc = mock.Mock()
+        proc.poll.return_value = None
+        e.sni = HelperRT(proc, f"demo|10.8.1.1|{sni.config.SNI_PROXY_PORT}", "old")
+        e._sni_retry = time.time()
+        st = e.store.snapshot()
+        st["upstreams"] = [{"id": "private", "num": 1, "pool_access": {"scope": "selected", "clients": []}}]
+        policy = {"rules": [], "default": "block", "domain": [(["sites"], "direct")]}
+        with (mock.patch.object(sni.config, "DRY_RUN", False),
+              mock.patch.multiple(sni, SNI_CONF=os.path.join(data, "sni.json"),
+                                  SNI_BEAT=os.path.join(data, "sni.beat"), LOG_DIR=data),
+              mock.patch.object(e, "_policies", return_value=(policy, {})),
+              mock.patch.object(e, "_up_list", return_value=[]),
+              mock.patch.object(e, "tunnel_addr", return_value=("10.8.1.1", "10.8.1.0/24")),
+              mock.patch.object(e, "_sni_shared", return_value={}),
+              mock.patch.object(e, "_stop_sni") as stop,
+              mock.patch.object(e, "_input_rule"),
+              mock.patch.object(sni.time, "sleep"),
+              mock.patch.object(sni.subprocess, "Popen", return_value=proc) as start):
+            self.assertEqual(e._sync_sni(t, st), sni.config.SNI_PROXY_PORT)
+        stop.assert_called_once()
+        start.assert_called_once()
+        self.assertIn("|access=", e.sni.key)
+
+    def test_private_exit_cannot_be_used_by_fallback_or_old_sticky_mark(self):
+        r = RoutesMixin()
+        r.bal_nums, r.rbal_nums = {1, 2}, {1, 3}
+        r.over_quota = lambda _: False
+        r.health = {"private": {"healthy": True}, "down": {"state": "down"}}
+        st = {"upstreams": [{"id": "private", "num": 1, "pool_access": {"scope": "owner", "clients": ["invited"]}},
+                            {"id": "down", "num": 2, "fallback": "up:private"}],
+              "client_owners": {"guest": "anna", "invited": "anna"}}
+        self.assertEqual(r.resolve_client("up:down", st, "guest"), "block")
+        self.assertEqual(r.resolve_client("up:down", st, "invited"), 1)
+        self.assertEqual(r.resolve_client("up:private", st, "system"), 1)
+        self.assertEqual(r.resolve_client("up:private", st, None), "block")
+        self.assertEqual(r.sticky_nums(st), {2, 3})
+
+    def test_pin_bypasses_balanced_rules_but_never_falls_back(self):
+        r = RoutesMixin()
+        r.health = {"mine": {"healthy": True}}
+        r.over_quota = lambda _: False
+        r.rt = {"mine": object()}
+        st = {"client_owners": {"peer": "anna"}, "clients": {"peer": {"fixed_exit": "mine"}},
+              "upstreams": [{"id": "mine", "num": 1, "owner": "anna", "fallback": "direct"}],
+              "routing": {"default": "direct", "balance": {"on": True, "skip": ["mine"]},
+                          "rules": [{"lists": ["some"], "balance": ["else"]}]}}
+        pol = r.policy_for(st, "peer")
+        self.assertEqual(pol["rules"], [])
+        self.assertFalse(pol["balanced"])
+        self.assertIsNone(pol["group"])
+        self.assertEqual(r.default_out(st, "peer", pol), "up:mine")
+        r.health["mine"] = {"state": "down"}
+        self.assertEqual(r.default_out(st, "peer", pol), "block")
+        st["upstreams"].clear()
+        self.assertEqual(r.default_out(st, "peer", pol), "block")
+
     def test_verified_own_exit_then_shared_exit_and_never_direct(self):
         routes = RoutesMixin()
         routes.balancer = balance.Balancer()
@@ -296,6 +445,18 @@ class SharedPoolTest(unittest.TestCase):
     @staticmethod
     def member(uid, owner, quality="stable", quota=0):
         return {"id": uid, "owner": owner, "up": 100, "down": 100, "quality": quality, "quota_used": quota}
+
+    def test_access_limits_initial_assignment_and_invalidates_old_assignment(self):
+        private = {**self.member("private", None), "allowed_clients": {"allowed"}}
+        slow = self.member("slow", "anna", quality="slow")
+        group, normal = balance.GroupBalancer(), balance.Balancer()
+        group.assign = {"banned": "private"}
+        normal.assign = {"banned": "private"}
+        self.assertEqual(group.plan([private, slow], {"allowed": "anna", "banned": "anna"}, normal, .85, 0),
+                         {"allowed": "private", "banned": "slow"})
+        self.assertEqual(normal.plan([private, slow], ["banned"], 0), {"banned": "slow"})
+        self.assertEqual(normal.plan([private], ["banned"], 10), {})
+        self.assertEqual(group.plan([private], {"banned": "anna"}, normal, .85, 10), {})
 
     def test_both_local_exits_then_stable_reserve_without_hard_quota(self):
         pool, stats = balance.GroupBalancer(), balance.Balancer()

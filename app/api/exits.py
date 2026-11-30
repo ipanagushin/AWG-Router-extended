@@ -100,7 +100,7 @@ def _after_exit_routing(lists_changed: tuple) -> None:
 
 def _group_request(req, body) -> str | None:
     account = auth.request_account(req)
-    allowed = {"name", "config", "quota_gb", "rate_down", "rate_up", "enabled", "quic", "primary", "group_preference"}
+    allowed = {"name", "config", "quota_gb", "rate_down", "rate_up", "quic", "primary", "group_preference"}
     if account and body.keys() - allowed:
         bad("err.forbidden", 403)
     return account
@@ -133,6 +133,14 @@ def _set_group_preference(u: dict, body: dict) -> None:
         u["group_preference"] = preference
 
 
+def _set_pool_access(u: dict, body: dict) -> None:
+    if "pool_access" in body:
+        if (access := checks.pool_access(body["pool_access"])) is None:
+            u.pop("pool_access", None)
+        else:
+            u["pool_access"] = access
+
+
 @app.post("/api/upstreams", scope="session")
 def add_upstream(req):
     body = req.json()
@@ -163,6 +171,7 @@ def add_upstream(req):
         st["upstreams"].append(u)
         _set_primary(st, u, body)
         _set_group_preference(u, body)
+        _set_pool_access(u, body)
         if body.get("make_default") and st["routing"]["default"] in ("direct", "block"):
             st["routing"]["default"] = "up:" + u["id"]
         with field("routing"):
@@ -211,6 +220,7 @@ def edit_upstream(req, uid):
             bad("err.forbidden", 403)
         _set_primary(st, u, body)
         _set_group_preference(u, body)
+        _set_pool_access(u, body)
         if "name" in body:
             with field("name"):
                 u["name"] = checks.name(body["name"])

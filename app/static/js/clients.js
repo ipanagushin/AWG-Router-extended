@@ -387,6 +387,13 @@ function editClient(pk, section = null) {
   const group = groupAdmin();
   let view = section || (c.has_config ? "connect" : group ? "manage" : "route");
   const L = c.limits || {};
+  const fixed = c.fixed_exit || (c.fixed_exit_assigned ? "_" : "");
+  const exits = S.upstreams.filter((u) => (c.fixed_choices || []).includes(u.id));
+  const fixedField = fixed || exits.length ? `<label class="field"><span>${esc(t("pool.fixed"))}</span>
+    <select id="c-fixed" data-field="fixed_exit"><option value="">${esc(t("pool.fixed_auto"))}</option>
+      ${fixed && !exits.some((u) => u.id === fixed) ? `<option value="${esc(fixed)}" selected>${esc(t("pool.fixed_unavailable"))}</option>` : ""}
+      ${exits.map((u) => `<option value="${esc(u.id)}" ${u.id === fixed ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>
+    <span class="hint">${esc(t("pool.fixed_hint"))}</span></label>` : "";
   const defaultRate = (key) => c.default_rates?.[key] ? t("acc.rate_default", { n: c.default_rates[key] }) : t("cl.no_limit");
   const note = `<label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}" placeholder="${esc(t("cl.note_ph"))}"></label>`;
   openModal(c.name || c.ip, `
@@ -410,6 +417,7 @@ function editClient(pk, section = null) {
     </div>
     <div id="c-pane-manage" class="c-pane">
       <label class="field"><span>${esc(t("cl.name"))}</span><input type="text" id="c-name" maxlength="60" value="${esc(c.name)}"></label>
+      ${fixedField}
       <label class="field"><span>${esc(t("acc.client_dns"))}</span><input type="text" data-field="dns" id="c-dns" dir="ltr" value="${esc((c.dns || []).join(", "))}" placeholder="${esc(t("acc.dns_default"))}"></label>
       ${group ? note : ""}
       ${trafficHtml(c)}
@@ -606,6 +614,8 @@ function editClient(pk, section = null) {
       const note = $("#c-note").value.trim();
       const policy = group ? { note } : { outbound: $("#c-out").value, rules_mode: draft.rules_mode,
         rules: draft.rules_mode === "custom" ? draft.rules : [], note };
+      const pin = $("#c-fixed");
+      if (pin && pin.value !== fixed) policy.fixed_exit = pin.value || null;
       await api("PUT", "clients/" + encodeURIComponent(pk), policy);
       newLists.length = 0;                       // сохранены вместе с правилами клиента
       closeModal(); toast(t("toast.saved_applying")); refresh();

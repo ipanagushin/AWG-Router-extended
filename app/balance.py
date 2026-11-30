@@ -50,6 +50,11 @@ def _bps(mbit: float) -> float:
     return mbit * 1_000_000 / 8
 
 
+def eligible(member: dict, pk: str | None) -> bool:
+    clients = member.get("allowed_clients")
+    return clients is None or pk in clients
+
+
 class Balancer:
     def __init__(self):
         self.exit_rate: dict[str, list[float]] = {}            # выход → [от клиентов, к клиентам], байт/с
@@ -152,7 +157,8 @@ class Balancer:
     def plan(self, members: list[dict], clients: list[str], now: float) -> dict[str, str]:
         """members — [{"id", "up", "down"}] рабочих выходов балансировки (ограничения в Мбит/с или
         None) в порядке списка; clients — ключи клиентов «как у всех». → {клиент: id выхода}."""
-        ids = {m["id"] for m in members}
+        by_id = {m["id"]: m for m in members}
+        ids = set(by_id)
         keep = set(clients)
         self.assign = {pk: u for pk, u in self.assign.items() if pk in keep}
         self.moved = {pk: t for pk, t in self.moved.items() if pk in keep}
@@ -166,9 +172,12 @@ class Balancer:
         per_exit = self.counts()
         typical = self._typical()
         for pk in sorted(clients):
-            if self.assign.get(pk) not in ids:
+            current = by_id.get(self.assign.get(pk))
+            if current is None or not eligible(current, pk):
                 prev = self.assign.pop(pk, None)
-                uid = self.pick(members, loads)
+                uid = self.pick([m for m in members if eligible(m, pk)], loads)
+                if uid is None:
+                    continue
                 self.assign[pk] = uid
                 if prev is not None:
                     self.moved[pk] = now
@@ -218,7 +227,7 @@ class Balancer:
             new_hi = self._load([max(h[0] - r[0], 0), max(h[1] - r[1], 0)], caps[hi])
             for m in members:
                 lo = m["id"]
-                if lo == hi:
+                if lo == hi or not eligible(m, pk):
                     continue
                 low = self.rate(lo)
                 new_max = max(new_hi, self._load([low[0] + r[0], low[1] + r[1]], caps[lo]))
@@ -267,7 +276,8 @@ class GroupBalancer:
         self.overloaded = {uid: self.overloaded.get(uid, now) for uid, load in loads.items() if load >= threshold}
         previous = self.assign
         self.assign = {pk: uid for pk, uid in previous.items() if pk in owners and uid in by_id
-                       and (uid in stable or not stable)}
+                       and eligible(by_id[uid], pk)
+                       and (uid in stable or not any(eligible(by_id[i], pk) for i in stable))}
         self.moved = {pk: at for pk, at in self.moved.items() if pk in owners}
         counts = stats.counts()
         local_counts: dict[str, int] = {}
@@ -308,13 +318,15 @@ class GroupBalancer:
         for pk, owner in sorted(owners.items()):
             if pk in self.assign or not by_id:
                 continue
-            local = own.get(owner, [])
+            local = [uid for uid in own.get(owner, []) if eligible(by_id[uid], pk)]
+            stable_allowed = [uid for uid in stable if eligible(by_id[uid], pk)]
             local_spare = [uid for uid in local if projected(pk, uid) < threshold]
             regular_spare = [uid for uid in local_spare if uid not in standby]
-            pool_spare = [uid for uid in stable if projected(pk, uid) < threshold]
-            foreign_slow = [uid for uid in by_id if by_id[uid]["owner"] != owner]
-            place(pk, best(regular_spare or local_spare or pool_spare or local or stable or foreign_slow or by_id,
-                           owner))
+            pool_spare = [uid for uid in stable_allowed if projected(pk, uid) < threshold]
+            allowed = [uid for uid in by_id if eligible(by_id[uid], pk)]
+            foreign_slow = [uid for uid in allowed if by_id[uid]["owner"] != owner]
+            if choices := regular_spare or local_spare or pool_spare or local or stable_allowed or foreign_slow or allowed:
+                place(pk, best(choices, owner))
 
         if now - self.last_move >= STEP:
             # Сначала освобождаем перегруженные выходы от резервного трафика других групп.
@@ -326,7 +338,8 @@ class GroupBalancer:
                 if now - self.moved.get(pk, -math.inf) < CLIENT_PAUSE:
                     continue
                 owner = owners[pk]
-                local = [uid for uid in own.get(owner, []) if uid != src and projected(pk, uid) < threshold]
+                local = [uid for uid in own.get(owner, []) if uid != src and eligible(by_id[uid], pk)
+                         and projected(pk, uid) < threshold]
                 regular = [uid for uid in local if uid not in standby]
                 congested = (now - self.overloaded.get(src, math.inf) >= SUSTAIN
                              and max(stats.client_rate.get((pk, src), (0, 0))) >= ACTIVE_BPS)
@@ -340,7 +353,8 @@ class GroupBalancer:
                 else:
                     destinations = []
                 if congested and not destinations:
-                    destinations = [uid for uid in stable if uid != src and projected(pk, uid) < threshold]
+                    destinations = [uid for uid in stable if uid != src and eligible(by_id[uid], pk)
+                                    and projected(pk, uid) < threshold]
                 if not destinations and not borrowed and src not in standby and max(recent.get(pk, (0, 0))) < ACTIVE_BPS:
                     destinations = [uid for uid in regular if (local_counts.get(uid, 0) + 1) / weight(uid)
                                     < local_counts[src] / weight(src) and loads[uid] <= loads[src] + QUANT]

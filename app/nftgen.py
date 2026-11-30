@@ -387,7 +387,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
              global_policy: dict, client_policies: dict[str, dict], sniff_port: int | None = None,
              balance: set[int] | frozenset = frozenset(), dom_filter: bool = False,
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
-             limits: dict[int, tuple[int, int]] | None = None) -> str:
+             limits: dict[int, tuple[int, int]] | None = None, fixed_ips: set[str] | None = None) -> str:
     """sniff_port — где слушает sniproxy.py (правила по доменам);
     None — посредника нет, правила по доменам не действуют, работают только правила по адресам.
     balance — номера рабочих выходов балансировки: соединение, записанное в conntrack на один из них,
@@ -412,6 +412,11 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     quic = bool(quic and marks)
     out = [f"table ip {T}", f"delete table ip {T}", f"table ip {T} {{"]
     out.append(_set_block("local4", LOCAL_NETS))
+    restricted = {u["num"]: u["allowed_ips"] for u in upstreams if "allowed_ips" in u}
+    for num, ips in sorted(restricted.items()):
+        out.append(_set_block(f"exit_clients_{num}", ips))
+    if quic and fixed_ips:
+        out.append(_set_block("fixed_clients", sorted(fixed_ips)))
     if dom_filter:
         out.append(f"\tset {DOM_SET} {{\n\t\ttype ipv4_addr\n\t\tflags timeout\n\t}}")
     for lid in sorted(available):
@@ -443,6 +448,10 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
                  f"ct mark set {config.QUIC_PASS_MARK | config.QUIC_CT_BIT:#x}\n"
                  f"\t\tudp dport 443 meta mark != 0x0 meta mark != {config.QUIC_PASS_MARK:#x} "
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
+    if quic:
+        for num in sorted(restricted, reverse=True):
+            quic_line = (f"\t\tip saddr != @exit_clients_{num} meta mark & {0xFFFFFFFF ^ bits:#x} == {mark_for(num):#x} "
+                         "ct mark set 0x0 meta mark set 0x0\n" + quic_line)
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle; policy accept;
 \t\tiifname != "{wg_iface}" return
@@ -492,6 +501,11 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     ]
     for u in sorted(upstreams, key=lambda x: x["num"]):
         ifn = f"{config.IFACE_PREFIX}{u['num']}"
+        if u["num"] in restricted:
+            allowed = f"@exit_clients_{u['num']}"
+            fwd.append(f'\t\tiifname "{wg_iface}" oifname "{ifn}" ip saddr != {allowed} '
+                       "reject with icmp type admin-prohibited")
+            fwd.append(f'\t\tiifname "{ifn}" oifname "{wg_iface}" ip daddr != {allowed} drop')
         mss = int(u.get("mtu", 1280)) - 40
         fwd.append(f'\t\toifname "{ifn}" tcp flags & (syn | rst) == syn '
                    f'tcp option maxseg size > {mss} tcp option maxseg size set {mss}')
@@ -521,12 +535,13 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         live = sorted({mark_for(n) for n in up_nums}
                       | {config.QUIC_PASS_MARK, config.QUIC_DIRECT_MARK, config.MARK_BLOCK})
         restore = ", ".join(f"{m | config.QUIC_CT_BIT:#x}" for m in live)
+        pinned = "\t\tip saddr @fixed_clients return\n" if fixed_ips else ""
         out.append(f"""\tchain c_quic {{
 \t\ttype filter hook prerouting priority mangle - 5; policy accept;
 \t\tiifname != "{wg_iface}" return
 \t\tudp dport != 443 return
 \t\tip daddr @local4 return
-\t\tct mark {{ {restore} }} meta mark set ct mark & {keep:#x} accept
+{pinned}\t\tct mark {{ {restore} }} meta mark set ct mark & {keep:#x} accept
 \t\tct state != new return
 \t\t{who}{dom}queue num {config.QUIC_QUEUE} bypass
 \t}}""")

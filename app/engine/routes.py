@@ -12,28 +12,29 @@ from ..store import Store
 from .common import RUN_DIR, log
 
 ROUTES_EVERY = 60                                # маршруты таблиц выходов ставятся заново не реже, с
+UNSCOPED = object()
 
 
 class RoutesMixin:
     """Маршрутизация: решения и правила nftables / ip rule (часть Engine)."""
 
     # --------------------------------------------------------------- policy
-    def resolve(self, out: str, st: dict, depth: int = 0):
+    def resolve(self, out: str | int, st: dict, depth: int = 0, *, client=UNSCOPED):
         """Выход из настроек → фактический: 'direct' | 'block' | номер туннеля."""
-        if out in ("direct", "block"):
+        if isinstance(out, int) or out in ("direct", "block"):
             return out
         if depth > 6:
             return "block"
         if out.startswith("up:"):
             u = Store.upstream(st, out[3:])
-            if not u:
+            if not u or (client is not UNSCOPED and not self._pool_allows(st, u, client)):
                 return "block"
             known = u["id"] in self.health     # нет записи: проверки ещё не было (первый проход после запуска панели)
             h = self.health.get(u["id"], {})
             if u.get("enabled", True) and h.get("healthy"):
                 if not self.over_quota(u):
                     return u["num"]
-                return self.resolve(self.quota_target(u), st, depth + 1)
+                return self.resolve(self.quota_target(u), st, depth + 1, client=client)
             if u.get("enabled", True) and (not known or h.get("state") == "connecting"):
                 # выход только что запущен и ещё не ответил (запуск и обновление панели, перезапуск сервера, правка
                 # выхода): обычно это доли секунды — блок, а не резерв, иначе с резервом «Напрямую» клиенты до
@@ -41,13 +42,32 @@ class RoutesMixin:
                 # Выход без записи — тоже блок: правила до запуска туннелей (_hold_rules) ставятся раньше первой
                 # проверки, и с резервом «Напрямую» после запуска панели клиенты 1–2 с шли мимо выхода
                 return "block"
-            return self.resolve(u.get("fallback") or "direct", st, depth + 1)
+            return self.resolve(u.get("fallback") or "direct", st, depth + 1, client=client)
         return "block"
+
+    @staticmethod
+    def _pool_allows(st: dict, u: dict, pk: str | None) -> bool:
+        return Store.pool_allows(u, pk, st.get("client_owners", {}).get(pk))
+
+    def resolve_client(self, out: str | int, st: dict, pk: str | None):
+        return self.resolve(out, st, client=pk) if any(u.get("pool_access") for u in st["upstreams"]) else \
+            self.resolve(out, st)
+
+    def _member(self, st: dict, u: dict) -> dict:
+        member = {"id": u["id"], "num": u["num"], "up": shaping.mbit(u.get("rate_up")),
+                  "down": shaping.mbit(u.get("rate_down"))}
+        if u.get("pool_access"):
+            member["allowed_clients"] = {c["public_key"] for c in self.clients
+                                         if self._pool_allows(st, u, c["public_key"])}
+        return member
 
     def policy_for(self, st: dict, pk: str | None) -> dict:
         """Политика в терминах настроек (до резолва), с учётом настроек клиента."""
         g = st["routing"]
         cp = st["clients"].get(pk or "", {})
+        if fixed := cp.get("fixed_exit"):
+            return {"rules": [], "group": None, "default": "up:" + fixed, "custom": True,
+                    "balanced": False, "rbal": False, "own": False, "fixed_exit": fixed}
         rules = g["rules"]
         if cp.get("rules_mode") == "custom":
             rules = cp.get("rules") or []
@@ -75,8 +95,7 @@ class RoutesMixin:
         if not self.balance_on(st):
             return []
         skip = set((st["routing"].get("balance") or {}).get("skip") or [])
-        return [{"id": u["id"], "num": u["num"], "up": shaping.mbit(u.get("rate_up")),
-                 "down": shaping.mbit(u.get("rate_down"))}
+        return [self._member(st, u)
                 for u in st["upstreams"] if u["id"] not in skip and u["id"] in self.rt
                 and (not u.get("owner") or u.get("verified"))
                 and self.resolve("up:" + u["id"], st) == u["num"]]
@@ -87,13 +106,12 @@ class RoutesMixin:
         ids = r.get("balance") or []
         ups = [u for u in st["upstreams"] if u["id"] in ids and u["id"] in self.rt
                and self.resolve("up:" + u["id"], st) == u["num"]]
-        return [{"id": u["id"], "num": u["num"], "up": shaping.mbit(u.get("rate_up")),
-                 "down": shaping.mbit(u.get("rate_down"))} for u in sorted(ups, key=lambda u: ids.index(u["id"]))]
+        return [self._member(st, u) for u in sorted(ups, key=lambda u: ids.index(u["id"]))]
 
-    def rule_pending(self, st: dict, ids) -> bool:
+    def rule_pending(self, st: dict, ids, pk: str | None = None) -> bool:
         """Среди выходов есть включённый, который ещё не ответил (только что запущен, проверки ещё не было): пока
         рабочих нет — блок, а не резерв (решение Н1 и Г1: с резервом «Напрямую» клиенты шли бы мимо выхода)."""
-        return any(u["id"] in ids and u.get("enabled", True) and
+        return any(u["id"] in ids and self._pool_allows(st, u, pk) and u.get("enabled", True) and
                    (u["id"] not in self.health or self.health[u["id"]].get("state") == "connecting")
                    for u in st["upstreams"])
 
@@ -125,9 +143,9 @@ class RoutesMixin:
         g = self.rule_group(r, pk, own)
         uid = ((getattr(self, "rbal_plan", None) or {}).get(g) or {}).get(pk) if pk else \
             (getattr(self, "rbal_new", None) or {}).get(g)
-        if uid and uid in r["balance"] and Store.upstream(st, uid):
+        if uid and uid in r["balance"] and (u := Store.upstream(st, uid)) and self._pool_allows(st, u, pk):
             return "up:" + uid, True
-        if self.rule_pending(st, r["balance"]):
+        if self.rule_pending(st, r["balance"], pk):
             return "block", False
         return r.get("balance_fb") or "block", False
 
@@ -135,7 +153,8 @@ class RoutesMixin:
         """Распределение клиентов правил с балансировкой. У каждого правила (у своего правила клиента — у пары
         «клиент, правило») свой Balancer: клиенты — те, кто идёт по этому правилу, скорость клиента — его трафик по
         правилу (учёт по правилам), загрузка выхода — весь трафик выхода (из основной балансировки)."""
-        ips = {c["public_key"] for c in self.clients if c.get("ip")}
+        ips = {c["public_key"] for c in self.clients if c.get("ip")
+               and not st["clients"].get(c["public_key"], {}).get("fixed_exit")}
         own = {pk for pk, cp in st["clients"].items() if cp.get("rules_mode") == "custom"}
         general = sorted(pk for pk in ips if pk not in own)
         groups = {}
@@ -155,7 +174,7 @@ class RoutesMixin:
             b.feed_clients({(b.assign.get(pk), pk): d for (rid, pk), d in recent.items()
                             if rid == r["id"] and pk in pks}, now)
             members = self.rule_members(st, r)
-            plans[g], news[g] = b.plan(members, pks, now), b.pick(members)
+            plans[g], news[g] = b.plan(members, pks, now), b.pick([m for m in members if balance.eligible(m, None)])
             nums |= {m["num"] for m in members}
             self.rbal[g] = b
             mv = b.last_move
@@ -168,10 +187,12 @@ class RoutesMixin:
                                        **{"from": name(mv["from"])}, to=name(mv["to"])))
         self.rbal_plan, self.rbal_new, self.rbal_nums = plans, news, nums
 
-    def sticky_nums(self) -> set[int]:
+    def sticky_nums(self, st: dict) -> set[int]:
         """Выходы, у которых открытые соединения держатся на выходе (Sticky): рабочие выходы основной балансировки и
         балансировок в правилах. Одинаково для nftables, sniproxy.py и DNS на сервере (nftgen.layout)."""
-        return set(self.bal_nums) | set(getattr(self, "rbal_nums", None) or ())
+        # Запомненная метка общая для всех политик. Ограниченный выход нельзя принять по старой метке.
+        restricted = {u["num"] for u in st["upstreams"] if u.get("pool_access")}
+        return (set(self.bal_nums) | set(getattr(self, "rbal_nums", None) or ())) - restricted
 
     def _balance(self, st: dict) -> None:
         try:
@@ -183,7 +204,7 @@ class RoutesMixin:
         pks = [c["public_key"] for c in self.clients if c.get("ip")
                and self.policy_for(st, c["public_key"])["balanced"]]
         self.bal = self.balancer.plan(members, pks, time.time())
-        self.bal_new = self.balancer.pick(members)
+        self.bal_new = self.balancer.pick([m for m in members if balance.eligible(m, None)])
         self.bal_nums = {m["num"] for m in members}
         self._assign_groups(st)
         mv = self.balancer.last_move
@@ -225,9 +246,8 @@ class RoutesMixin:
             if not self._group_exit_available(st, u, skip):
                 continue
             quota = min(1, self.traffic.out_used(uid) / u["quota"]) if u.get("quota") else 0
-            members.append({"id": uid, "owner": u.get("owner"), "quality": quality, "quota_used": quota,
-                            "preference": u.get("group_preference"),
-                            "up": shaping.mbit(u.get("rate_up")), "down": shaping.mbit(u.get("rate_down"))})
+            members.append({**self._member(st, u), "owner": u.get("owner"), "quality": quality, "quota_used": quota,
+                            "preference": u.get("group_preference")})
         threshold = options.get("group_load", balance.GROUP_DEFAULTS["group_load"]) / 100
         self.group_bal = self.group_balancer.plan(members, owners, self.balancer, threshold, time.monotonic())
 
@@ -242,21 +262,26 @@ class RoutesMixin:
         назначила ('up:<id>'), иначе — из политики (а если все выходы балансировки лежат —
         выход по умолчанию: он же запасной)."""
         pol = pol or self.policy_for(st, pk)
+        if uid := pol.get("fixed_exit"):
+            u = Store.upstream(st, uid)
+            if u and uid in self.rt and self.resolve_client("up:" + uid, st, pk) == u["num"]:
+                return "up:" + uid
+            return "block"
         if pol.get("group"):
             uid = getattr(self, "group_bal", {}).get(pk)
             u = Store.upstream(st, uid) if uid else None
             skip = (st["routing"].get("balance") or {}).get("skip") or []
-            if u and self._group_exit_available(st, u, skip):
+            if u and self._pool_allows(st, u, pk) and self._group_exit_available(st, u, skip):
                 return "up:" + uid
             return "block"
         if pol.get("balanced"):
             uid = self.bal.get(pk) if pk else self.bal_new
-            if uid and Store.upstream(st, uid):
+            if uid and (u := Store.upstream(st, uid)) and self._pool_allows(st, u, pk):
                 return "up:" + uid
             # рабочих выходов балансировки нет, а какой-то из отмеченных только подключается (запуск панели, проверки ещё
             # не было): блок, а не запасной выход — с запасным «Напрямую» клиенты шли бы мимо выходов (решения Н1, Г1)
             skip = set((st["routing"].get("balance") or {}).get("skip") or [])
-            if self.rule_pending(st, {u["id"] for u in st["upstreams"] if u["id"] not in skip}):
+            if self.rule_pending(st, {u["id"] for u in st["upstreams"] if u["id"] not in skip}, pk):
                 return "block"
         return pol["default"]
 
@@ -346,6 +371,7 @@ class RoutesMixin:
         if labels is None:
             labels = self.labels_on()
         rl = self.rule_limits(st) if labels else {}
+        scoped = any(u.get("pool_access") for u in st["upstreams"])
 
         def conv(pol: dict, pk: str | None) -> dict:
             ip_rules, dom, dns, slots, dslots, lims, dlims = [], [], [], [], [], [], []
@@ -353,21 +379,21 @@ class RoutesMixin:
             for k, r in enumerate(pol["rules"]):
                 own = pol.get("own", False)
                 out, sticky = self.rule_out(st, r, pk, own)
+                eff = self.resolve_client(out, st, pk)
                 lim = rl.get(self.rule_group(r, pk, own) if r.get("id") else "", (None,))[0]
                 if any(lid in dl for lid in r["lists"]):
-                    dom.append(([lid for lid in r["lists"] if lid in dl], out))
-                    dns.append((dom[-1][0], out, list(r.get("dns") or ())))
+                    dom.append(([lid for lid in r["lists"] if lid in dl], eff if scoped else out))
+                    dns.append((dom[-1][0], dom[-1][1], list(r.get("dns") or ())))
                     dslots.append(k)
                     dlims.append(lim)
                     keep = keep or lim is not None or bool(labels and r.get("quota"))
                 else:
-                    eff = self.resolve(out, st)
                     # балансировка в правиле: соединение держится на выходе, пока тот среди рабочих (как у «По умолчанию»)
                     ip_rules.append((r["lists"], nftgen.Sticky(eff) if sticky and isinstance(eff, int)
                                      and eff in (getattr(self, "rbal_nums", None) or ()) else eff))
                     slots.append(k)
                     lims.append(lim)
-            default = self.resolve(self.default_out(st, pk, pol), st)
+            default = self.resolve_client(self.default_out(st, pk, pol), st, pk)
             # правила по доменам, которые ведут туда же, куда всё остальное, ничего не меняют —
             # но включили бы перехват всего HTTPS/HTTP клиента посредником. Только если и правила по
             # адресам ведут туда же: домен проверяется раньше них и мог бы увести сайт мимо правила по
@@ -394,7 +420,7 @@ class RoutesMixin:
             if not c.get("ip"):
                 continue
             pol = self.policy_for(st, c["public_key"])
-            if pol["custom"] or pol["balanced"] or pol.get("rbal"):
+            if scoped or pol["custom"] or pol["balanced"] or pol.get("rbal"):
                 cps[c["ip"]] = conv(pol, c["public_key"])
         return gp, cps
 
@@ -410,6 +436,9 @@ class RoutesMixin:
                 # QUIC впустую, прежде чем перейти на TCP
                 ups.append({"num": u["num"], "snat": pc.address, "mtu": pc.mtu,
                             "no_quic": pc.kind == "socks5" and not u.get("quic")})
+                if u.get("pool_access"):
+                    ups[-1]["allowed_ips"] = sorted({c["ip"] for c in self.clients if c.get("ip")
+                                                    and self._pool_allows(st, u, c["public_key"])})
         return ups
 
     def build_ruleset(self, t: system.Target, st: dict, sniff_port: int | None = None, quic: bool = False,
@@ -423,10 +452,12 @@ class RoutesMixin:
         used = {lid for p in [gp, *cps.values()] for l, _ in p["rules"] for lid in l}
         lst = {lid: self._cidrs(lid) for lid in used}
         return nftgen.generate(t.iface, lst, [] if hold else self._up_list(st), gp, cps, sniff_port,
-                               frozenset() if hold else self.sticky_nums(),
+                               frozenset() if hold else self.sticky_nums(st),
                                dom_filter=sniff_port is not None and self.dom_filter_on(st), quic=quic,
                                strict=sniff_port is None and self.strict(st), slots=self._sniff_slots, labels=labels,
-                               limits=self.limit_rates(st) if labels else None)
+                               limits=self.limit_rates(st) if labels else None,
+                               fixed_ips={c["ip"] for c in self.clients if c.get("ip")
+                                          and st["clients"].get(c["public_key"], {}).get("fixed_exit")})
 
     def limit_rates(self, st: dict) -> dict[int, tuple[int, int]]:
         """Ограничения скорости правил для nftgen: {номер j: (к клиентам, от клиентов) байт/с; 0 — без ограничения}."""

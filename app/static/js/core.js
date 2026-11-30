@@ -543,7 +543,7 @@ async function refresh(auto = false) {
   if (auto && tab === "routing" && !anyModal()) { fillRuleTraffic(); drawClientRules(); drawPoolStatus(); }
   listsBusy = busy;
   // при фоновом опросе не трогаем вкладки с формами и результатами проверок
-  if (auto && !["overview", "clients", "exits"].includes(tab)) return;
+  if (auto && !["overview", "clients", "exits", "pool"].includes(tab)) return;
   if (auto && anyModal()) return;
   // не перерисовываем, пока человек печатает в поиске или выбирает сортировку
   const a = document.activeElement;
@@ -680,18 +680,23 @@ function render(force = false) {
   if (!S) return;
   // вкладка приходит из адреса (#…): Map вместо объекта, чтобы #toString или #__proto__ не доставали
   // свойства Object.prototype
-  const views = new Map([["overview", viewOverview], ["clients", viewClients], ["exits", viewExits],
+  const views = new Map([["overview", viewOverview], ["clients", viewClients], ["exits", viewExits], ["pool", viewPool],
                          ["accounts", viewAccounts], ["routing", viewRouting], ["server", viewServer],
                          ["system", viewSystem], ["security", viewSecurity]]);
   if (!views.has(tab)) tab = "overview";
   if (groupAdmin()) {
-    for (const name of views.keys()) if (!["clients", "exits", "security"].includes(name)) views.delete(name);
+    for (const name of views.keys()) if (!["clients", "exits", "pool", "security"].includes(name)) views.delete(name);
     if (!views.has(tab)) {
       tab = "clients";
       history.replaceState(null, "", "#clients");
     }
   } else {
     views.delete("security");
+    views.delete("pool");
+    if (tab === "pool") {
+      tab = "exits";
+      history.replaceState(null, "", "#exits");
+    }
     if (tab === "security") {
       tab = "system";
       history.replaceState(null, "", "#system");

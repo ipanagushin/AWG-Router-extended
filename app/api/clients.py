@@ -9,6 +9,7 @@ import time
 from .. import (awgconf, checks, config, cps, limits)
 from ..checks import bad
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
+from ..store import Store
 from ..users import check_client_dns
 from ..web import Page
 from . import auth, routing
@@ -194,24 +195,40 @@ def put_client(req, pk):
         bad("err.bad_client_key")
     body = req.json()
     account = auth.request_account(req)
-    if account and body.keys() - {"note"}:
+    if account and body.keys() - {"note", "fixed_exit"}:
         bad("err.forbidden", 403)
 
     def fn(st):
+        if account and st.get("client_owners", {}).get(pk) != account:
+            bad("err.forbidden", 403)
         # клиента удалили с другого устройства, а окно его осталось открытым: «Сохранить» не должно возвращать его запись
         # (Г29 глубокой проверки 1.23.0) — списки его своих правил считались бы занятыми и не удалялись
         if pk not in st["clients"] and engine.clients and not any(x["public_key"] == pk for x in engine.clients):
             bad("err.client_gone", 404)
         old = st["clients"].get(pk) or {}
+        fixed = old.get("fixed_exit")
+        if "fixed_exit" in body and body["fixed_exit"] != fixed:
+            fixed = body["fixed_exit"]
+            if fixed is not None:
+                u = Store.upstream(st, fixed) if isinstance(fixed, str) else None
+                if not u or u.get("owner") != account or not Store.pool_allows(
+                        u, pk, st.get("client_owners", {}).get(pk)):
+                    bad("err.bad_value", field="fixed_exit")
         if account:
-            st["clients"][pk] = {**old, "note": str(body.get("note") or "")[:120]}
+            c = {**old, "note": str(body.get("note", old.get("note")) or "")[:120]}
+            c.pop("fixed_exit", None)
+            if fixed:
+                c["fixed_exit"] = fixed
+            st["clients"][pk] = c
             return []
         before = routing.rule_lists(old.get("rules") if old.get("rules_mode") == "custom" else [])
-        c = {**checks.client_policy(st, body, engine.dns_listen()),
+        c = {**checks.client_policy(st, {**old, **body}, engine.dns_listen()),
              "name": next((x.get("name") for x in engine.clients if x["public_key"] == pk), "")}
+        if fixed:
+            c["fixed_exit"] = fixed
         # отметки лимита правил: только у своего правила клиента с тем же лимитом (копия общего — заново)
         routing.keep_quota_marks(old.get("rules") if old.get("rules_mode") == "custom" else [], c["rules"])
-        if c["outbound"] == "inherit" and c["rules_mode"] == "inherit" and not c["note"]:
+        if c["outbound"] == "inherit" and c["rules_mode"] == "inherit" and not c["note"] and not fixed:
             st["clients"].pop(pk, None)
         else:
             st["clients"][pk] = c

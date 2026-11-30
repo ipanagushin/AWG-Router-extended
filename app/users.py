@@ -473,6 +473,9 @@ class ServerManager:
                 st.get("cps", {}).pop(pk, None)
                 st.get("chost", {}).pop(pk, None)
                 st.get("await_first", {}).pop(pk, None)
+                for u in st["upstreams"]:
+                    if (access := u.get("pool_access")) and pk in access["clients"]:
+                        access["clients"].remove(pk)
                 st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
             self.e.store.mutate(forget)
             self.e.event("info", Msg("ev.user_deleted", name=name))

@@ -43,22 +43,32 @@ def get_backup_encrypted(req):
 
 
 def make_backup() -> dict:
-    st = store.snapshot(texts=True)          # тексты ручных списков — в самой копии, как до 1.21.0
+    srv = None
+    with engine.lock:
+        st = store.snapshot(texts=True)      # тексты ручных списков — в самой копии, как до 1.21.0
+        t = engine.target
+        if t and t.exists:
+            conf = os.path.basename(t.conf_path)
+            files = {name: text for name in (conf,) + SERVER_FILES
+                     if (text := t.read_file(f"{t.dir}/{name}")) is not None}
+            srv = {"kind": t.kind, "conf": conf, "files": files}
     st.pop("panel_accounts", None)
-    st.pop("client_owners", None)
+    owners = st.pop("client_owners", {})
+    scopes = {}
+    if any((u.get("pool_access") or {}).get("scope") == "owner" for u in st["upstreams"]):
+        keys = set(owners) | set(st["keys"]) | set(st["clients"])
+        if srv and (text := srv["files"].get(srv["conf"])):
+            keys.update(p.public_key for p in awgserver.parse(text).peers if awgconf.KEY_RE.fullmatch(p.public_key))
+        for u in st["upstreams"]:
+            if (u.get("pool_access") or {}).get("scope") != "owner":
+                continue
+            owner = u.get("owner")
+            scopes[u["id"]] = {"group": owner is not None, "clients": sorted(pk for pk in keys if owners.get(pk) == owner)}
     for u in st["upstreams"]:
         u.pop("owner", None)
         u.pop("verified", None)
-    srv = None
-    t = engine.target
-    if t and t.exists:
-        files = {}
-        with engine.lock:
-            for name in (os.path.basename(t.conf_path),) + SERVER_FILES:
-                text = t.read_file(f"{t.dir}/{name}")
-                if text is not None:
-                    files[name] = text
-        srv = {"kind": t.kind, "conf": os.path.basename(t.conf_path), "files": files}
+    if scopes:
+        st["pool_access_backup"] = {"group_clients": sorted(owners), "exits": scopes}
     return {"format": BACKUP_FORMAT, "version": 1, "panel_version": VERSION, "created": time.time(),
             "host": engine.srv.public_host(st), "state": st, "traffic": engine.traffic.export(),
             "server": srv}
@@ -149,19 +159,35 @@ def restore_state(st: dict, new: dict) -> None:
         if name in accounts and rates:
             accounts[name]["last_rates"] = rates
     owners = st.get("client_owners", {})
-    exits = {u["id"]: u for u in st.get("upstreams", []) if u.get("owner")}
+    exits = {u["id"]: u for u in st.get("upstreams", [])}
     st.clear()
     st.update(new)
     if accounts:
         st["panel_accounts"] = accounts
     if owned := {pk: name for pk, name in owners.items() if pk in st.get("keys", {}) and name in accounts}:
         st["client_owners"] = owned
+    pool_backup = st.pop("pool_access_backup", {})
+    archived_groups = set(pool_backup.get("group_clients", []))
+    lost_group = (archived_groups | owners.keys()) - owned.keys()
     for u in st.get("upstreams", []):
         previous = exits.get(u["id"], {})
         if previous.get("owner") in accounts:
             u["owner"] = previous["owner"]
             if previous.get("verified") and previous.get("config") == u["config"]:
                 u["verified"] = True
+        access = u.get("pool_access")
+        if access and access["scope"] == "owner":
+            saved = pool_backup.get("exits", {}).get(u["id"])
+            owner = u.get("owner")
+            if saved is None:
+                context_changed = not previous or bool(lost_group)
+            else:
+                current_members = {pk for pk in archived_groups if owner and owned.get(pk) == owner}
+                context_changed = lost_group or saved["group"] != bool(owner) or current_members - set(saved["clients"])
+            if context_changed:
+                # У копии нет аккаунтов. При переносе сохраняем круг разрешённых клиентов по ключам.
+                access["scope"] = "selected"
+                access["clients"] = sorted(set(access["clients"]) | set((saved or {}).get("clients", [])))
     for k, v in own.items():
         st["settings"].pop(k, None)
         if v:
@@ -227,6 +253,8 @@ def clean_backup_state(new: dict) -> dict:
             preference = at(f + ".group_preference", lambda: checks.group_preference(u["group_preference"]))
             if preference != "normal":
                 e["group_preference"] = preference
+        if u.get("pool_access") is not None:
+            e["pool_access"] = at(f + ".pool_access", lambda: checks.pool_access(u["pool_access"]))
         if "quic" in u and soft(lambda: checks.quic(u["quic"]), False) and pc.kind == "socks5":
             e["quic"] = True
         # свой список сайтов выхода (окно выхода): только если это список доменов из этой же
@@ -260,6 +288,23 @@ def clean_backup_state(new: dict) -> dict:
     if soft(lambda: checks.strict(r.get("strict")), None):
         st["routing"]["strict"] = True
 
+    if "pool_access_backup" in new:
+        snapshot = obj("pool_access_backup")
+        scopes = snapshot.get("exits")
+        if not isinstance(scopes, dict):
+            fail("pool_access_backup.exits")
+        clean_scopes = {}
+        for uid, saved in scopes.items():
+            path = f"pool_access_backup.exits.{uid}"
+            u = Store.upstream(st, uid)
+            if not u or (u.get("pool_access") or {}).get("scope") != "owner" or not isinstance(saved, dict) \
+                    or type(saved.get("group")) is not bool:
+                fail(path)
+            clients = at(path + ".clients", lambda: checks.client_keys(saved.get("clients")))
+            clean_scopes[uid] = {"group": saved["group"], "clients": clients}
+        group = at("pool_access_backup.group_clients", lambda: checks.client_keys(snapshot.get("group_clients")))
+        st["pool_access_backup"] = {"group_clients": group, "exits": clean_scopes}
+
     # политики клиентов
     for pk, c in obj("clients").items():
         f = f"clients.{pk[:12]}"
@@ -267,6 +312,11 @@ def clean_backup_state(new: dict) -> dict:
         if not isinstance(c, dict):
             fail(f)
         st["clients"][pk] = {**at(f, lambda: checks.client_policy(st, c)), "name": str(c.get("name") or "")[:60]}
+        if c.get("fixed_exit") is not None:
+            uid = c["fixed_exit"]
+            if not isinstance(uid, str) or not checks.ID_RE.fullmatch(uid):
+                fail(f + ".fixed_exit")
+            st["clients"][pk]["fixed_exit"] = uid
 
     # закрытые ключи клиентов
     for pk, priv in obj("keys").items():

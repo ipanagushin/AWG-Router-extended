@@ -387,6 +387,13 @@ class Store:
         return next((u for u in state["upstreams"] if u["id"] == uid), None)
 
     @staticmethod
+    def pool_allows(u: dict, pk: str | None, owner: str | None) -> bool:
+        access = u.get("pool_access")
+        return not access or pk is not None and (
+            pk in access["clients"] or access["scope"] == "owner" and owner == u.get("owner")
+        )
+
+    @staticmethod
     def lst(state: dict, lid: str) -> dict | None:
         return next((l for l in state["lists"] if l["id"] == lid), None)
 

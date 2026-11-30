@@ -1,6 +1,21 @@
 // Вкладка «Выходы»: карточки выходов и окно выхода (AmneziaWG и SOCKS5).
 "use strict";
 
+function viewPool() {
+  const exits = S.pool || [];
+  const rows = exits.map((u) => `<tr><td><bdi>${esc(u.name)}</bdi></td>
+    <td data-m="right">${esc(t("pool." + u.status))}</td>
+    <td data-m="sub">${rateHtml(u.rate_down, u.rate_up) || "—"}</td>
+    <td data-m="month">${u.remaining == null ? "—" : esc(fmtBytes(u.remaining))}</td></tr>`).join("");
+  return `<section class="section">
+    <div class="section-head"><h2>${esc(t("pool.title"))}</h2></div>
+    ${rows ? `<div class="panel"><table class="table responsive">
+      <thead><tr><th>${esc(t("ex.name"))}</th><th>${esc(t("pool.status"))}</th>
+        <th>${esc(t("ex.rate"))}</th><th>${esc(t("pool.remaining"))}</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>` : `<div class="panel empty">${esc(t("bal.no_exits"))}</div>`}
+  </section>`;
+}
+
 /* ================================================================ выходы */
 function viewExits() {
   const group = groupAdmin();
@@ -18,9 +33,10 @@ function viewExits() {
       <div class="exit-main">
         <div class="exit-head">
           <h3><bdi>${esc(u.name)}</bdi>${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
-          <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled"))}"><span></span></label>
+          ${group ? "" : `<label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled"))}"><span></span></label>`}
         </div>
         <div>${st}${h.group_quality === "slow" ? ` <span class="small warn-text">${esc(t("pool.slow"))}</span>` : ""}</div>
+        ${!group && u.pool_access ? `<div class="small muted">${esc(t("pool.scope_" + u.pool_access.scope))}</div>` : ""}
         ${u.owner && u.group_preference !== "normal" ? `<div class="small muted">${esc(t("pool.preference"))} · ${esc(t("pool.pref_" + u.group_preference))}</div>` : ""}
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
         <div class="kv">
@@ -145,6 +161,19 @@ function socksBuild(f) {
   const q = encodeURIComponent, h = f.host.includes(":") ? `[${f.host}]` : f.host;
   return "socks5://" + (f.user || f.pass ? q(f.user) + (f.pass ? ":" + q(f.pass) : "") + "@" : "") + h + (f.port ? ":" + f.port : "");
 }
+
+function poolAccessFields(u) {
+  const access = u?.pool_access;
+  const picked = new Set(access?.clients || []);
+  return `<label class="field"><span>${esc(t("pool.access"))}</span>
+    <select id="u-pool-scope" data-field="pool_access">${["shared", "owner", "selected"].map((scope) =>
+      `<option value="${scope}" ${scope === (access?.scope || "shared") ? "selected" : ""}>${esc(t("pool.scope_" + scope))}</option>`).join("")}</select></label>
+    <details id="u-pool-clients" ${access ? "open" : "hidden"}><summary>${esc(t("pool.scope_selected"))}</summary>
+      <div class="check-cols pool-client-list">${S.clients.map((c) => `<label class="check">
+        <input type="checkbox" value="${esc(c.public_key)}" ${picked.has(c.public_key) ? "checked" : ""}>
+        <span><bdi>${esc(c.name || c.ip || c.public_key.slice(0, 10))}</bdi> <span class="muted small"><bdi>${esc(c.owner || c.ip || "")}</bdi></span></span></label>`).join("")}</div>
+    </details>`;
+}
 const looksSocks = (s) => /^socks(5h?)?:\/\//i.test(s.trim()) || (!!s.trim() && !/[\[\]=\n]/.test(s.trim()) && !/^vpn:\/\//i.test(s.trim()) && !!socksParse(s));
 
 async function editUpstream(id) {
@@ -214,6 +243,7 @@ async function editUpstream(id) {
         <input type="number" data-field="rate_up" id="u-ru" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.rate_up ? u.rate_up : ""}"></label>
     </div>
     <p class="small muted" style="margin:-6px 0 14px">${esc(t(groupAdminEditing || u?.owner ? "acc.capacity_hint" : "ex.rate_hint"))}</p>
+    ${groupAdminEditing ? "" : poolAccessFields(u)}
     ${groupAdminEditing || u?.owner ? `<label class="field"><span>${esc(t("pool.preference"))}</span>
       <select id="u-group-pref" data-field="group_preference">${["normal", "preferred", "standby"].map((option) =>
         `<option value="${option}" ${option === (u?.group_preference || "normal") ? "selected" : ""}>${esc(t("pool.pref_" + option))}</option>`).join("")}</select>
@@ -268,6 +298,12 @@ async function editUpstream(id) {
     ta.value = buf.awg = (await f.text()).trim();
     if (!$("#u-name").value) $("#u-name").value = f.name.replace(/\.(conf|txt|vpn)$/i, "").slice(0, 40);
   };
+  const scope = $("#u-pool-scope");
+  if (scope) scope.onchange = () => {
+    const list = $("#u-pool-clients");
+    list.hidden = scope.value === "shared";
+    list.open = !list.hidden;
+  };
   draw();
   $("#u-save").onclick = async () => {
     if (badNumber(["u-quota", "u-rd", "u-ru"])) return;
@@ -277,6 +313,9 @@ async function editUpstream(id) {
     if (!groupAdminEditing && !u?.owner) body.quota_action = $("#u-qa").value;
     const preference = $("#u-group-pref");
     if (preference) body.group_preference = preference.value;
+    if (scope) body.pool_access = scope.value === "shared" ? null : {
+      scope: scope.value, clients: $$("#u-pool-clients input:checked").map((i) => i.value)
+    };
     const c = ta.value.trim();
     if (!u || c !== conf.trim()) body.config = c;
     if (kind === "socks5") body.quic = $("#u-quic").checked;

@@ -212,6 +212,7 @@ textarea.short { min-height: 64px; }
 .subbox legend { padding: 0 6px; font-weight: 600; }
 .check-cols { display: grid; grid-template-columns: repeat(auto-fill, minmax(170px, 1fr)); column-gap: 14px; }
 .check-cols .check { margin-bottom: 6px; }
+.pool-client-list { max-height: 14rem; overflow: auto; margin-block: 8px; }
 .bal-box { margin-top: 8px; }
 .bal-box .check-cols { grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); }
 

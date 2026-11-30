@@ -49,7 +49,7 @@ class DiagMixin:
         → (IPv4, выход: "direct" | "up:<id>"). Блок или нет сервера — исключение (вызывающий берёт резолвер хоста)."""
         st = self.store.snapshot()
         out = self.default_out(st, pk)
-        eff = self.resolve(out, st)
+        eff = self.resolve_client(out, st, pk)
         t = self.target
         if config.DRY_RUN or eff == "block" or not t or not t.exists:
             raise system.SysError(Msg("tr.no_dns_path"))
@@ -143,7 +143,7 @@ class DiagMixin:
                 if dom:
                     steps.append(Msg("tr.match_domain", list=lid, domain=dom))
                     out = out_of(r)
-                    return {"result": out, "effective": self.resolve(out, st), "steps": steps,
+                    return {"result": out, "effective": self.resolve_client(out, st, pk), "steps": steps,
                             "rule": r.get("comment") or r["id"], "domain": dom}
         for r in pol["rules"]:
             for lid in r["lists"]:
@@ -153,14 +153,14 @@ class DiagMixin:
                 if hit:
                     steps.append(Msg("tr.match", list=lid, net=hit))
                     out = out_of(r)
-                    return {"result": out, "effective": self.resolve(out, st), "steps": steps,
+                    return {"result": out, "effective": self.resolve_client(out, st, pk), "steps": steps,
                             "rule": r.get("comment") or r["id"]}
         out = self.default_out(st, pk, pol)
-        if out != pol["default"]:
+        if out != pol["default"] and not pol.get("fixed_exit"):
             steps.append(Msg("tr.balance" if pk else "tr.balance_new",
                              exit=(Store.upstream(st, out[3:]) or {}).get("name", out)))
         else:
             steps.append(Msg("tr.default_client" if pk and st["clients"].get(pk, {}).get(
                 "outbound", "inherit") != "inherit" else "tr.balance_down" if pol.get("balanced")
                 else "tr.default"))
-        return {"result": out, "effective": self.resolve(out, st), "steps": steps}
+        return {"result": out, "effective": self.resolve_client(out, st, pk), "steps": steps}

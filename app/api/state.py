@@ -54,6 +54,33 @@ def _counts(plan: dict) -> dict[str, int]:
     return out
 
 
+def _pool_overview(st: dict, account: str) -> list[dict]:
+    """Ровно те поля пула, которые нужны администратору группы."""
+    keys = {pk for pk, owner in st.get("client_owners", {}).items() if owner == account}
+    skip = set((st["routing"].get("balance") or {}).get("skip") or [])
+    rows = []
+    for u in st["upstreams"]:
+        uid = u["id"]
+        access = u.get("pool_access")
+        if uid in skip or access and not (
+            access["scope"] == "owner" and u.get("owner") == account or keys.intersection(access["clients"])
+        ):
+            continue
+        health = engine.health.get(uid, {})
+        if engine._group_exit_available(st, u, skip):
+            status = "slow" if health.get("group_quality") == "slow" else "available"
+        elif u.get("enabled", True) and (health.get("group_quality") == "checking"
+                                         or health.get("state") == "connecting"):
+            status = "checking"
+        else:
+            status = "unavailable"
+        quota = u.get("quota")
+        rows.append({"name": u["name"], "status": status, "rate_down": u.get("rate_down"),
+                     "rate_up": u.get("rate_up"),
+                     "remaining": max(0, quota - engine.traffic.out_used(uid)) if quota else None})
+    return rows
+
+
 def _state_tag(out: dict) -> str:
     """Отпечаток состояния для опроса браузера: тот же отпечаток — вкладку перерисовывать незачем (тысяча
     клиентов — четверть секунды на компьютере и секунды на телефоне). Время, процессор и память меняются на
@@ -119,6 +146,10 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
                        if bot_name and c["public_key"] in share_of else None,
             "cps": clients.cps_view(st.get("cps", {}).get(pk)),
             "host": host if host and ":" not in host and (not ingress_ips or host in ingress_ips) else None,
+            "fixed_exit": cp.get("fixed_exit") if not account or cp.get("fixed_exit") in own_exits else None,
+            "fixed_exit_assigned": bool(cp.get("fixed_exit")),
+            "fixed_choices": [u["id"] for u in st["upstreams"] if u.get("owner") == account
+                              and Store.pool_allows(u, pk, owner)],
         }
         if owner and default_rates and owner in default_rates:
             row["default_rates"] = default_rates[owner]
@@ -129,7 +160,8 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
             row.update(policy={"outbound": "inherit", "rules_mode": "inherit", "rules": [], "note": cp.get("note", "")},
                        default=out if u and u.get("owner") == account else "block",
                        effective=u["num"] if u and u.get("owner") == account else "block",
-                       shared_exit=bool(u and u.get("owner") != account), balanced=bool(u))
+                       shared_exit=bool(u and u.get("owner") != account and not pol.get("fixed_exit")),
+                       balanced=bool(u) and not pol.get("fixed_exit"))
             rows.append(row)
             continue
         rows.append({**row,
@@ -142,7 +174,7 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
             **({"rule_traffic": engine.traffic.client_rules(c["public_key"])}
                if cp.get("rules_mode") == "custom" else {}),
             "balanced": pol["balanced"] and out != pol["default"],
-            "effective": engine.resolve(out, st),
+            "effective": engine.resolve_client(out, st, pk),
         })
     rows.sort(key=lambda c: tuple(int(x) for x in (c.get("ip") or "255.255.255.255").split(".")))
     return rows
@@ -167,7 +199,7 @@ def _state_view(account: str | None = None) -> dict:
                              "session_hours": auth.SESSION_TTL // 3600},
                 "target": {"exists": t.exists} if t else None,
                 "engine": {"last_reconcile": engine.last_reconcile}, "phase": engine.phase(),
-                "clients": rows, "upstreams": upstreams, "hosts": hosts,
+                "clients": rows, "upstreams": upstreams, "hosts": hosts, "pool": _pool_overview(st, account),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
                 "can_create_clients": Store.can_add_client(st, account),
                 "routing": {"default": "block", "rules": []}, "lists": [], "settings": {}}
@@ -189,7 +221,7 @@ def _state_view(account: str | None = None) -> dict:
         "phase": engine.phase(),
         "routing": st["routing"],
         "hosts": hosts,
-        "global_effective": engine.resolve(engine.default_out(st, None), st),
+        "global_effective": engine.resolve_client(engine.default_out(st, None), st, None),
         "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st))},
         "country_presets": countries.view(),     # «Применить для …» и выбор страны в правиле
         "security": {"totp": bool(totp.load()), "session_hours": auth.SESSION_TTL // 3600,
@@ -202,6 +234,7 @@ def _state_view(account: str | None = None) -> dict:
         # бот сейчас идёт запасным путём: выбранный не отвечает (notify.Paths, 1.23.0)
         "tg_path": notify.paths.view(notify.cfg_of(st)["via"]),
         "upstreams": [{**_upstream_view(st, u, bal_members, bal_counts), "primary": u["id"] in primary_ids,
+                       "pool_access": u.get("pool_access"),
                        "group_clients": group_counts.get(u["id"], 0)}
                       for u in st["upstreams"]],
         "balance": {"members": sorted(bal_members), "new": engine.bal_new},

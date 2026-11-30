@@ -119,6 +119,12 @@ def client_key(pk) -> str:
     return pk
 
 
+def client_keys(value) -> list[str]:
+    if not isinstance(value, list):
+        bad("err.bad_value")
+    return list(dict.fromkeys(client_key(pk) for pk in value))
+
+
 # ----------------------------------------------------------- куда идёт трафик
 def outbound(st: dict, v, allow_inherit: bool = False) -> str:
     """Выход: direct | block | up:<id> существующего выхода (у клиента ещё inherit — «как у всех»)."""
@@ -245,6 +251,15 @@ def group_preference(value) -> str:
     if value not in balance_policy.GROUP_PREFERENCES:
         bad("err.bad_value", field="group_preference")
     return value
+
+
+def pool_access(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("scope") not in ("owner", "selected") \
+            or not isinstance(value.get("clients"), list):
+        bad("err.bad_value", field="pool_access")
+    return {"scope": value["scope"], "clients": client_keys(value["clients"])}
 
 
 def strict(v) -> bool | None:
