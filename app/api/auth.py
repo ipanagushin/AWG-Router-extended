@@ -212,9 +212,14 @@ def _password_record(password: str) -> dict:
     return {"salt": salt, "hash": _pw_hash(password, salt), "iter": PW_ITER}
 
 
-def create_account(name: str, password: str) -> dict:
+def group_username(name) -> str:
     if not isinstance(name, str) or not USERNAME.fullmatch(name) or name in (SYSTEM_ACCOUNT, config.DEFAULT_PANEL_USERNAME):
         bad("err.account_name", field="username")
+    return name
+
+
+def create_account(name: str, password: str) -> dict:
+    group_username(name)
     record = {**_password_record(password), "enabled": True, "generation": secrets.token_hex(16)}
 
     def add(st):
@@ -227,7 +232,8 @@ def create_account(name: str, password: str) -> dict:
 
 
 def account_summaries(st: dict) -> list[dict]:
-    return [{"username": name, "enabled": account["enabled"], "totp": bool(account.get("totp"))}
+    return [{"username": name, "enabled": account["enabled"], "totp": bool(account.get("totp")),
+             **({} if account.get("hash") else {"needs_password": True})}
             for name, account in sorted(st.get("panel_accounts", {}).items())]
 
 
@@ -257,6 +263,8 @@ def edit_account(req, username):
         a = st.get("panel_accounts", {}).get(username)
         if not a:
             bad("err.not_found", 404)
+        if enabled and not (password or a.get("hash")):
+            bad("err.account_password_required", field="password")
         if reset_totp:
             a.pop("totp", None)
         if password or reset_totp or (enabled is not None and a["enabled"] != enabled):
@@ -461,7 +469,7 @@ def _login(req, ip: str):
         name = SYSTEM_ACCOUNT
     if name != SYSTEM_ACCOUNT:
         account = store.peek(lambda st: st.get("panel_accounts", {}).get(name)) if isinstance(name, str) else None
-        data = account or {"salt": "0" * 32, "hash": "0" * 64, "iter": PW_ITER}
+        data = account if account and account.get("hash") else {"salt": "0" * 32, "hash": "0" * 64, "iter": PW_ITER}
         valid = hmac.compare_digest(_pw_hash(str(body.get("password", "")), data["salt"], data["iter"]), data["hash"])
         if not valid or not account or not account.get("enabled"):
             _failed(ip, "err.wrong_password")

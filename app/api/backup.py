@@ -8,6 +8,7 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 
@@ -18,6 +19,7 @@ from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
 from ..store import DEFAULT_STATE, Store
 from ..version import VERSION
+from . import auth
 
 log = logging.getLogger("awgr")
 # ------------------------------------------------------- резервная копия
@@ -52,8 +54,12 @@ def make_backup() -> dict:
             files = {name: text for name in (conf,) + SERVER_FILES
                      if (text := t.read_file(f"{t.dir}/{name}")) is not None}
             srv = {"kind": t.kind, "conf": conf, "files": files}
-    st.pop("panel_accounts", None)
+    accounts = st.pop("panel_accounts", {})
     owners = st.pop("client_owners", {})
+    groups = {name: {"clients": [], "exits": []} for name in sorted(accounts)}
+    for pk, name in sorted(owners.items()):
+        if name in groups:
+            groups[name]["clients"].append(pk)
     scopes = {}
     if any((u.get("pool_access") or {}).get("scope") == "owner" for u in st["upstreams"]):
         keys = set(owners) | set(st["keys"]) | set(st["clients"])
@@ -65,9 +71,19 @@ def make_backup() -> dict:
             owner = u.get("owner")
             scopes[u["id"]] = {"group": owner is not None, "clients": sorted(pk for pk in keys if owners.get(pk) == owner)}
     for u in st["upstreams"]:
-        u.pop("owner", None)
+        owner = u.pop("owner", None)
+        if owner in groups:
+            groups[owner]["exits"].append(u["id"])
         u.pop("verified", None)
+    for name, group in groups.items():
+        account = accounts[name]
+        if account.get("primary_exit") in group["exits"]:
+            group["primary_exit"] = account["primary_exit"]
+        if account.get("last_rates"):
+            group["last_rates"] = account["last_rates"]
+    st["groups"] = groups
     if scopes:
+        # Older panels use these allowlists when they cannot restore group ownership.
         st["pool_access_backup"] = {"group_clients": sorted(owners), "exits": scopes}
     return {"format": BACKUP_FORMAT, "version": 1, "panel_version": VERSION, "created": time.time(),
             "host": engine.srv.public_host(st), "state": st, "traffic": engine.traffic.export(),
@@ -155,18 +171,57 @@ def restore_state(st: dict, new: dict) -> None:
     и сертификате. Адрес клиента из копии (#37) остаётся, только если он есть и у этого сервера."""
     own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "awg_domain", "extra_hosts", "panel_name")}
     accounts = st.get("panel_accounts", {})
-    for name, rates in Store.group_default_rates(st).items():
-        if name in accounts and rates:
-            accounts[name]["last_rates"] = rates
+    if "groups" not in new:
+        for name, rates in Store.group_default_rates(st).items():
+            if name in accounts and rates:
+                accounts[name]["last_rates"] = rates
     owners = st.get("client_owners", {})
     exits = {u["id"]: u for u in st.get("upstreams", [])}
     st.clear()
     st.update(new)
+    groups = st.pop("groups", None)
+    pool_backup = st.pop("pool_access_backup", {})
+    if groups is None:
+        restore_legacy_groups(st, accounts, owners, exits, pool_backup)
+    else:
+        restore_groups(st, accounts, exits, groups)
     if accounts:
         st["panel_accounts"] = accounts
-    if owned := {pk: name for pk, name in owners.items() if pk in st.get("keys", {}) and name in accounts}:
+    for k, v in own.items():
+        st["settings"].pop(k, None)
+        if v:
+            st["settings"][k] = v
+    ok = set(engine.srv.host_choices(st))
+    st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in ok}
+
+
+def restore_groups(st: dict, accounts: dict, exits: dict, groups: dict) -> None:
+    owned_exits = {}
+    owned_clients = {}
+    for name, group in groups.items():
+        if name not in accounts:
+            accounts[name] = {"enabled": False, "generation": secrets.token_hex(16)}
+        account = accounts[name]
+        for field in ("primary_exit", "last_rates"):
+            account.pop(field, None)
+            if field in group:
+                account[field] = group[field]
+        owned_clients.update(dict.fromkeys(group["clients"], name))
+        owned_exits.update(dict.fromkeys(group["exits"], name))
+    if owned_clients:
+        st["client_owners"] = owned_clients
+    for u in st["upstreams"]:
+        if owner := owned_exits.get(u["id"]):
+            u["owner"] = owner
+            previous = exits.get(u["id"], {})
+            if previous.get("owner") == owner and previous.get("verified") and previous.get("config") == u["config"]:
+                u["verified"] = True
+
+
+def restore_legacy_groups(st: dict, accounts: dict, owners: dict, exits: dict, pool_backup: dict) -> None:
+    owned = {pk: name for pk, name in owners.items() if pk in st.get("keys", {}) and name in accounts}
+    if owned:
         st["client_owners"] = owned
-    pool_backup = st.pop("pool_access_backup", {})
     archived_groups = set(pool_backup.get("group_clients", []))
     lost_group = (archived_groups | owners.keys()) - owned.keys()
     for u in st.get("upstreams", []):
@@ -188,12 +243,47 @@ def restore_state(st: dict, new: dict) -> None:
                 # У копии нет аккаунтов. При переносе сохраняем круг разрешённых клиентов по ключам.
                 access["scope"] = "selected"
                 access["clients"] = sorted(set(access["clients"]) | set((saved or {}).get("clients", [])))
-    for k, v in own.items():
-        st["settings"].pop(k, None)
-        if v:
-            st["settings"][k] = v
-    ok = set(engine.srv.host_choices(st))
-    st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in ok}
+
+
+def clean_backup_groups(groups: dict, st: dict) -> dict:
+    at = checks.backup_field
+    known_exits = {u["id"] for u in st["upstreams"]}
+    seen_exits, seen_clients = set(), set()
+    result = {}
+
+    def fail(path: str):
+        bad(Msg("err.backup_field", field=path))
+
+    for name, group in groups.items():
+        path = f"groups.{name[:32]}"
+        if name == auth.SYSTEM_ACCOUNT:
+            bad(Msg("err.backup_group_conflict", name=name))
+        at(path, lambda: auth.group_username(name))
+        if not isinstance(group, dict):
+            fail(path)
+        clients = at(path + ".clients", lambda: checks.client_keys(group.get("clients")))
+        if seen_clients.intersection(clients):
+            fail(path + ".clients")
+        seen_clients.update(clients)
+        exits = group.get("exits")
+        if not isinstance(exits, list) or any(not isinstance(uid, str) or uid not in known_exits for uid in exits):
+            fail(path + ".exits")
+        if seen_exits.intersection(exits):
+            fail(path + ".exits")
+        seen_exits.update(exits)
+        entry = {"clients": clients, "exits": list(dict.fromkeys(exits))}
+        if "primary_exit" in group:
+            if group["primary_exit"] not in exits:
+                fail(path + ".primary_exit")
+            entry["primary_exit"] = group["primary_exit"]
+        if "last_rates" in group:
+            rates = group["last_rates"]
+            if not isinstance(rates, dict):
+                fail(path + ".last_rates")
+            if caps := at(path + ".last_rates", lambda: checks.rates(rates)):
+                entry["last_rates"] = {key: value for key, value in caps.items() if value is not None}
+        result[name] = entry
+    return result
 
 
 def clean_backup_state(new: dict) -> dict:
@@ -304,6 +394,8 @@ def clean_backup_state(new: dict) -> dict:
             clean_scopes[uid] = {"group": saved["group"], "clients": clients}
         group = at("pool_access_backup.group_clients", lambda: checks.client_keys(snapshot.get("group_clients")))
         st["pool_access_backup"] = {"group_clients": group, "exits": clean_scopes}
+    if "groups" in new:
+        st["groups"] = clean_backup_groups(obj("groups"), st)
 
     # политики клиентов
     for pk, c in obj("clients").items():

@@ -1,4 +1,5 @@
 """Сессии администраторов и изоляция групп."""
+import copy
 import os
 import random
 import tempfile
@@ -264,6 +265,7 @@ class GroupAccountTest(unittest.TestCase):
             saved = backup.make_backup()["state"]
         self.assertNotIn("panel_accounts", saved)
         self.assertNotIn("client_owners", saved)
+        saved.pop("groups")  # Format used by old backups with owner scopes.
         self.store.mutate(lambda st: backup.restore_state(st, backup.clean_backup_state(saved)))
         self.assertTrue(all(u["pool_access"]["scope"] == "owner" for u in self.store.snapshot()["upstreams"]))
 
@@ -274,6 +276,94 @@ class GroupAccountTest(unittest.TestCase):
         self.assertNotIn("pool_access_backup", restored)
         self.assertEqual([u["pool_access"] for u in restored["upstreams"]],
                          [{"scope": "selected", "clients": [system_key]}, {"scope": "selected", "clients": [group_key]}])
+
+    def test_group_backup_restores_ownership_and_routing_without_account_credentials(self):
+        from test_api import good_state
+
+        source = good_state()
+        pk = "B" * 42 + "A="
+        source["client_owners"] = {pk: "anna"}
+        first = source["upstreams"][0]
+        first.update(owner="anna", verified=True, pool_access={"scope": "owner", "clients": []})
+        primary = {**first, "id": "u000002", "num": 2, "rate_down": 80, "rate_up": 20}
+        source["upstreams"].append(primary)
+        source["clients"][pk] = {"fixed_exit": primary["id"], "fixed_fallback": "auto"}
+        auth.create_account("boris", "boris-test-password")
+
+        def seed(st):
+            st.update(source)
+            st["panel_accounts"]["anna"].update(primary_exit=primary["id"], totp={"secret": "source-secret"})
+            st["panel_accounts"]["boris"]["last_rates"] = {"rate_down": 30}
+        self.store.mutate(seed)
+        with mock.patch.object(backup, "store", self.store), mock.patch.object(backup.engine, "target", None):
+            saved = backup.make_backup()["state"]
+
+        self.assertNotIn("panel_accounts", saved)
+        self.assertNotIn("client_owners", saved)
+        self.assertEqual(saved["groups"], {
+            "anna": {"clients": [pk], "exits": [first["id"], primary["id"]], "primary_exit": primary["id"]},
+            "boris": {"clients": [], "exits": [], "last_rates": {"rate_down": 30}},
+        })
+        self.assertNotIn("verified", saved["upstreams"][1])
+
+        def restore(store):
+            store.mutate(lambda st: backup.restore_state(st, backup.clean_backup_state(saved)))
+
+        local_credentials = self.store.snapshot()["panel_accounts"]["anna"]
+        restore(self.store)
+        self.assertEqual(self.store.snapshot()["panel_accounts"]["anna"], local_credentials)
+        self.assertEqual(auth.session_account(self.cookie), "anna")
+        self.assertTrue(self.store.snapshot()["upstreams"][1]["verified"])
+
+        fresh = Store(os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "state.json"))
+        restore(fresh)
+        restored = fresh.snapshot()
+        self.assertNotIn("groups", restored)
+        self.assertEqual(restored["client_owners"], {pk: "anna"})
+        self.assertEqual([u["owner"] for u in restored["upstreams"]], ["anna", "anna"])
+        self.assertTrue(all(u["pool_access"]["scope"] == "owner" for u in restored["upstreams"]))
+        self.assertFalse(Store.pool_allows(restored["upstreams"][1], pk, "boris"))
+        self.assertTrue(Store.pool_allows(restored["upstreams"][1], pk, "anna"))
+        self.assertNotIn("verified", restored["upstreams"][1])
+        self.assertEqual(Store.group_primary_exits(restored)["anna"]["id"], primary["id"])
+        self.assertEqual(Store.group_default_rates(restored), {
+            "anna": {"rate_down": 80, "rate_up": 20}, "boris": {"rate_down": 30},
+        })
+        self.assertEqual(restored["clients"][pk]["fixed_exit"], primary["id"])
+        self.assertEqual(restored["clients"][pk]["fixed_fallback"], "auto")
+
+        with mock.patch.multiple(auth, store=fresh, _fails={}):
+            anna = auth.accounts(None)["accounts"][0]
+            self.assertEqual(anna, {"username": "anna", "enabled": False, "totp": False, "needs_password": True})
+            req = SimpleNamespace(json=lambda **_: {"username": "anna", "password": "anna-test-password"},
+                                  cookie=mock.Mock(), headers={})
+            with self.assertRaises(HTTPError):
+                auth._login(req, "192.0.2.103")
+            with self.assertRaises(HTTPError):
+                auth.edit_account(SimpleNamespace(json=lambda: {"enabled": True}), "anna")
+            auth.edit_account(SimpleNamespace(json=lambda: {"enabled": True, "password": "anna-test-password"}), "anna")
+            self.assertEqual(auth._login(req, "192.0.2.103"), {"ok": True})
+            restore(fresh)
+            self.assertEqual(auth._login(req, "192.0.2.103"), {"ok": True})
+
+    def test_group_backup_rejects_conflicting_assignments(self):
+        from test_api import good_state
+
+        source = good_state()
+        uid = source["upstreams"][0]["id"]
+        pk = next(iter(source["keys"]))
+        source["groups"] = {"anna": {"clients": [pk], "exits": [uid]}}
+        for name, group in (
+            ("boris", {"clients": [pk], "exits": []}),
+            ("boris", {"clients": [], "exits": [uid]}),
+            ("boris", {"clients": [], "exits": ["missing"]}),
+            ("boris", {"clients": [], "exits": [], "primary_exit": uid}),
+            (auth.SYSTEM_ACCOUNT, {"clients": [], "exits": []}),
+        ):
+            with self.subTest(name=name, group=group), self.assertRaises(HTTPError):
+                invalid = copy.deepcopy(source)
+                invalid["groups"][name] = group
+                backup.clean_backup_state(invalid)
 
     def test_client_pin_uses_own_exit_and_preserves_original_policy(self):
         pk = "A" * 43 + "="

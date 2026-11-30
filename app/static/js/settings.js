@@ -143,11 +143,12 @@ function bindSecurity() {
 bind.security = bindSecurity;
 /* ====================================================== администраторы групп */
 function viewAccounts() {
-  const rows = S.accounts.map(({ username, enabled, totp }) => {
+  const rows = S.accounts.map(({ username, enabled, totp, needs_password }) => {
     const name = esc(username);
+    const status = needs_password ? "acc.needs_password" : enabled ? "acc.enabled" : "acc.disabled";
     return `<li class="manage-row account-row">
       <div><b id="account-user-${name}"><bdi>${name}</bdi></b> <span class="tag">${esc(t(totp ? "acc.totp_on" : "acc.totp_off"))}</span>
-        <div class="state small"><span class="dot ${enabled ? "ok" : ""}"></span>${esc(t(enabled ? "acc.enabled" : "acc.disabled"))}</div></div>
+        <div class="state small"><span class="dot ${enabled ? "ok" : ""}"></span>${esc(t(status))}</div></div>
       <button class="btn sm" id="account-edit-${name}" data-account-edit="${name}" aria-describedby="account-user-${name}">${esc(t("btn.edit"))}</button>
     </li>`;
   }).join("");
@@ -170,7 +171,7 @@ function showAccountForm(account = null) {
       `<label class="field"><span>${esc(t("acc.username"))}</span><input name="username" data-field="username" type="text" maxlength="32" autocomplete="off" autocapitalize="none" dir="ltr" required></label>`}
     <label class="field"><span>${esc(t("login.password"))}</span>
       <input name="password" data-field="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" ${account ? "" : "required"}>
-      ${account ? `<span class="hint">${esc(t("acc.password_optional"))}</span>` : ""}</label>
+      ${account ? `<span class="hint">${esc(t(account.needs_password ? "acc.restore_password_hint" : "acc.password_optional"))}</span>` : ""}</label>
     ${account ? `
       <label class="check"><input name="enabled" type="checkbox" ${account.enabled ? "checked" : ""}><span>${esc(t("acc.enable"))}</span></label>
       <fieldset class="subbox"><legend>${esc(t(account.totp ? "acc.totp_on" : "acc.totp_off"))}</legend>
@@ -322,14 +323,20 @@ function showRestore(b) {
   const srv = b.server && b.server.files ? b.server : null;
   const sameKind = srv && S.target && srv.kind === S.target.kind;
   const nClients = srv ? ((srv.files.clientsTable || "").match(/"clientId"/g) || []).length : 0;
+  const groups = st.groups && typeof st.groups === "object" ? Object.keys(st.groups) : null;
+  const accounts = new Set((S.accounts || []).map((a) => a.username));
+  const missing = groups?.filter((name) => !accounts.has(name)).length || 0;
   openModal(t("bk.restore_title"), `
     <div class="kv" style="margin-bottom:14px">
       <div><span>${esc(t("bk.created"))}</span><b>${esc(b.created ? fmtDay(b.created) + dtSep() + dateFmt({ hour: "2-digit", minute: "2-digit" }).format(new Date(b.created * 1000)) : "—")}</b></div>
       <div><span>${esc(t("bk.from"))}</span><b><bdi>${esc(b.host || "—")}</bdi></b></div>
       <div><span>${esc(t("tab.exits"))}</span><b>${esc(fmtNum((st.upstreams || []).length))}</b></div>
       <div><span>${esc(t("tab.lists"))}</span><b>${esc(fmtNum((st.lists || []).length))}</b></div>
+      ${groups ? `<div><span>${esc(t("bk.groups"))}</span><b>${esc(fmtNum(groups.length))}</b></div>` : ""}
     </div>
     <p style="margin-top:0">${esc(t("bk.restore_what"))}</p>
+    ${!groups ? `<p class="small muted">${esc(t("bk.groups_legacy"))}</p>` : groups.length || accounts.size ?
+      `<p class="small muted">${esc(t("bk.groups_restore"))}${missing ? " " + esc(t("bk.groups_missing", { n: fmtNum(missing) })) : ""}</p>` : ""}
     <label class="check"><input type="checkbox" id="bk-srv" ${sameKind ? "checked" : "disabled"}>
       <span>${esc(t("bk.restore_server", { n: nClients }))}<br><span class="small muted">${esc(t(!srv ? "bk.no_server" : sameKind ? "bk.restore_server_hint" : "bk.kind_differs"))}</span></span></label>
     <div class="notice warn" style="margin:12px 0 0">${esc(t("bk.warn"))}</div>`,
