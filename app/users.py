@@ -215,8 +215,9 @@ class ServerManager:
         return next((host for host in hosts if host and ":" not in host), fallback)
 
     def client_host(self, st: dict, pk: str | None = None) -> str:
-        """Адрес сервера в конфигах клиентов: свой у клиента (pk), иначе выбранный IPv4 или внешний адрес.
-        Отдельно от public_host — тот же адрес у панели и её сертификата."""
+        """Общий домен AWG, если задан; иначе свой адрес клиента или адрес сервера для новых профилей."""
+        if domain := st["settings"].get("awg_domain"):
+            return domain
         own = (st.get("chost") or {}).get(pk) if pk else None
         candidates = (own, st["settings"].get("client_host"), self.public_host(st))
         selected = self.ingress_ips()
@@ -495,12 +496,17 @@ class ServerManager:
             raise UserError(Msg("usr.no_key"))
         if host is not None and (not isinstance(host, str) or host not in self.host_choices(st)):
             raise UserError(Msg("err.bad_value"))
-        endpoint = host or self.client_host(st, pk)
-        try:
-            address = awgconf.resolve_host(endpoint) if endpoint else ""
-        except awgconf.ConfigError as e:
-            raise UserError(e.msg) from None
-        prof = self.profile(st, sc, pk, address)
+        domain = st.get("settings", {}).get("awg_domain")
+        if domain:
+            host = None  # В том числе при запросе варианта из ранее открытого окна клиента.
+        endpoint = domain or host or self.client_host(st, pk)
+        # Клиент разрешает общий домен при подключении, чтобы смена A-записи не требовала нового профиля.
+        if endpoint and not domain:
+            try:
+                endpoint = awgconf.resolve_host(endpoint)
+            except awgconf.ConfigError as e:
+                raise UserError(e.msg) from None
+        prof = self.profile(st, sc, pk, endpoint)
         override = cps.for_client(st.get("cps", {}).get(pk))      # свои I1–I5 клиента
         conf = awgserver.client_conf(sc, prof, p, priv, override)
         name = self._name(rows, pk) or p.ip

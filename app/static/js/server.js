@@ -111,7 +111,8 @@ function viewServer() {
           <div><b>${esc(t("srv.ingress_title"))}</b><div class="small muted"><bdi>${esc(SRV.ingress?.ips.join(", ") || t("srv.ingress_all"))}</bdi></div></div>
           <button class="btn sm" id="s-ingress">${esc(t("btn.edit"))}</button>
         </div>
-        <label class="field"><span>${esc(t("srv.client_host"))}</span><select data-field="client_host" id="s-ch">${clientHostOptions()}</select><span class="hint">${esc(t("srv.client_host_hint"))}</span></label>
+        ${S.hosts?.domain ? `<div class="field"><span>${esc(t("sy.awg_domain"))}</span><bdi>${esc(S.hosts.domain)}</bdi></div>` :
+          `<label class="field"><span>${esc(t("srv.client_host"))}</span><select data-field="client_host" id="s-ch">${clientHostOptions()}</select><span class="hint">${esc(t("srv.client_host_hint"))}</span></label>`}
         <div class="row2">
           <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" data-field="port" id="s-port" min="1" max="65535" value="${SRV.port}"><span class="hint">${esc(t("srv.port_hint"))}</span></label>
           <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="address" id="s-addr" dir="ltr" value="${esc(SRV.address)}" ${SRV.subnet_locked ? "disabled" : ""}><span class="hint">${esc(t(SRV.subnet_lock === "container" ? "srv.subnet_container_hint" : SRV.subnet_locked ? "srv.subnet_locked_hint" : "srv.subnet_hint"))}</span></label>
@@ -542,8 +543,9 @@ bind.server = () => {
     // клиенты из приложения AmneziaVPN: их ключ только на устройстве, новый конфиг с новым портом панель не выдаст
     const appMade = port !== SRV.port ? S.clients.filter((c) => !c.has_config).length : 0;
     if (appMade && !confirm(t("srv.confirm_port_app", { n: appMade }))) return;
-    const body = { public_host: $("#s-host").value.trim(), client_host: $("#s-ch").value, extra_hosts: $("#s-extra").value, client_dns: $("#s-dns").value,
+    const body = { public_host: $("#s-host").value.trim(), extra_hosts: $("#s-extra").value, client_dns: $("#s-dns").value,
       panel_dns: $("#s-pdns").checked, dom_filter: $("#s-domf").checked, panel_dns_enc: $("#s-pdns-enc").value, client_mtu: +$("#s-mtu").value, client_keepalive: $("#s-ka").value.trim() };
+    if ($("#s-ch")) body.client_host = $("#s-ch").value;
     if (Object.keys(changed).length) body.params = changed;
     body.port = port;
     if (!SRV.subnet_locked) body.address = addr;

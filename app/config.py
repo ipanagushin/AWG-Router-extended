@@ -73,7 +73,10 @@ if PANEL_HOST == "::":
 elif ":" in PANEL_HOST:
     PANEL_HOST = "127.0.0.1"  # прежняя привязка к конкретному IPv6 не должна открыть панель на всех IPv4
 PANEL_PORT = int(os.environ.get("PANEL_PORT", "8080"))
+DEFAULT_PANEL_USERNAME = "admin"
+PANEL_USERNAME = os.environ.get("PANEL_USERNAME", "") or DEFAULT_PANEL_USERNAME
 PANEL_PASSWORD = os.environ.get("PANEL_PASSWORD", "")
+PANEL_PASSWORD_HASH = os.environ.get("PANEL_PASSWORD_HASH", "")
 # Секретный префикс URL, например /my-secret-path
 PANEL_BASE_PATH = "/" + os.environ.get("PANEL_BASE_PATH", "").strip("/")
 if PANEL_PUBLIC_URL or PANEL_BASE_PATH == "/":

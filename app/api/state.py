@@ -115,14 +115,14 @@ def get_state(req):
     return {**out, **vol}
 
 
-def _client_rows(st: dict, account: str | None, default_rates: dict | None = None) -> list[dict]:
+def _client_rows(st: dict, account: str | None, default_rates: dict | None = None,
+                 *, bot_name: str | None = None) -> list[dict]:
     # Адрес панели и ссылки — один раз на запрос: share_url() на каждого клиента заново копировал всё
     # состояние (panel_url → snapshot), и ответ на тысячу клиентов со ссылками занимал полторы секунды.
     origin = panel_origin()
     share_of: dict = {}
     for tok, sh in st.get("shares", {}).items():
         share_of.setdefault(sh.get("pk"), tok)
-    bot_name = telegram.bot.username()      # приглашение клиента в бота — по тому же ключу, что личная ссылка
     ingress_ips = engine.srv.ingress_ips()
     own_exits = {u["id"] for u in st["upstreams"] if u.get("owner") == account} if account else set()
     rows = []
@@ -183,9 +183,11 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
 def _state_view(account: str | None = None) -> dict:
     st = store.snapshot()
     t = engine.target
-    hosts = {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st)}
+    hosts = {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st),
+             "domain": st["settings"].get("awg_domain")}
     primary = Store.group_primary_exits(st)
-    rows = _client_rows(st, account, Store.group_default_rates(st, primary))
+    bot_name = telegram.bot.username()
+    rows = _client_rows(st, account, Store.group_default_rates(st, primary), bot_name=bot_name)
     primary_ids = {u["id"] for u in primary.values()}
     if account:
         upstreams = []
@@ -199,7 +201,8 @@ def _state_view(account: str | None = None) -> dict:
                              "session_hours": auth.SESSION_TTL // 3600},
                 "target": {"exists": t.exists} if t else None,
                 "engine": {"last_reconcile": engine.last_reconcile}, "phase": engine.phase(),
-                "clients": rows, "upstreams": upstreams, "hosts": hosts, "pool": _pool_overview(st, account),
+                "clients": rows, "bot_invites": bool(bot_name), "upstreams": upstreams,
+                "hosts": hosts, "pool": _pool_overview(st, account),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
                 "can_create_clients": Store.can_add_client(st, account),
                 "routing": {"default": "block", "rules": []}, "lists": [], "settings": {}}
@@ -210,6 +213,7 @@ def _state_view(account: str | None = None) -> dict:
     return {
         "account": {"username": auth.SYSTEM_ACCOUNT, "role": "system"},
         "accounts": auth.account_summaries(st),
+        "bot_invites": bool(bot_name),
         "demo": config.DRY_RUN,
         "target": {"container": t.container, "kind": t.kind, "pid": t.pid, "iface": t.iface,
                    "conf": t.conf_path, "exists": t.exists} if t else None,
@@ -282,9 +286,21 @@ def put_settings(req):
                 s["shaping"] = v
             else:
                 s.pop("shaping", None)
-    store.mutate(fn)
+        if "awg_domain" not in body:
+            return False
+        domain = checks.awg_domain(body["awg_domain"])
+        changed = domain != s.get("awg_domain", "")
+        if domain:
+            s["awg_domain"] = domain
+        else:
+            s.pop("awg_domain", None)
+        return changed
+
+    domain_changed = store.mutate(fn)
     if "shaping" in body:
         engine.trigger()
+    if "awg_domain" in body:
+        return {"ok": True, "awg_domain_changed": domain_changed}
     return {"ok": True}
 
 

@@ -19,7 +19,8 @@ def main() -> None:
     data_dir = args.data_dir.resolve()
     fresh = not (data_dir / "state.json").exists()
     os.environ.update(DRY_RUN="1", DATA_DIR=str(data_dir), PANEL_HOST="127.0.0.1",
-                      PANEL_PORT=str(args.port), PANEL_PASSWORD="demo", PANEL_BASE_PATH="", PANEL_PUBLIC_URL="",
+                      PANEL_PORT=str(args.port), PANEL_USERNAME="admin", PANEL_PASSWORD="demo", PANEL_PASSWORD_HASH="",
+                      PANEL_BASE_PATH="", PANEL_PUBLIC_URL="",
                       PUBLIC_HOST="203.0.113.5", TLS_MODE="off")
     from .main import run
     from .api import auth, exits

@@ -7,12 +7,13 @@
 #   bash install.sh --update --with-awg — also update the installer-managed AWG container
 #   bash install.sh --reconfigure  — choose the server mode and access method again
 #   bash install.sh --reconfigure-panel — change only how the panel is reached
-#   bash install.sh --info         — show the panel link and password
+#   bash install.sh --info         — show the panel URL and login details
 #   bash install.sh --install-kernel — build and load the AmneziaWG kernel module (awg-router install-kernel)
 #   bash install.sh --uninstall    — remove the panel; asks whether to remove the AWG server and the panel settings too (awg-router uninstall)
 # Non-interactive:
 #   AWGR_MODE=container|host  AWGR_ACCESS=public|ssh|proxy  bash install.sh
 #   panel behind a reverse proxy: AWGR_PANEL_URL=https://panel.example.com
+#   system administrator: AWGR_ADMIN_USER=owner; AWGR_ADMIN_PASSWORD on first install
 #   if AmneziaWG is missing:   AWGR_INSTALL=container|host  AWGR_AWG_PORT=4782 (empty — a random free 4-digit one)
 #   move the Amnezia container's server to the host (same keys, port, clients): AWGR_MODE=host AWGR_MOVE=yes
 #   replace the AmneziaWG server found on the host with a new one (new keys): AWGR_REPLACE=yes
@@ -207,6 +208,56 @@ ask() { # $1 prompt, $2 default → REPLY
   REPLY="${REPLY:-$2}"
 }
 
+valid_admin_user() { local LC_ALL=C; [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{1,31}$ ]]; }
+valid_admin_password() {
+  [ "${#1}" -ge 10 ] && [ "${#1}" -le 128 ] && [[ "$1" != *$'\n'* && "$1" != *$'\r'* ]]
+}
+prepare_panel_credentials() {
+  local password confirm entered_user
+  PANEL_USERNAME="$(envget PANEL_USERNAME)"
+  PANEL_PASSWORD="$(envget PANEL_PASSWORD)"
+  PANEL_PASSWORD_HASH="$(envget PANEL_PASSWORD_HASH)"
+  entered_user="${AWGR_ADMIN_USER:-}"
+  password="${AWGR_ADMIN_PASSWORD:-}"
+  unset AWGR_ADMIN_PASSWORD
+  if [ -z "$entered_user" ] && [ ! -s "$ENV_FILE" ]; then
+    while true; do
+      ask "System administrator login [admin]: " admin
+      entered_user="$REPLY"
+      valid_admin_user "$entered_user" && break
+      warn "Use 2–32 lowercase letters, digits, hyphens or underscores."
+    done
+  fi
+  PANEL_USERNAME="${entered_user:-${PANEL_USERNAME:-admin}}"
+  valid_admin_user "$PANEL_USERNAME" || die "Invalid system administrator login. Use 2–32 lowercase letters, digits, hyphens or underscores."
+  if [ ! -s "$ENV_FILE" ]; then
+    if [ -z "$password" ] && ( : </dev/tty ) 2>/dev/null; then
+      while true; do
+        IFS= read -r -s -p "System administrator password (Enter to generate): " password </dev/tty || password=""
+        printf '\n'
+        [ -n "$password" ] || break
+        if ! valid_admin_password "$password"; then warn "Use a password of 10–128 characters."; continue; fi
+        IFS= read -r -s -p "Repeat the password: " confirm </dev/tty || confirm=""
+        printf '\n'
+        [ "$password" = "$confirm" ] && break
+        warn "Passwords do not match."
+      done
+    fi
+    if [ -n "$password" ]; then
+      valid_admin_password "$password" || die "Use a password of 10–128 characters on one line."
+      PANEL_PASSWORD_HASH="$(printf '%s' "$password" | python3 -c '
+import hashlib, secrets, sys
+salt = secrets.token_bytes(16)
+digest = hashlib.pbkdf2_hmac("sha256", sys.stdin.buffer.read(), salt, 200_000)
+print(f"200000:{salt.hex()}:{digest.hex()}")
+')" || die "Could not prepare the administrator password"
+    fi
+  fi
+  if [ -z "$PANEL_PASSWORD$PANEL_PASSWORD_HASH" ]; then
+    PANEL_PASSWORD="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)"
+  fi
+}
+
 choose() { # $1 question, then options; answer number in CHOICE
   local q="$1"; shift
   local n=$# i=1
@@ -309,7 +360,8 @@ ssh_port() {
 }
 
 print_info() {
-  local url pass access port tls_line sport
+  local url pass username access port tls_line sport
+  username="$(envget PANEL_USERNAME)"
   pass="$(envget PANEL_PASSWORD)"
   access="$(envget PANEL_ACCESS)"
   port="$(envget PANEL_PORT)"
@@ -334,8 +386,11 @@ print_info() {
       echo "  Nginx upstream: http://127.0.0.1:$port (the HTTPS vhost serves the panel at /)"
     fi
   fi
+  printf '  Login:    %s%s%s\n' "$B" "${username:-admin}" "$N"
   if [ -f "$DIR/data/panel_password.json" ]; then
     echo "  Password: changed in the panel (forgot it? run: awg-router password)"
+  elif [ -n "$(envget PANEL_PASSWORD_HASH)" ]; then
+    echo "  Password: set during installation (forgot it? run: awg-router password)"
   else
     printf '  Password: %s%s%s\n' "$B" "$pass" "$N"
   fi
@@ -633,6 +688,7 @@ leftovers() {
   printf '  - %s\n' "${l[@]}"
 }
 if [ "$UNINSTALL" = 1 ]; then uninstall; exit $?; fi
+prepare_panel_credentials
 
 # ------------------------------------------------------------------ system
 step "Checking the system"
@@ -1051,8 +1107,6 @@ if [ -z "$CUR_PORT" ] || [ "$PANEL_RECONF" = 1 ] || [ -n "${AWGR_PORT:-}" ]; the
   fi
 fi
 TLS_DOMAIN="$(envget TLS_DOMAIN)"; ACME_EMAIL="$(envget ACME_EMAIL)"
-PANEL_PASSWORD="$(envget PANEL_PASSWORD)"
-[ -n "$PANEL_PASSWORD" ] || PANEL_PASSWORD="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)"
 PANEL_BASE_PATH="$(envget PANEL_BASE_PATH)"
 PANEL_PUBLIC_URL=""
 if [ "$ACCESS" = proxy ]; then
@@ -1187,7 +1241,9 @@ cat > "$ENV_NEW" <<EOF
 AWGR_VERSION=2
 AWGR_REPO=${REPO:-ipanagushin/AWG-Router-extended}
 AWGR_BRANCH=${BRANCH:-main}
+PANEL_USERNAME=${PANEL_USERNAME:-admin}
 PANEL_PASSWORD=$PANEL_PASSWORD
+PANEL_PASSWORD_HASH=${PANEL_PASSWORD_HASH:-}
 PANEL_PORT=$PANEL_PORT
 PANEL_HOST=$PANEL_HOST
 PANEL_BASE_PATH=$PANEL_BASE_PATH
@@ -1593,7 +1649,7 @@ case "\${1:-info}" in
   reconfigure) bash "\$DIR/install.sh" --reconfigure ;;
   reconfigure-panel) bash "\$DIR/install.sh" --reconfigure-panel "\${@:2}" ;;
   password)    P=\$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)
-               sed -i "s/^PANEL_PASSWORD=.*/PANEL_PASSWORD=\$P/" "\$DIR/.env"
+               sed -i -e "s/^PANEL_PASSWORD=.*/PANEL_PASSWORD=\$P/" -e 's/^PANEL_PASSWORD_HASH=.*/PANEL_PASSWORD_HASH=/' "\$DIR/.env"
                rm -f "\$DIR/data/panel_password.json"
                cd "\$DIR" && docker compose up -d >/dev/null 2>&1; sleep 3; bash "\$DIR/install.sh" --info ;;
   2fa-off)     rm -f "\$DIR/data/totp.json"

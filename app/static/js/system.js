@@ -49,6 +49,8 @@ function viewSystem() {
         <label class="field"><span>${esc(t("lang"))}</span>${langSelect("lang-sys")}</label>
         <label class="field"><span>${esc(t("sy.panel_name"))}</span><input type="text" id="s-name" maxlength="40" data-field="panel_name" value="${esc(S.settings.panel_name || "")}" placeholder="${esc(S.panel.ip || "")}" dir="auto">
           <span class="hint">${esc(t("sy.panel_name_hint"))}</span></label>
+        <label class="field"><span>${esc(t("sy.awg_domain"))}</span><input type="text" id="s-awg-domain" maxlength="254" data-field="awg_domain" value="${esc(S.settings.awg_domain || "")}" placeholder="vpn.example.com" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <span class="hint">${esc(t("sy.awg_domain_hint"))}</span></label>
         <div class="field"><span>${esc(t("sy.on_stop"))}</span>
           <div class="seg" id="s-stop"><button type="button" data-v="keep">${esc(t("sy.keep"))}</button><button type="button" data-v="restore">${esc(t("sy.restore"))}</button></div>
           <span class="hint">${esc(t("sy.on_stop_hint"))}</span></div>
@@ -86,12 +88,19 @@ bind.system = () => {
   const seg = () => $$("#s-stop button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === onStop));
   $$("#s-stop button").forEach((b) => b.onclick = () => { onStop = b.dataset.v; seg(); });
   seg();
-  $("#s-save").onclick = async () => {
+  const save = $("#s-save"), domain = $("#s-awg-domain");
+  const savedDomain = domain.value;
+  save.onclick = async () => {
+    const body = { on_stop: onStop, panel_name: $("#s-name").value.trim() };
+    if (domain.value.trim() !== savedDomain) body.awg_domain = domain.value.trim();
+    save.disabled = true;
     try {
-      await api("PUT", "settings", { on_stop: onStop, panel_name: $("#s-name").value.trim() });
-      toast(t("toast.settings_saved")); refreshKeep($("#s-save"));
-    }
-    catch (e) { toast(e.message, true); }
+      const r = await api("PUT", "settings", body);
+      toast(t(r.awg_domain_changed ? "toast.reimport" : "toast.settings_saved"));
+      await refreshKeep(save);
+    } catch (e) {
+      if (!(e instanceof AuthError)) { toast(e.message, true); markField(e, save.closest(".panel")); }
+    } finally { save.disabled = false; }
   };
   const rn = $("#tls-renew");
   if (rn) rn.onclick = async () => {

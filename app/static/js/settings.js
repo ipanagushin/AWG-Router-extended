@@ -146,13 +146,10 @@ function viewAccounts() {
   const rows = S.accounts.map(({ username, enabled, totp }) => {
     const name = esc(username);
     return `<li class="manage-row account-row">
-      <div><b id="account-user-${name}"><bdi>${name}</bdi></b>${totp ? ` <span class="tag">2FA</span>` : ""}
+      <div><b id="account-user-${name}"><bdi>${name}</bdi></b> <span class="tag">${esc(t(totp ? "acc.totp_on" : "acc.totp_off"))}</span>
         <div class="state small"><span class="dot ${enabled ? "ok" : ""}"></span>${esc(t(enabled ? "acc.enabled" : "acc.disabled"))}</div></div>
-      <div class="actions">
-        <button class="btn sm" data-account-reset="${name}" aria-describedby="account-user-${name}">${esc(t("pw.change"))}</button>
-        ${totp ? `<button class="btn sm" data-account-reset-totp="${name}" aria-describedby="account-user-${name}">${esc(t("acc.totp_reset"))}</button>` : ""}
-        <button class="btn sm ${enabled ? "danger" : ""}" id="account-toggle-${name}" data-enabled="${enabled}" data-account-toggle="${name}" aria-describedby="account-user-${name}">${esc(t(enabled ? "acc.disable" : "acc.enable"))}</button>
-      </div></li>`;
+      <button class="btn sm" id="account-edit-${name}" data-account-edit="${name}" aria-describedby="account-user-${name}">${esc(t("btn.edit"))}</button>
+    </li>`;
   }).join("");
   return `<section class="section">
     <div class="section-head"><h2>${esc(t("acc.title"))}</h2><button class="btn primary" id="add-account">${esc(t("acc.add"))}</button></div>
@@ -161,50 +158,51 @@ function viewAccounts() {
 }
 bind.accounts = () => {
   $("#add-account").onclick = () => showAccountForm();
-  $$("[data-account-reset]").forEach((button) => button.onclick = () => showAccountForm(button.dataset.accountReset));
-  $$("[data-account-reset-totp]").forEach((button) => button.onclick = async () => {
-    const username = button.dataset.accountResetTotp;
-    if (!confirm(t("acc.totp_reset_confirm", { name: username }))) return;
-    button.disabled = true;
-    try {
-      await api("PUT", "accounts/" + username, { reset_totp: true });
-      toast(t("sec.disabled_toast"));
-      await refresh();
-    } catch (e) {
-      if (!(e instanceof AuthError)) toast(e.message, true);
-    } finally { button.disabled = false; }
-  });
-  $$("[data-account-toggle]").forEach((button) => button.onclick = async () => {
-    const username = button.dataset.accountToggle;
-    button.disabled = true;
-    try {
-      await api("PUT", "accounts/" + username, { enabled: button.dataset.enabled !== "true" });
-      await refresh();
-      if (tab === "accounts" && document.activeElement === document.body) document.getElementById(button.id)?.focus();
-    } catch (e) {
-      if (!(e instanceof AuthError)) toast(e.message, true);
-    } finally { button.disabled = false; }
+  $$("[data-account-edit]").forEach((button) => button.onclick = () => {
+    const account = S.accounts.find((item) => item.username === button.dataset.accountEdit);
+    if (account) showAccountForm(account);
   });
 };
-function showAccountForm(username = "") {
-  openModal(t(username ? "pw.change" : "acc.add"), `<form id="account-form">
-    ${username ? `<p class="muted small" style="margin-top:0"><bdi>${esc(username)}</bdi></p>` :
+function showAccountForm(account = null) {
+  const username = account?.username;
+  openModal(t(account ? "acc.edit" : "acc.add", { name: username }), `<form id="account-form">
+    ${account ? "" :
       `<label class="field"><span>${esc(t("acc.username"))}</span><input name="username" data-field="username" type="text" maxlength="32" autocomplete="off" autocapitalize="none" dir="ltr" required></label>`}
-    <label class="field"><span>${esc(t("login.password"))}</span><input name="password" data-field="password" type="password" autocomplete="new-password" maxlength="128" required></label>
+    <label class="field"><span>${esc(t("login.password"))}</span>
+      <input name="password" data-field="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" ${account ? "" : "required"}>
+      ${account ? `<span class="hint">${esc(t("acc.password_optional"))}</span>` : ""}</label>
+    ${account ? `
+      <label class="check"><input name="enabled" type="checkbox" ${account.enabled ? "checked" : ""}><span>${esc(t("acc.enable"))}</span></label>
+      <fieldset class="subbox"><legend>${esc(t(account.totp ? "acc.totp_on" : "acc.totp_off"))}</legend>
+        <label class="check"><input name="reset_totp" type="checkbox"><span>${esc(t("acc.totp_reset"))}</span></label>
+        <p class="muted small">${esc(t("acc.totp_reset_hint"))}</p>
+      </fieldset>` : ""}
     </form>`, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button>
-    <button class="btn primary" type="submit" form="account-form" id="account-submit">${esc(t(username ? "btn.save" : "btn.add"))}</button>`);
+    <button class="btn primary" type="submit" form="account-form" id="account-submit">${esc(t(account ? "btn.save" : "btn.add"))}</button>`);
   const form = $("#account-form"), submit = $("#account-submit");
   $("input", form).focus();
   form.onsubmit = async (event) => {
     event.preventDefault();
-    const data = Object.fromEntries(new FormData(form));
-    if (!username) data.username = data.username.trim();
+    const fields = new FormData(form), password = fields.get("password");
+    const data = {};
+    if (!account) data.username = fields.get("username").trim();
+    if (password) data.password = password;
+    if (account) {
+      const enabled = fields.has("enabled");
+      if (enabled !== account.enabled) data.enabled = enabled;
+      if (fields.has("reset_totp")) {
+        if (!confirm(t("acc.totp_reset_confirm", { name: username }))) return;
+        data.reset_totp = true;
+      }
+      if (!Object.keys(data).length) { closeModal(); return; }
+    }
     submit.disabled = true;
     try {
-      await (username ? api("PUT", "accounts/" + username, data) : api("POST", "accounts", data));
+      if (account) await api("PUT", "accounts/" + encodeURIComponent(username), data);
+      else await api("POST", "accounts", data);
       if (form.isConnected && $("#modal").open) closeModal();
-      if (username) toast(t("pw.done"));
-      else await refresh();
+      if (account) toast(t("acc.saved"));
+      await refresh();
     } catch (e) {
       if (!(e instanceof AuthError)) {
         toast(e.message, true);

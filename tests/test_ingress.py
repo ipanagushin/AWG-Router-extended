@@ -1,7 +1,10 @@
 """Выбор входных IP и запасные конфиги клиента."""
+import base64
+import json
 import os
 import tempfile
 import unittest
+import zlib
 from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
@@ -121,3 +124,34 @@ class IngressTest(unittest.TestCase):
                     e.srv.update_ingress([invalid])
             e.srv.update_ingress([])
             self.assertEqual(e.srv.host_choices(e.store.snapshot()), [first])
+
+    def test_domain_is_preserved_for_all_clients_with_selected_ingress_ips(self):
+        first, second = ingress.DEMO_ADDRESSES
+        domain = "vpn.example.com"
+        with tempfile.TemporaryDirectory() as data, mock.patch.multiple(config, DATA_DIR=data, DRY_RUN=True, PUBLIC_HOST=first):
+            e = Engine(Store(os.path.join(data, "state.json")))
+            e.target = e._fake
+            e.srv.update_ingress([first, second])
+            pinned = e.srv.add_client("Pinned endpoint")
+            inherited = e.srv.add_client("Default endpoint")
+            e.store.mutate(lambda st: st.setdefault("chost", {}).update({pinned: second}))
+            self.assertIn(f"Endpoint = {second}:", e.srv.client_config(pinned)["conf"])
+            e.store.mutate(lambda st: st["settings"].update(awg_domain=domain))
+            self.assertEqual(e.srv.host_choices(e.store.snapshot()), [first, second])
+            with mock.patch("app.awgconf.resolve_host", side_effect=AssertionError("Export must keep the domain")):
+                for pk in (pinned, inherited):
+                    profile = e.srv.client_config(pk)
+                    self.assertIn(f"Endpoint = {domain}:", profile["conf"])
+                    encoded = profile["link"].removeprefix("vpn://")
+                    raw = base64.urlsafe_b64decode(encoded + "=" * (-len(encoded) % 4))
+                    doc = json.loads(zlib.decompress(raw[4:]))
+                    client = json.loads(doc["containers"][0]["awg"]["last_config"])
+                    self.assertEqual(doc["hostName"], domain)
+                    self.assertEqual(client["hostName"], domain)
+                    self.assertEqual(client["config"], profile["conf"])
+                    for address in (first, second):
+                        self.assertEqual(e.srv.client_config(pk, host=address), profile)
+            e.store.mutate(lambda st: st["settings"].pop("awg_domain"))
+            self.assertIn(f"Endpoint = {second}:", e.srv.client_config(pinned)["conf"])
+            self.assertIn(f"Endpoint = {first}:", e.srv.client_config(inherited)["conf"])
+            self.assertIn(f"Endpoint = {second}:", e.srv.client_config(inherited, host=second)["conf"])

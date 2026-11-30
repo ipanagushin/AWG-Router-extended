@@ -127,6 +127,27 @@ class ShareAtCreateTest(unittest.TestCase):
         row = next(r for r in view["clients"] if r.get("share_url"))
         self.assertEqual(row["bot_url"], "https://t.me/my_bot?start=" + row["share_url"].rsplit("/", 1)[1])
 
+    def test_invite_availability_requires_enabled_client_bot_and_known_name(self):
+        configured = cfg(clients=True, control=False)
+        known = {"bot": TOKEN.split(":", 1)[0], "username": "my_bot"}
+        cases = [
+            ({**configured, "enabled": False}, known, False),
+            ({**configured, "token": ""}, known, False),
+            ({**configured, "clients": False, "control": True}, known, False),
+            (configured, {}, False),
+            (configured, known, True),
+        ]
+        for settings, me, available in cases:
+            with (self.subTest(available=available, known_name=bool(me)),
+                  mock.patch.object(telegram.bot, "store") as bot_store,
+                  mock.patch.dict(telegram.bot._st, {"me": me})):
+                bot_store.peek.side_effect = lambda fn: fn({"settings": {"telegram": settings}})
+                for account in (None, "demo-admin"):
+                    view = state._state_view(account)
+                    self.assertIs(view["bot_invites"], available)
+                    if not available:
+                        self.assertFalse(any(row["bot_url"] for row in view["clients"]))
+
     def test_share_info_without_config(self):
         pk = clients.add_user(Req({"name": "share-info"}))["public_key"]
         panel.engine.reconcile()

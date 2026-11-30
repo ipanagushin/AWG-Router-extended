@@ -21,8 +21,21 @@ from ..web import HTTPError, content_length
 log = logging.getLogger("awgr")
 COOKIE = "awgr_session"
 SESSION_TTL = 4 * 3600  # вход в панель действует 4 часа
-SYSTEM_ACCOUNT = "admin"
+SYSTEM_ACCOUNT = config.PANEL_USERNAME
 USERNAME = re.compile(r"[a-z0-9][a-z0-9_-]{1,31}", re.ASCII)
+PW_ITER = 200_000
+
+if not USERNAME.fullmatch(SYSTEM_ACCOUNT):
+    raise ValueError("Invalid PANEL_USERNAME. Use 2–32 lowercase letters, digits, hyphens or underscores.")
+if store.peek(lambda st: SYSTEM_ACCOUNT in st.get("panel_accounts", {})):
+    raise ValueError("PANEL_USERNAME is already used by a group administrator.")
+
+INSTALL_PASSWORD = None
+if config.PANEL_PASSWORD_HASH:
+    match = re.fullmatch(r"200000:([0-9a-f]{32}):([0-9a-f]{64})", config.PANEL_PASSWORD_HASH)
+    if not match:
+        raise ValueError("Invalid PANEL_PASSWORD_HASH")
+    INSTALL_PASSWORD = {"salt": match[1], "hash": match[2], "iter": 200_000}
 
 
 # ------------------------------------------------------------------ секреты
@@ -40,7 +53,9 @@ def _secret_file(name: str, gen) -> str:
 
 os.makedirs(config.DATA_DIR, exist_ok=True)
 SECRET = _secret_file("session.key", lambda: secrets.token_hex(32)).encode()
-if config.PANEL_PASSWORD:
+if INSTALL_PASSWORD:
+    PASSWORD = ""
+elif config.PANEL_PASSWORD:
     PASSWORD = config.PANEL_PASSWORD
 else:
     # сам пароль — в журнал только при первом запуске, когда файл создаётся: журнал контейнера живёт
@@ -63,10 +78,8 @@ def _tag(material: str) -> str:
 
 PW_TAG = _tag(PASSWORD)  # смена пароля = выход везде
 
-# Пароль, заданный в панели, хранится хешем и важнее PANEL_PASSWORD из .env.
-# `awg-router password` удаляет этот файл и задаёт новый пароль в .env.
+# Пароль, заданный в панели, важнее начального пароля из .env.
 PW_FILE = os.path.join(config.DATA_DIR, "panel_password.json")
-PW_ITER = 200_000
 _pw_cache: tuple = (None, None)
 
 
@@ -92,7 +105,7 @@ def _pw_hash(pw: str, salt: str, it: int = PW_ITER) -> str:
 
 
 def check_password(pw: str) -> bool:
-    c = custom_password()
+    c = custom_password() or INSTALL_PASSWORD
     if c:
         return hmac.compare_digest(_pw_hash(pw, c["salt"], int(c.get("iter") or PW_ITER)), c["hash"])
     return hmac.compare_digest(pw.encode(), PASSWORD.encode())
@@ -116,13 +129,14 @@ def _sign(payload: str) -> str:
 
 
 def sec_tag() -> str:
-    """Метка в сессии: смена пароля или включение/выключение входа по коду = выход везде."""
-    c = custom_password()
+    """Метка в сессии зависит от логина, пароля и настроек входа по коду."""
+    c = custom_password() or INSTALL_PASSWORD
     t = totp.load()
-    if not c and not t:
+    login = "" if SYSTEM_ACCOUNT == config.DEFAULT_PANEL_USERNAME else "|" + SYSTEM_ACCOUNT
+    if not c and not t and not login:
         return PW_TAG
     material = ("h:" + c["hash"]) if c else PASSWORD
-    return _tag(f"{material}|{t['secret'] if t else ''}")
+    return _tag(f"{material}|{t['secret'] if t else ''}{login}")
 
 
 def make_session() -> str:
@@ -199,7 +213,7 @@ def _password_record(password: str) -> dict:
 
 
 def create_account(name: str, password: str) -> dict:
-    if not isinstance(name, str) or not USERNAME.fullmatch(name) or name == SYSTEM_ACCOUNT:
+    if not isinstance(name, str) or not USERNAME.fullmatch(name) or name in (SYSTEM_ACCOUNT, config.DEFAULT_PANEL_USERNAME):
         bad("err.account_name", field="username")
     record = {**_password_record(password), "enabled": True, "generation": secrets.token_hex(16)}
 
@@ -250,6 +264,11 @@ def edit_account(req, username):
         if enabled is not None:
             a["enabled"] = enabled
         return {"username": username, "enabled": a["enabled"]}
+    if reset_totp:
+        with _totp_setup_lock:
+            result = store.mutate(edit)
+            _group_totp_pending.pop(username, None)
+            return result
     return store.mutate(edit)
 
 
@@ -437,7 +456,9 @@ def _use_group_code(name: str, generation: str, code: str, ip: str, *, disable: 
 
 def _login(req, ip: str):
     body = req.json(limit=LOGIN_BODY)
-    name = body.get("username") or SYSTEM_ACCOUNT
+    name = body.get("username")
+    if not name and SYSTEM_ACCOUNT == config.DEFAULT_PANEL_USERNAME:
+        name = SYSTEM_ACCOUNT
     if name != SYSTEM_ACCOUNT:
         account = store.peek(lambda st: st.get("panel_accounts", {}).get(name)) if isinstance(name, str) else None
         data = account or {"salt": "0" * 32, "hash": "0" * 64, "iter": PW_ITER}

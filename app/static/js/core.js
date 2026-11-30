@@ -421,7 +421,8 @@ function showLogin() {
   $("#login").hidden = false;
   $("#login-code-wrap").hidden = true;
   $("#login-code").value = "";
-  $("#login-pass").focus();
+  const username = $("#login-user");
+  (username.value ? $("#login-pass") : username).focus();
 }
 $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
@@ -491,6 +492,7 @@ async function refreshKeep(btn) {
 }
 async function refresh(auto = false) {
   const seq = ++stateSeq;
+  const previousAccounts = auto && tab === "accounts" ? S?.accounts : null;
   let same = false;
   try {
     // фоновый опрос шлёт отпечаток прошлого ответа: ничего не изменилось — сервер отвечает коротко, и
@@ -525,6 +527,7 @@ async function refresh(auto = false) {
     const keep = S;
     S = pendingS;
     try { renderStatus(); } finally { S = keep; }
+    syncClientLinks(pendingS);
     return;
   }
   if (!groupAdmin() && followUpdate()) return;
@@ -543,14 +546,17 @@ async function refresh(auto = false) {
   if (auto && tab === "routing" && !anyModal()) { fillRuleTraffic(); drawClientRules(); drawPoolStatus(); }
   listsBusy = busy;
   // при фоновом опросе не трогаем вкладки с формами и результатами проверок
-  if (auto && !["overview", "clients", "exits", "pool"].includes(tab)) return;
+  if (auto && !["overview", "clients", "exits", "pool", "accounts"].includes(tab)) return;
   if (auto && anyModal()) return;
+  if (auto && tab === "accounts" && JSON.stringify(previousAccounts) === JSON.stringify(S.accounts)) return;
   // не перерисовываем, пока человек печатает в поиске или выбирает сортировку
   const a = document.activeElement;
   if (auto && a && $("#main").contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)
       && Date.now() - lastTyping < 15000) return;
+  const focusId = auto && tab === "accounts" && $("#main").contains(a) ? a.id : "";
   const t0 = performance.now();
   render();
+  if (focusId) document.getElementById(focusId)?.focus();
   renderCost = performance.now() - t0;
 }
 

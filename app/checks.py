@@ -492,6 +492,16 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,40}$")    # личная ссылка 
 HOSTNAME_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")    # домен (адрес панели, «Проверка маршрута»)
 
 
+def awg_domain(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        host = value.strip().lower()
+        if not host or HOSTNAME_RE.fullmatch(host.removesuffix(".")):
+            return host.removesuffix(".")
+    bad("err.awg_domain", field="awg_domain")
+
+
 def host_text(v) -> str:
     """Адрес сервера из копии: IPv4, IPv6 или домен одной строкой (есть ли он у этого сервера, решает restore_state)."""
     if not isinstance(v, str) or not HOST_RE.fullmatch(v):

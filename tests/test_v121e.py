@@ -1156,10 +1156,10 @@ class ErrorFieldTest(unittest.TestCase):
 
     def test_browser_marks_fields(self):
         js = panel_js.source()
-        for fld in ("config", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}"):
+        for fld in ("config", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}", "awg_domain"):
             self.assertIn(f'data-field="{fld}"', js)
         # и свой DNS правила: общие и клиента (1.22.0), окно правила (1.23.0), окно сертификата (1.24.0, токен Cloudflare)
-        self.assertEqual(js.count("markField(e, "), 8)
+        self.assertEqual(js.count("markField(e, "), 9)
         self.assertIn("markField(e, form)", js)  # одна форма для создания администратора и смены пароля
         self.assertIn("pendingS = data", js)
 

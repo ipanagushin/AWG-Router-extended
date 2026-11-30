@@ -239,6 +239,30 @@ class ClientHostTest(unittest.TestCase):
         finally:
             panel.store.mutate(lambda st: (st.clear(), st.update(st0)))
 
+    def test_system_awg_domain_validation_state_and_restore(self):
+        st0 = panel.store.snapshot()
+        self.addCleanup(lambda: panel.store.mutate(lambda st: (st.clear(), st.update(st0))))
+        url = panel.panel_url()
+        domain = "vpn.example.com"
+        for value in ("https://vpn.example.com", "vpn.example.com:12345", "203.0.113.5", "2001:db8::1", ".", True):
+            with self.subTest(value=value), self.assertRaises(HTTPError) as error:
+                state.put_settings(Req({"awg_domain": value}))
+            self.assertEqual(error.exception.field, "awg_domain")
+        self.assertTrue(state.put_settings(Req({"awg_domain": " VPN.Example.com. "}))["awg_domain_changed"])
+        self.assertFalse(state.put_settings(Req({"awg_domain": domain}))["awg_domain_changed"])
+        self.assertEqual(panel.panel_url(), url)
+        for account in (None, "demo-admin"):
+            view = state._state_view(account)
+            self.assertEqual(view["hosts"]["domain"], domain)
+            self.assertEqual(view["hosts"]["default"], domain)
+        current = panel.store.snapshot()
+        incoming = backup.clean_backup_state(current)
+        self.assertNotIn("awg_domain", incoming["settings"])
+        backup.restore_state(current, incoming)
+        self.assertEqual(current["settings"]["awg_domain"], domain)
+        self.assertTrue(state.put_settings(Req({"awg_domain": ""}))["awg_domain_changed"])
+        self.assertIsNone(state.get_state(None)["hosts"]["domain"])
+
 
 class FlagsTest(unittest.TestCase):
     """Галочки в API — только true/false: через bool() строка "no" или "false" включала настройку

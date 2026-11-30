@@ -139,10 +139,12 @@ Run the fork's installer on an **Ubuntu or Debian** server. The installer sets u
 curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh | sudo bash
 ```
 
+On first install, choose a **system administrator username and password**. Enter the password twice or press Enter to generate one. For a non-interactive install, set `AWGR_ADMIN_USER` and `AWGR_ADMIN_PASSWORD` in the environment. The installer stores the hash of a password you choose in `.env`.
+
 1. **Choose the AWG server.** Manage an existing AmneziaWG server on the host or in an AmneziaVPN container with its keys and clients. For a new server, choose Docker or a systemd service on the host. The installer suggests an available UDP port.
 2. **Choose panel access.** Use direct HTTPS with Let's Encrypt, an [SSH tunnel](#access-through-an-ssh-tunnel), or a [reverse proxy](#panel-behind-a-reverse-proxy). For direct HTTPS, use the server's IPv4 address or a hostname with an `A` record pointing to it.
-3. **Choose the panel's TCP port.** Press Enter to accept the suggested available port. The installer pulls an image from the release or builds it from source, creates `/opt/awg-router/.env` with mode `0600`, and generates the password.
-4. **Sign in as `admin`.** The installer prints the URL and password. Run `sudo awg-router info` to display the sign-in details again.
+3. **Choose the panel's TCP port.** Press Enter to accept the suggested available port. The installer pulls an image from the release or builds it from source and creates `/opt/awg-router/.env` with mode `0600`.
+4. **Sign in with your chosen credentials.** The installer prints the URL, username, and generated password if one was requested. Run `sudo awg-router info` to display these details again.
 
 Allow the **AWG UDP port** in the server and hosting firewalls. For direct HTTPS, also allow the **panel's TCP port** and **TCP 80** for Let's Encrypt validation. If a web server already uses TCP 80, the installer offers to [configure validation through it](#port-80-is-taken-by-a-web-server).
 
@@ -179,9 +181,13 @@ Allow the **AWG UDP port** in the server and hosting firewalls. For direct HTTPS
    sudo nginx -t && sudo systemctl reload nginx
    ```
 
-4. Allow TCP 443 for nginx in the firewall, open `https://panel.example.com/`, and sign in as `admin`. The panel listens on its local port at `127.0.0.1`, and AmneziaWG clients connect directly to the AWG UDP port.
+4. Allow TCP 443 for nginx in the firewall, open `https://panel.example.com/`, and sign in with your system administrator credentials. The panel listens on its local port at `127.0.0.1`, and AmneziaWG clients connect directly to the AWG UDP port.
 
-The installer detects the IPv4 address for client configs. To select one explicitly, add `AWGR_PUBLIC_HOST=203.0.113.5` to the `sudo env` arguments. Choose the AWG listen addresses and each client's endpoint in the panel.
+The installer detects the IPv4 address for client configs. To select one explicitly, add `AWGR_PUBLIC_HOST=203.0.113.5` to the `sudo env` arguments. Choose the AWG listen addresses in the panel. Individual client endpoint selection is available when the shared domain is unset.
+
+To use a common domain in client profiles, sign in as the system admin and set **System → Settings → AWG domain for clients** to `vpn.example.com`. Set one A record for that name with a short TTL, for example 60 seconds. For IPv4-only access, leave the AAAA record unset. Enable each fallback IPv4 in **Server → AWG listen addresses** and make sure it accepts the same AWG UDP port. The panel URL, such as `https://panel.example.com`, is configured separately.
+
+While the shared domain is set, every export uses it in `Endpoint`. Re-import existing profiles with a numeric IP once to use the domain. After changing the A record, clients can reconnect using the same profile once their DNS cache refreshes.
 
 To switch an existing panel to nginx, run the command below and set `proxy_pass` to the port it prints.
 
@@ -197,7 +203,7 @@ Run on the server:
 sudo awg-router update && sudo awg-router info
 ```
 
-The installer uses the repository and branch saved in `.env`. For `main`, it uses the fork's latest release or builds from the branch archive if the fork has no release. It recreates the panel container and keeps the URL, port, password, settings, clients, and keys. If the new panel fails to start, the installer restores the previous `.env` and image. Use `sudo awg-router logs` to troubleshoot.
+The installer uses the repository and branch saved in `.env`. For `main`, it uses the fork's latest release or builds from the branch archive if the fork has no release. It recreates the panel container and keeps the URL, port, username, password, settings, clients, and keys. To change the system username during an update, run `sudo env AWGR_ADMIN_USER=edge-owner awg-router update`. Change the password through **System → Security**. If the new panel fails to start, the installer restores the previous `.env` and image. Use `sudo awg-router logs` to troubleshoot.
 
 - **Update the VPN container managed by the installer as well.** Run `sudo awg-router update --with-awg`. Clients reconnect when the container is recreated.
 - **Build from local source.** Update the project files in the existing installation directory and retain `.env`, `data/`, and `awg-server/data/`. Run the update from that directory. For a default installation:
@@ -211,7 +217,7 @@ The installer uses the repository and branch saved in `.env`. For `main`, it use
 
 | Command | What it does |
 |---|---|
-| `awg-router info` | show the link and password |
+| `awg-router info` | show the link, username, and generated password if one is in use |
 | `awg-router update` | download the panel update from the configured fork and apply it |
 | `awg-router reconfigure-panel` | change how the panel is reached |
 | `awg-router password` | set a new random password |
@@ -347,7 +353,7 @@ Everything that's applied is visible on the **System** tab under **What's applie
 ## Security
 
 The panel effectively has root access to the server.
-- The system administrator signs in as `admin` with the existing panel password. In **Administrators**, they can create accounts, reset passwords and control sign-in. The **Clients** tab groups clients by administrator. Group administrators manage their own clients and exits. They can create clients after one of their own exits passes its first check.
+- The system administrator creates accounts on the **Administrators** tab. Choose **Edit** to change a password, control sign-in, or reset 2FA. A reset ends the account's sessions and cancels any pending 2FA setup. The **Clients** tab groups clients by administrator. Group administrators manage their own clients and exits. They can create clients after one of their own exits passes its first check.
 - Groups prefer their own stable exits and use spare exits in the shared pool during outages, high latency or congestion. Group exit quotas influence selection and keep the exit available. The system administrator manages pool membership and thresholds under **Routing → Shared exit pool**.
 - In exit settings, the system administrator can allow all clients, the owner's clients and selected clients, or only selected clients. The **Exit pool** tab shows group administrators the exits available to their group, their status, configured speeds, and remaining monthly traffic.
 - If group assignments are lost during a restore, owner-scoped exits keep the client allowlist captured in the backup.

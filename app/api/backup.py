@@ -153,7 +153,7 @@ def restore_state(st: dict, new: dict) -> None:
     """Состояние из копии вместо текущего. Адреса и название этого сервера важнее, чем в копии (переезд): и свои из
     панели, и отсутствие своих — тогда остаётся PUBLIC_HOST из .env, а не IP старого сервера в конфигах, ссылке
     и сертификате. Адрес клиента из копии (#37) остаётся, только если он есть и у этого сервера."""
-    own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "extra_hosts", "panel_name")}
+    own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "awg_domain", "extra_hosts", "panel_name")}
     accounts = st.get("panel_accounts", {})
     for name, rates in Store.group_default_rates(st).items():
         if name in accounts and rates:

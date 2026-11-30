@@ -1,5 +1,6 @@
 """Установщик выполняется целиком с локальными заглушками Docker и загрузки архива."""
 import fcntl
+import hashlib
 import io
 import os
 from pathlib import Path
@@ -124,6 +125,30 @@ esac''')
         self.assertRegex(self.env_file.read_text(), r"(?m)^PANEL_PASSWORD=[A-Za-z0-9]{16}$")
         self.assertEqual(self.env_file.stat().st_mode & 0o777, 0o600)
         self.assertNotIn("docker run", log)
+
+    def test_installer_keeps_chosen_credentials_on_update(self):
+        self.env_file.unlink()
+        password = "my sample $password # with 'quotes' and \\"
+        result, _ = self.run_installer(AWGR_PORT="5831", AWGR_MODE="host", AWGR_ENGINE="go",
+                                       AWGR_PANEL_URL="https://panel.example.test", AWGR_ADMIN_USER="edge-owner",
+                                       AWGR_ADMIN_PASSWORD=password)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("edge-owner", result.stdout)
+        record = next(line for line in self.env_file.read_text().splitlines() if line.startswith("PANEL_PASSWORD_HASH="))
+        rounds, salt, digest = record.split("=", 1)[1].split(":")
+        self.assertEqual(digest, hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), int(rounds)).hex())
+        self.assertIn("\nPANEL_PASSWORD=\n", self.env_file.read_text())
+        self.assertNotIn(password, result.stdout + result.stderr + self.env_file.read_text())
+
+        result, _ = self.run_installer("--update", "--local")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PANEL_USERNAME=edge-owner\n", self.env_file.read_text())
+        self.assertIn(record + "\n", self.env_file.read_text())
+
+        result, _ = self.run_installer("--update", "--local", AWGR_ADMIN_USER="renamed-owner")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("PANEL_USERNAME=renamed-owner\n", self.env_file.read_text())
+        self.assertIn(record + "\n", self.env_file.read_text())
 
     def test_proxy_reconfigure_reuses_the_running_image(self):
         self.env_file.write_text(ENV.replace("PANEL_ACCESS=proxy", "PANEL_ACCESS=ssh"))

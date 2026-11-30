@@ -44,7 +44,7 @@ function viewClients() {
   clientParts = null;
   const head = `
     <div class="section-head">
-      <div><h2>${esc(t("cl.title"))}</h2><p class="muted small">${esc(t("cl.subtitle"))}</p></div>
+      <div><h2>${esc(t("cl.title"))}</h2>${grouped ? `<p class="muted small">${esc(t("cl.subtitle"))}</p>` : ""}</div>
       <div class="add-row">
         ${S.clients.length ? `<input type="search" id="client-search" aria-label="${esc(search)}" placeholder="${esc(search)}" style="max-width:240px">
           <select id="client-sort" aria-label="${esc(t("cl.sort"))}" style="width:auto">${CLIENT_SORTS.map((k) =>
@@ -53,7 +53,7 @@ function viewClients() {
       </div>
     </div>${needsExit ? `<div class="notice">${esc(t("err.own_exit_required"))}</div>` : ""}`;
   if (serverMissing()) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p>${groupAdmin() ? "" : `<button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button>`}</div></section>`;
-  if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p><p class="small">${esc(t("cl.empty_hint2"))}</p></div></section>`;
+  if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p>${needsExit ? "" : `<p class="small">${esc(t("cl.empty_hint2"))}</p>`}</div></section>`;
   const byOwner = new Map();
   const systemGroup = t("cl.system_group");
   for (const c of sortedClients()) {
@@ -82,27 +82,32 @@ function viewClients() {
   return html;
 }
 function clientRow(c, groupLabel) {
+  const group = groupAdmin();
   const live = c.live || {};
   const age = live.handshake ? S.now - live.handshake : null;
   const online = c.enabled && age != null && age < 180;
   const p = c.policy;
-  const tags = (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
+  const tags = group ? (p.note ? `<div class="small muted"><bdi>${esc(p.note)}</bdi></div>` : "") :
+    (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
     (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
     (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
     (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
   const wanted = p.outbound !== "inherit" ? p.outbound : c.default;
   const query = [c.name, c.ip, p.note, groupLabel].join(" ").toLowerCase();
+  const autoOff = c.limits?.auto_off || "";
+  const stopped = autoOff === "exp" ? "cl.tag_expired" : autoOff.startsWith("quota:") ? "cl.tag_quota" : "cl.disabled_tag";
   // Скорость сейчас заполняет fillSpeeds: строка не меняется на каждом опросе.
-  const activity = !c.enabled ? `<span class="muted">—</span>`
+  const activity = !c.enabled ? `<span class="muted">${group ? esc(t(stopped)) : "—"}</span>`
     : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`
-      + (online ? `<span class="cl-speed small muted" data-speed="${esc(c.public_key)}"></span>` : "");
+      + (online && !group ? `<span class="cl-speed small muted" data-speed="${esc(c.public_key)}"></span>` : "");
+  const manual = group ? c.fixed_exit_assigned : p.outbound !== "inherit";
   return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc(query)}">
     <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
     <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
     <td data-m="sub">${activity}</td>
-    <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
-    <td data-m="right">${c.shared_exit ? esc(t("acc.shared_exit")) : effChip(c.effective, wanted)}${p.outbound !== "inherit" ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
-      : c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
+    <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${group ? esc(fmtBytes(monthBytes(c))) : trafficCell(c)}</td>
+    <td data-m="right">${c.shared_exit ? esc(t("acc.shared_exit")) : effChip(c.effective, wanted)}${manual ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
+      : !group && c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
   </tr>`];
 }
 /* Скорость клиентов сейчас (1.23.0): S.speeds приходит с каждым ответом опроса, и короткий ответ «ничего не
@@ -260,7 +265,7 @@ function leaveOk() {
  *  Выбора нет, пока у сервера один адрес. */
 function hostSelect(id, cur, hint = "cl.host_hint") {
   const H = S.hosts || {}, choices = (H.choices || []).filter((h) => h !== H.default);
-  if (!choices.length && !cur) return "";
+  if (H.domain || (!choices.length && !cur)) return "";
   const opts = [["", t("cl.host_default", { v: H.default || "—" })], ...choices.map((h) => [h, h])];
   if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
   return `<label class="field"><span>${esc(t("cl.host"))}</span>
@@ -269,8 +274,8 @@ function hostSelect(id, cur, hint = "cl.host_hint") {
 }
 
 function configHostSelect() {
-  const hosts = (S.hosts || {}).choices || [];
-  if (hosts.length < 2) return "";
+  const H = S.hosts || {}, hosts = H.choices || [];
+  if (H.domain || hosts.length < 2) return "";
   return `<label class="field"><span>${esc(t("cl.config_host"))}</span>
     <select id="c-config-host" dir="auto"><option value="">${esc(t("cl.config_host_saved"))}</option>
     ${hosts.map((host) => `<option value="${esc(host)}">${esc(host)}</option>`).join("")}</select></label>`;
@@ -403,7 +408,7 @@ function editClient(pk, section = null) {
       ${group ? "" : `<button type="button" data-v="route">${esc(t("cl.v_route"))}</button>`}
       <button type="button" data-v="manage">${esc(t("cl.v_manage"))}</button>
     </div>
-    <div id="c-pane-connect" class="c-pane">${hostSelect("c-host", c.host || "")}<div id="c-cps-box"></div>${c.has_config ? configHostSelect() : ""}<div id="c-conn"></div>${clientLinks(c)}</div>
+    <div id="c-pane-connect" class="c-pane">${hostSelect("c-host", c.host || "")}<div id="c-cps-box"></div>${c.has_config ? configHostSelect() : ""}<div id="c-conn"></div><div id="c-client-links" data-pk="${esc(pk)}"></div></div>
     <div id="c-pane-route" class="c-pane">
       <label class="field"><span>${esc(t("cl.default_exit"))}</span>
         <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(S.routing.default) }) })}</select>
@@ -621,8 +626,7 @@ function editClient(pk, section = null) {
       closeModal(); toast(t("toast.saved_applying")); refresh();
     } catch (e) { toast(e.message, true); markField(e, document.querySelector("dialog[open]")); }
   };
-  const reopen = async () => { await refresh(); editClient(pk, "connect"); };
-  bindClientLinks(c, reopen);
+  syncClientLinks(S, c);
   $("#c-toggle").onclick = async () => {
     try {
       await api("PUT", "users/" + encodeURIComponent(pk), { enabled: !c.enabled });
@@ -641,33 +645,47 @@ function editClient(pk, section = null) {
 /* Личная ссылка и приглашение в бота — в «Подключении», под QR и кнопками (1.22.0). Обе — по одному ключу:
    есть с создания клиента, «Обновить» меняет обе сразу (прежние перестают работать); у клиентов до 1.22.0 без
    ссылки — «Создать». */
-function clientLinks(c) {
-  const ssh = S.panel && S.panel.access === "ssh";
-  const has = !!c.share_url;
+function syncClientLinks(state, client) {
+  const el = $("#c-client-links");
+  if (!el) return;
+  const c = client || state.clients.find((row) => row.public_key === el.dataset.pk);
+  const web = !!c && state.panel?.access !== "ssh";
+  const invites = !!c && state.bot_invites;
+  const html = web || invites ? clientLinks(c, web, invites) : "";
+  if (el.clientLinksHtml === html) return;
+  el.clientLinksHtml = html;
+  el.innerHTML = html;
+  if (html) bindClientLinks(c, web && invites, invites);
+}
+function clientLinks(c, web, invites) {
   const row = (title, hint, url, id) => `<div class="manage-row">
       <div style="min-width:0"><b>${esc(title)}</b><div class="small muted">${esc(hint)}</div>
         ${url ? `<div class="mono small share-url" dir="ltr">${esc(url)}</div>` : ""}</div>
       ${url ? `<div class="actions" style="flex:none"><button class="btn sm" id="${id}">${esc(t("btn.copy"))}</button></div>` : ""}
     </div>`;
   return `<div class="client-links">
-    ${row(t("cl.share"), t(ssh ? "cl.share_ssh" : "cl.share_hint"), ssh ? null : c.share_url, "c-share-copy")}
-    ${row(t("cl.bot_invite"), t(c.bot_url ? "cl.bot_hint" : "cl.bot_off"), c.bot_url, "c-bot-copy")}
-    <div class="actions"><button class="btn sm" id="c-links-renew">${esc(t(has ? "cl.links_renew" : "cl.share_create"))}</button></div>
+    ${web ? row(t("cl.share"), t("cl.share_hint"), c.share_url, "c-share-copy") : ""}
+    ${invites ? row(t("cl.bot_invite"), t("cl.bot_hint"), c.bot_url, "c-bot-copy") : ""}
+    <div class="actions"><button class="btn sm" id="c-links-renew">${esc(t(c.share_url
+      ? web && invites ? "cl.links_renew" : "cl.link_renew"
+      : web && invites ? "cl.links_create" : web ? "cl.share_create" : "cl.invite_create"))}</button></div>
   </div>`;
 }
-function bindClientLinks(c, reopen) {
+function bindClientLinks(c, both, invites) {
   const pk = c.public_key;
   const share = $("#c-share-copy"), bot = $("#c-bot-copy"), renew = $("#c-links-renew");
   if (share) share.onclick = () => copyText(c.share_url);
   if (bot) bot.onclick = () => copyText(c.bot_url);
   if (!renew) return;
   renew.onclick = async () => {
-    if (c.share_url && !confirm(t("cl.links_renew_confirm"))) return;
+    if (c.share_url && !confirm(t(both ? "cl.links_renew_confirm" : invites ? "cl.invite_renew_confirm" : "cl.link_renew_confirm"))) return;
     renew.disabled = true;
     try {
       await api("POST", (c.share_url ? "shares-renew/" : "shares/") + encodeURIComponent(pk));
-      toast(t(c.share_url ? "cl.links_renewed" : "cl.links_created"));
-      await reopen();
-    } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); renew.disabled = false; }
+      toast(t(c.share_url ? (both ? "cl.links_renewed" : "cl.link_renewed") : (both ? "cl.links_created" : "cl.link_created")));
+      await refresh();
+      syncClientLinks(S);
+    } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); }
+    finally { renew.disabled = false; }
   };
 }

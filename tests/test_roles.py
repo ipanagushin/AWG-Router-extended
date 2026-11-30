@@ -72,6 +72,32 @@ class GroupAccountTest(unittest.TestCase):
             auth.auth_mw(req)
             self.assertNotIn("accounts", state.get_state(req))
 
+    def test_custom_system_login_and_installer_password(self):
+        password = "custom system password"
+        installed = auth._password_record(password)
+        previous = auth.make_session()
+        with (mock.patch.multiple(auth, SYSTEM_ACCOUNT="edge-owner", INSTALL_PASSWORD=installed, _fails={}),
+              mock.patch.object(auth, "custom_password", return_value=None),
+              mock.patch.object(auth.totp, "load", return_value=None),
+              mock.patch.object(auth.notifier, "event")):
+            def login(name):
+                req = SimpleNamespace(json=lambda **_: {"username": name, "password": password},
+                                      cookie=mock.Mock(), headers={})
+                return auth._login(req, "192.0.2.103")
+
+            for name in ("admin", ""):
+                with self.subTest(username=name), self.assertRaises(HTTPError):
+                    login(name)
+            self.assertEqual(login("edge-owner"), {"ok": True})
+            self.assertFalse(auth.check_session(previous))
+            self.assertTrue(auth.check_session(auth.make_session()))
+            with self.assertRaises(HTTPError):
+                auth.create_account("edge-owner", "ordinary account password")
+        changed = auth._password_record("new system password")
+        with mock.patch.object(auth, "INSTALL_PASSWORD", installed), mock.patch.object(auth, "custom_password", return_value=changed):
+            self.assertFalse(auth.check_password(password))
+            self.assertTrue(auth.check_password("new system password"))
+
     def test_primary_exit_changes_default_rate_and_is_scoped_to_owner(self):
         def seed(st):
             st["client_owners"] = {"own": "anna"}
@@ -352,10 +378,24 @@ class GroupTotpTest(unittest.TestCase):
             self.request(auth.totp_enable, {"password": "wrong", "code": code}, cookie)
         self.assertEqual(err.exception.code, 403)
         self.request(auth.edit_account, {"reset_totp": True}, auth.make_session(), params={"username": "anna"})
+        self.assertNotIn("anna", auth._group_totp_pending)
         _, new_cookie = self.login("anna")
         with self.assertRaises(HTTPError) as err:
             self.request(auth.totp_enable, {"password": "anna-test-password", "code": code}, new_cookie)
         self.assertEqual(err.exception.detail.key, "err.totp_expired")
+
+    def test_system_can_save_password_access_and_factor_reset_together(self):
+        _, old_session = self.enroll("anna")
+        system = auth.make_session()
+        data = {"enabled": False, "password": "new-anna-password", "reset_totp": True}
+        self.request(auth.edit_account, data, system, params={"username": "anna"})
+        self.assertIsNone(auth.session_account(old_session))
+        self.assertEqual(self.store.peek(auth.account_summaries)[0],
+                         {"username": "anna", "enabled": False, "totp": False})
+        self.request(auth.edit_account, {"enabled": True}, system, params={"username": "anna"})
+        result, cookie = self.request(auth.login, {"username": "anna", "password": data["password"]})
+        self.assertTrue(result["ok"])
+        self.assertEqual(auth.session_account(cookie), "anna")
 
 
 class GroupRoutingTest(unittest.TestCase):
