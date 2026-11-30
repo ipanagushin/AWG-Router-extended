@@ -208,12 +208,11 @@ async def _recv_exact(sock: socket.socket, n: int) -> bytes:
 
 
 async def _connect_any(host: str, port: int, mark: int = 0) -> socket.socket:
-    """Подключение к прокси. Панель передаёт адрес, а если не смогла его разрешить, то имя; у имени
-    может быть несколько адресов (IPv4 и IPv6), поэтому они пробуются по очереди. Адрес, который
-    не подходит сети сервера (IPv6 без IPv6), тоже просто пропускается."""
+    """Подключение к прокси. Если панель передала имя, его IPv4-адреса пробуются по очереди."""
     loop = asyncio.get_running_loop()
     err = None
-    for family, kind, proto, _, addr in await loop.getaddrinfo(host, port, type=socket.SOCK_STREAM):
+    for family, kind, proto, _, addr in await loop.getaddrinfo(host, port, family=socket.AF_INET,
+                                                             type=socket.SOCK_STREAM):
         try:
             s = socket.socket(family, kind, proto)
         except OSError as e:

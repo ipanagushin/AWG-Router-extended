@@ -217,6 +217,15 @@ class TeardownTest(unittest.TestCase):
         self.assertIn(f"nft delete table ip {nftgen.RACCT_TABLE}", t.log)
         self.assertIn(f"nft delete table ip {nftgen.ACCT_TABLE}", t.log)
 
+    def test_restoring_direct_routing_keeps_ipv4_ingress(self):
+        panel.engine.reconcile()
+        t = panel.engine.target
+        t.log.clear()
+        panel.engine.teardown(keep_ipv4_only=True)
+        self.addCleanup(panel.engine.reconcile)
+        self.assertIn(f"nft delete table ip {nftgen.ACCT_TABLE}", t.log)
+        self.assertNotIn("nft delete table ip6 awgr6", t.log)
+
 
 class TrafficByRuleTest(unittest.TestCase):
     def setUp(self):

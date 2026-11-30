@@ -119,7 +119,7 @@ def parse_socks(text: str) -> UpstreamConf:
     if not 0 < port < 65536:
         raise ConfigError(Msg("cfg.socks_port"))
     try:
-        ip = ipaddress.ip_address(host)
+        ip = ipaddress.IPv4Address(host)
         host = str(ip)
     except ValueError:
         if not _HOSTNAME.match(host or ""):
@@ -129,7 +129,7 @@ def parse_socks(text: str) -> UpstreamConf:
         raise ConfigError(Msg("cfg.socks_auth"))
     q = lambda x: urllib.parse.quote(x, safe="")
     auth = f"{q(user)}:{q(pw)}@" if user else ""
-    hp = f"[{host}]:{port}" if ":" in host else f"{host}:{port}"
+    hp = f"{host}:{port}"
     return UpstreamConf(raw=f"socks5://{auth}{hp}", setconf="", address="", mtu=SOCKS_MTU,
                         endpoint=hp, peer_public_key="", rekey_after=0, kind="socks5",
                         socks={"host": host, "port": port, "user": user, "password": pw})
@@ -284,6 +284,9 @@ def parse_upstream(user_input: str) -> UpstreamConf:
     endpoint = plow.get("endpoint", "")
     if not endpoint or ":" not in endpoint:
         raise ConfigError(Msg("cfg.no_endpoint"))
+    host, _ = split_endpoint(endpoint)
+    if ":" in host:
+        raise ConfigError(Msg("cfg.endpoint_resolve", host=host))
 
     address = None
     for a in re.split(r"[,\s]+", ilow.get("address", "")):
@@ -355,23 +358,22 @@ def split_endpoint(endpoint: str) -> tuple[str, str]:
 
 def _lookup(host: str, out: list) -> None:
     """Разбор имени в отдельном потоке: getaddrinfo нельзя прервать, а ждать его без предела нельзя."""
-    for fam in (socket.AF_INET, socket.AF_INET6):
-        try:
-            out.append(socket.getaddrinfo(host, None, fam, socket.SOCK_STREAM)[0][4][0])
-            return
-        except OSError:
-            continue
+    try:
+        out.append(socket.getaddrinfo(host, None, socket.AF_INET, socket.SOCK_STREAM)[0][4][0])
+    except OSError:
+        pass
 
 
 def resolve_host(host: str, timeout: float | None = None) -> str:
-    """IP-адрес для имени из Endpoint: IPv4, а если его нет — IPv6. Разбор идёт в сети панели
+    """IPv4-адрес для имени из Endpoint. Разбор идёт в сети панели
     (её resolv.conf): внутри сети контейнера Amnezia нет ни резолвера из конфига Docker, ни
     127.0.0.53 от systemd-resolved, и `awg setconf` с именем ждал бы тайм-аута."""
     try:
-        ipaddress.ip_address(host)
-        return host
+        return str(ipaddress.IPv4Address(host))
     except ValueError:
         pass
+    if ":" in host:
+        raise ConfigError(Msg("cfg.endpoint_resolve", host=host))
     out: list[str] = []
     th = threading.Thread(target=_lookup, args=(host, out), daemon=True)
     th.start()
@@ -403,7 +405,7 @@ def setconf_for(pc: UpstreamConf, ip: str) -> str:
     host, port = split_endpoint(pc.endpoint)
     if ip == host:
         return pc.setconf
-    addr = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+    addr = f"{ip}:{port}"
     out = []
     for line in pc.setconf.split("\n"):
         if line.split("=", 1)[0].strip().lower() == "endpoint" and "=" in line:

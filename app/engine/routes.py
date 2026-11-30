@@ -54,12 +54,13 @@ class RoutesMixin:
         default = g["default"]
         if cp.get("outbound") and cp["outbound"] != "inherit":
             default = cp["outbound"]
+        group = st.get("client_owners", {}).get(pk) if cp.get("outbound", "inherit") == "inherit" else None
         rules = [r for r in rules if r.get("enabled", True) and r.get("lists")]
-        return {"rules": rules,
-                "default": default, "custom": bool(cp) and (
+        return {"rules": rules, "group": group,
+                "default": "block" if group else default, "custom": bool(group) or bool(cp) and (
                     cp.get("rules_mode") == "custom" or cp.get("outbound", "inherit") != "inherit"),
                 # выход по умолчанию — общий, и включена балансировка: выход выбирает она
-                "balanced": self.balance_on(st) and cp.get("outbound", "inherit") == "inherit",
+                "balanced": not group and self.balance_on(st) and cp.get("outbound", "inherit") == "inherit",
                 # правило с балансировкой (1.24.0): выход правила у каждого клиента свой — нужна его политика
                 "rbal": any(r.get("balance") for r in rules), "own": cp.get("rules_mode") == "custom"}
 
@@ -77,6 +78,7 @@ class RoutesMixin:
         return [{"id": u["id"], "num": u["num"], "up": shaping.mbit(u.get("rate_up")),
                  "down": shaping.mbit(u.get("rate_down"))}
                 for u in st["upstreams"] if u["id"] not in skip and u["id"] in self.rt
+                and (not u.get("owner") or u.get("verified"))
                 and self.resolve("up:" + u["id"], st) == u["num"]]
 
     # ------------------------------------------------- балансировка в правиле (1.24.0, #53)
@@ -183,6 +185,7 @@ class RoutesMixin:
         self.bal = self.balancer.plan(members, pks, time.time())
         self.bal_new = self.balancer.pick(members)
         self.bal_nums = {m["num"] for m in members}
+        self._assign_groups(st)
         mv = self.balancer.last_move
         if mv and mv.get("logged") is None:
             mv["logged"] = True
@@ -191,11 +194,61 @@ class RoutesMixin:
             self.event("info", Msg("ev.balance_move", client=c.get("name") or c.get("ip") or mv["pk"][:8],
                                    **{"from": name(mv["from"])}, to=name(mv["to"])))
 
+    def _verify_owned_exits(self, st: dict) -> None:
+        ready = {u["id"]: u["config"] for u in st["upstreams"] if u.get("owner") and not u.get("verified")
+                 and u.get("enabled", True) and (h := self.health.get(u["id"], {})).get("healthy")
+                 and h.get("group_quality", "stable") in ("stable", "slow")}
+        if not ready:
+            return
+
+        def mark(current):
+            verified = set()
+            for u in current["upstreams"]:
+                if u["id"] in ready and u["config"] == ready[u["id"]] and u.get("owner") and u.get("enabled", True):
+                    u["verified"] = True
+                    verified.add(u["id"])
+            return verified
+        verified = self.store.mutate(mark)
+        for u in st["upstreams"]:
+            if u["id"] in verified:
+                u["verified"] = True
+
+    def _assign_groups(self, st: dict) -> None:
+        options = st["routing"].get("balance") or {}
+        owners = {c["public_key"]: owner for c in self.clients if c.get("ip") and c.get("enabled", True)
+                  and (owner := self.policy_for(st, c["public_key"])["group"])}
+        skip = set(options.get("skip") or [])
+        members = []
+        for u in st["upstreams"] if owners else ():
+            uid = u["id"]
+            quality = self.health.get(uid, {}).get("group_quality", "stable")
+            if not self._group_exit_available(st, u, skip):
+                continue
+            quota = min(1, self.traffic.out_used(uid) / u["quota"]) if u.get("quota") else 0
+            members.append({"id": uid, "owner": u.get("owner"), "quality": quality, "quota_used": quota,
+                            "preference": u.get("group_preference"),
+                            "up": shaping.mbit(u.get("rate_up")), "down": shaping.mbit(u.get("rate_down"))})
+        threshold = options.get("group_load", balance.GROUP_DEFAULTS["group_load"]) / 100
+        self.group_bal = self.group_balancer.plan(members, owners, self.balancer, threshold, time.monotonic())
+
+    def _group_exit_available(self, st: dict, u: dict, skip) -> bool:
+        uid = u["id"]
+        return (uid not in skip and uid in self.rt and (not u.get("owner") or u.get("verified"))
+                and self.health.get(uid, {}).get("group_quality", "stable") in ("stable", "slow")
+                and self.resolve("up:" + uid, st) == u["num"])
+
     def default_out(self, st: dict, pk: str | None, pol: dict | None = None) -> str:
         """Выход по умолчанию клиента в терминах настроек: при балансировке — выход, который она
         назначила ('up:<id>'), иначе — из политики (а если все выходы балансировки лежат —
         выход по умолчанию: он же запасной)."""
         pol = pol or self.policy_for(st, pk)
+        if pol.get("group"):
+            uid = getattr(self, "group_bal", {}).get(pk)
+            u = Store.upstream(st, uid) if uid else None
+            skip = (st["routing"].get("balance") or {}).get("skip") or []
+            if u and self._group_exit_available(st, u, skip):
+                return "up:" + uid
+            return "block"
         if pol.get("balanced"):
             uid = self.bal.get(pk) if pk else self.bal_new
             if uid and Store.upstream(st, uid):

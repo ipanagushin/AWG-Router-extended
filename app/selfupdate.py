@@ -15,7 +15,7 @@ import re
 import threading
 import time
 
-from . import config, hostnet, system
+from . import config, hostnet, system, updates
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.selfupdate")
@@ -161,7 +161,7 @@ def start(current: str, target: str | None) -> dict:
 def _demo_run() -> None:
     """DRY_RUN: журнал как у настоящего обновления, без сборки."""
     def run():
-        steps = ["Downloading AWG Router from github.com/r-slashslash/AWG-Router …",
+        steps = [f"Downloading AWG Router from github.com/{updates.REPO} …",
                  "▸ Checking the system", "  ✓ Ubuntu 24.04 LTS", "▸ Docker",
                  "  ✓ Docker 29.9.2, Compose 5.6.1, buildx 0.38.1",
                  "▸ Downloading the panel", "  ✓ Done", "▸ Starting"]

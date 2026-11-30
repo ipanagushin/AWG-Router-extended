@@ -96,6 +96,9 @@ class MoveHostTest(unittest.TestCase):
         self.assertNotIn("-A INPUT", sc.get("PostUp"))
         self.assertIn("# I1 = <b 0x01>", self.host_file("awg0.conf"))
         self.assertIn("Phone", self.host_file("clientsTable"))
+        self.assertIn("meta nfproto ipv6 udp dport $awgr_port drop", self.host_file("awgr-ingress-awg0.nft"))
+        self.assertLess(self.cmds.index(["nft", "-f", "-"]),
+                        self.cmds.index(["systemctl", "enable", "--now", "awg-quick@awg0"]))
         self.assertIn(["systemctl", "enable", "--now", "awg-quick@awg0"], self.cmds)
         system.open_firewall_udp.assert_called_once()
         with self.assertRaises(movehost.MoveError):                # второй раз — уже есть на хосте
@@ -109,6 +112,7 @@ class MoveHostTest(unittest.TestCase):
         self.assertIn(["systemctl", "disable", "--now", "awg-quick@awg0"], self.cmds)
         left = os.listdir(f"{self.root}{config.HOST_AWG_DIR}")
         self.assertNotIn("awg0.conf", left)                         # сервер на хосте снова «не найден»
+        self.assertNotIn("awgr-ingress-awg0.nft", left)
         self.assertTrue(any(n.startswith("awg0.conf.failed-") for n in left))
 
     def test_bad_source(self):
@@ -196,13 +200,16 @@ class InstallerMoveTest(unittest.TestCase):
         return (self.sh[self.sh.index("ask() {"):self.sh.index("\n}\n", self.sh.index("ask() {")) + 3] +
                 self.sh[c:self.sh.index("\n}\n", c) + 3] +
                 textwrap.dedent(f"""\
-                    DIR="{self.tmp}"; ENV_FILE="$DIR/.env"; SRV_DATA="$DIR/awg-server/data"; IMAGE=awg-router:latest
+                    DIR="{self.tmp}"; ENV_FILE="$DIR/.env"; SRV_DATA="$DIR/awg-server/data"
+                    IMAGE=awg-router:latest; SRV_NAME=amnezia-awg2
                     HOSTCONF="$DIR/etc/amnezia/amneziawg/awg0.conf"; HAVE_DOCKER=1; RECONF=${{RECONF:-0}}
+                    PANEL_ONLY=0; WITH_AWG=0
+                    if [ -s "$ENV_FILE" ] && [ "$RECONF" = 0 ]; then PANEL_ONLY=1; fi
                     HOST_UNIT="$DIR/etc/systemd/system/awg-quick@.service"; HOST_BIN="$DIR/usr/local/bin"
                     B=; N=; step() {{ echo "STEP $1"; }}; ok() {{ echo "OK $1"; }}; warn() {{ echo "WARN $1"; }}
                     die() {{ echo "DIE $1"; exit 1; }}
                     envget() {{ [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }}
-                    random_port() {{ echo 41000; }}; port_busy() {{ return 1; }}
+                    random_port() {{ echo 41000; }}; port_busy() {{ return 1; }}; awg_port_problem() {{ :; }}
                     """) + self.part("# ------------------------------------------------------------------ the AWG server on the host",
                                      "# ------------------------------------------------------------------ uninstall"))
 
@@ -220,7 +227,8 @@ class InstallerMoveTest(unittest.TestCase):
 
     def mode_block(self):
         return self.part("# ------------------------------------------------------------------ AmneziaWG server",
-                         'case "$INSTALL_AWG" in') + '\necho "MODE=$AWG_MODE MOVE=$MOVE_FROM INSTALL=$INSTALL_AWG"\n'
+                         "# ------------------------------------------------------------------ panel access") + \
+            '\necho "MODE=$AWG_MODE MOVE=$MOVE_FROM INSTALL=$INSTALL_AWG"\n'
 
     def test_choose_move(self):
         self.container("amnezia-awg2")

@@ -3,6 +3,7 @@
 
 /* ================================================================ выходы */
 function viewExits() {
+  const group = groupAdmin();
   const cards = S.upstreams.map((u) => {
     const h = u.health || {};
     let st = stateBadge(u);
@@ -16,10 +17,11 @@ function viewExits() {
       <div class="exit-bar"></div>
       <div class="exit-main">
         <div class="exit-head">
-          <h3><bdi>${esc(u.name)}</bdi>${ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
+          <h3><bdi>${esc(u.name)}</bdi>${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
           <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled"))}"><span></span></label>
         </div>
-        <div>${st}</div>
+        <div>${st}${h.group_quality === "slow" ? ` <span class="small warn-text">${esc(t("pool.slow"))}</span>` : ""}</div>
+        ${u.owner && u.group_preference !== "normal" ? `<div class="small muted">${esc(t("pool.preference"))} · ${esc(t("pool.pref_" + u.group_preference))}</div>` : ""}
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
         <div class="kv">
           <div><span>${esc(t("ex.server"))}</span><b><bdi>${esc(u.endpoint || "—")}</bdi></b></div>
@@ -34,19 +36,20 @@ function viewExits() {
           ${balOn() && u.balance ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: u.bal_clients }))}</b></div>` : ""}
           ${u.quota ? `<div><span>${esc(t(u.quota_action === "notify" ? "ex.limit_notify" : "ex.limit"))}</span><b>${exitQuota(u)}</b></div>` : ""}
           ${u.quota && u.quota_action !== "notify" ? `<div><span>${esc(t("ex.quota_action"))}</span><b>${outChip(u.quota_action)}</b></div>` : ""}
-          <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>
+          ${group ? "" : `<div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>`}
         </div>
         ${u.refs.length ? `<div class="small muted">${esc(t("ex.used_by", { refs: tm(u.refs) }))}</div>` : ""}
         <div class="actions">
-          <button class="btn sm" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>
+          ${group ? "" : `<button class="btn sm" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>`}
           <button class="btn sm" data-edit="${u.id}">${esc(t("btn.edit"))}</button>
+          ${u.owner && !u.primary ? `<button class="btn sm" data-primary="${u.id}" title="${esc(t("acc.primary_hint"))}">${esc(t("acc.make_primary"))}</button>` : ""}
           <button class="btn sm ghost danger" data-del="${u.id}">${esc(t("btn.delete"))}</button>
           <span class="probe-res" data-probe-res="up:${u.id}">${probeHtml("up:" + u.id)}</span>
         </div>
       </div>
     </div>`;
   }).join("");
-  const direct = acctOn() ? `
+  const direct = acctOn() && !group ? `
     <div class="panel exit" style="--c:var(--direct)">
       <div class="exit-bar"></div>
       <div class="exit-main">
@@ -75,6 +78,12 @@ bind.exits = () => {
   const add = () => editUpstream(null);
   $("#add-up").onclick = add;
   $$("[data-edit]").forEach((b) => b.onclick = () => editUpstream(b.dataset.edit));
+  $$("[data-primary]").forEach((b) => b.onclick = async () => {
+    b.disabled = true;
+    try { await api("PUT", "upstreams/" + b.dataset.primary, { primary: true }); await refresh(); }
+    catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); }
+    finally { b.disabled = false; }
+  });
   $$("[data-probe]").forEach((b) => b.onclick = () => {
     const k = b.dataset.probe;
     runProbe(k, () => { const el = $(`[data-probe-res="${k}"]`); if (el) el.innerHTML = probeHtml(k); });
@@ -139,6 +148,7 @@ function socksBuild(f) {
 const looksSocks = (s) => /^socks(5h?)?:\/\//i.test(s.trim()) || (!!s.trim() && !/[\[\]=\n]/.test(s.trim()) && !/^vpn:\/\//i.test(s.trim()) && !!socksParse(s));
 
 async function editUpstream(id) {
+  const groupAdminEditing = groupAdmin();
   const u = id ? upstreamById(id) : null;
   const out = u ? "up:" + u.id : null;
   let conf = "", ownText = "";
@@ -176,7 +186,7 @@ async function editUpstream(id) {
       <span class="hint" id="u-conf-h"></span>
     </label>
     <div class="field" id="u-filef"><input type="file" id="u-file" accept=".conf,.txt,.vpn" aria-label="${esc(t("ex.file"))}"></div>
-    <fieldset class="subbox" id="u-route">
+    <fieldset class="subbox" id="u-route" ${groupAdminEditing ? "hidden" : ""}>
       <legend>${esc(t("ex.route_title"))}</legend>
       <p class="small muted" style="margin-top:0">${esc(t("ex.route_hint"))}</p>
       <label class="field"><span>${esc(t("ex.route_sites"))}</span>
@@ -186,14 +196,14 @@ async function editUpstream(id) {
       ${group(t("ex.route_nlists"), nlists)}
       <label class="check"><input type="checkbox" id="u-rdef" ${out && S.routing.default === out ? "checked" : ""}><span>${esc(t("ex.route_default"))}</span></label>
     </fieldset>
-    <label class="field"><span>${esc(t("ex.fallback"))}</span>
+    <label class="field" ${groupAdminEditing ? "hidden" : ""}><span>${esc(t("ex.fallback"))}</span>
       <select data-field="fallback" id="u-fb">${outOptions(u ? u.fallback : "block", { exclude: out })}</select>
       <span class="hint">${esc(t("ex.fallback_hint"))}</span>
     </label>
     <div class="row2">
       <label class="field"><span>${esc(t("ex.quota"))}</span>
         <input type="number" data-field="quota_gb" id="u-quota" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.quota ? +(u.quota / 1024 ** 3).toFixed(3) : ""}"></label>
-      <label class="field"><span>${esc(t("ex.quota_action"))}</span>
+      <label class="field" ${groupAdminEditing || u?.owner ? "hidden" : ""}><span>${esc(t("ex.quota_action"))}</span>
         <select data-field="quota_action" id="u-qa">${quotaOptions(u)}</select></label>
     </div>
     <p class="small muted" style="margin:-6px 0 14px">${esc(t("ex.quota_hint", { time: monthResetLocal() }))}</p>
@@ -203,7 +213,11 @@ async function editUpstream(id) {
       <label class="field"><span>${esc(t("ex.rate_up"))}</span>
         <input type="number" data-field="rate_up" id="u-ru" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${u && u.rate_up ? u.rate_up : ""}"></label>
     </div>
-    <p class="small muted" style="margin:-6px 0 14px">${esc(t("ex.rate_hint"))}</p>
+    <p class="small muted" style="margin:-6px 0 14px">${esc(t(groupAdminEditing || u?.owner ? "acc.capacity_hint" : "ex.rate_hint"))}</p>
+    ${groupAdminEditing || u?.owner ? `<label class="field"><span>${esc(t("pool.preference"))}</span>
+      <select id="u-group-pref" data-field="group_preference">${["normal", "preferred", "standby"].map((option) =>
+        `<option value="${option}" ${option === (u?.group_preference || "normal") ? "selected" : ""}>${esc(t("pool.pref_" + option))}</option>`).join("")}</select>
+      <span class="hint">${esc(t("pool.preference_hint"))}</span></label>` : ""}
   `, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="u-save">${esc(t(u ? "btn.save" : "btn.add"))}</button>`,
   u && u.iface);
   const F = { host: $("#u-sh"), port: $("#u-sp"), user: $("#u-su"), pass: $("#u-sw") };
@@ -257,13 +271,16 @@ async function editUpstream(id) {
   draw();
   $("#u-save").onclick = async () => {
     if (badNumber(["u-quota", "u-rd", "u-ru"])) return;
-    const body = { name: $("#u-name").value.trim(), fallback: $("#u-fb").value,
-      quota_gb: $("#u-quota").value.trim(), quota_action: $("#u-qa").value,
+    const body = { name: $("#u-name").value.trim(), quota_gb: $("#u-quota").value.trim(),
       rate_down: $("#u-rd").value.trim() || null, rate_up: $("#u-ru").value.trim() || null };
+    if (!groupAdminEditing) body.fallback = $("#u-fb").value;
+    if (!groupAdminEditing && !u?.owner) body.quota_action = $("#u-qa").value;
+    const preference = $("#u-group-pref");
+    if (preference) body.group_preference = preference.value;
     const c = ta.value.trim();
     if (!u || c !== conf.trim()) body.config = c;
     if (kind === "socks5") body.quic = $("#u-quic").checked;
-    if (routeTouched || !u) {
+    if (!groupAdminEditing && (routeTouched || !u)) {
       const picked = $$("#u-route [data-rl]").filter((x) => x.checked).map((x) => x.dataset.rl);
       body.routing = { domains: $("#u-doms").value.trim(), default: $("#u-rdef").checked,
         domain_lists: picked.filter((x) => dlists.some((l) => l.id === x)),

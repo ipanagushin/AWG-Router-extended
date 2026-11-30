@@ -276,7 +276,7 @@ class PrefetchTest(unittest.TestCase):
                 mock.patch.object(e, "engine_pending", return_value=False), mock.patch.object(e, "event"), \
                 mock.patch.object(awgconf, "resolve_many", return_value=answers) as rm, \
                 mock.patch.object(awgconf, "resolve_host", side_effect=self.only_addresses) as rh, \
-                mock.patch.object(e, "_v6_route"), mock.patch.object(e, "_setconf"), \
+                mock.patch.object(e, "_setconf"), \
                 mock.patch.object(subprocess, "Popen") as po, \
                 mock.patch.object(os.path, "exists", return_value=True), \
                 mock.patch.object(os, "makedirs"), mock.patch.object(os, "remove"), \
@@ -660,22 +660,23 @@ class EnvKeepTest(unittest.TestCase):
         self.env = os.path.join(self.d, ".env")
         with open(os.path.join(ROOT, "install.sh")) as f:
             sh = f.read()
-        a = sh.index('if [ "$ACCESS" = ssh ]; then PANEL_HOST=127.0.0.1')
+        a = sh.index('PANEL_BASE_PATH="$(envget PANEL_BASE_PATH)"')
         self.modes = sh[a:sh.index('ok "Panel port:', a)]
         b = sh.index('HAD_ENV=0')
         self.write = sh[b:sh.index("# ------------------------------------------------------------------ Docker", b)]
         e = sh.index("envget() {")
         self.envget = sh[e:sh.index("\n", e) + 1]
 
-    def run_sh(self, old: str, access: str = "public") -> dict:
+    def run_sh(self, old: str, access: str = "public", proxy_url: str = "") -> dict:
         with open(self.env, "w") as f:
             f.write(old)
         os.chmod(self.env, 0o600)
         script = (f'set -uo pipefail\nENV_FILE="{self.env}"\n{self.envget}'
-                  f'ACCESS={access}; PANEL_PASSWORD=pw; PANEL_PORT=4821; PANEL_BASE_PATH=/abc; '
+                  f'ACCESS={access}; RECONF=0; PANEL_PASSWORD=pw; PANEL_PORT=4821; '
                   f'PUBLIC_HOST=198.51.100.5; TLS_DOMAIN=; ACME_EMAIL=; AWG_MODE=container; AWG_INIT_PORT=\n'
                   + self.modes + self.write)
-        p = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=30)
+        p = subprocess.run(["bash", "-c", script], env={**os.environ, "AWGR_PANEL_URL": proxy_url},
+                           capture_output=True, text=True, timeout=30)
         self.assertEqual(p.returncode, 0, p.stderr)
         with open(self.env) as f:
             lines = [ln for ln in f.read().splitlines() if "=" in ln and not ln.startswith("#")]
@@ -702,7 +703,16 @@ class EnvKeepTest(unittest.TestCase):
         env = self.run_sh(self.BASE.replace("TLS_MODE=letsencrypt", "TLS_MODE=selfsigned")
                           .replace("PANEL_HOST=0.0.0.0", "PANEL_HOST=::")
                           .replace("RECONCILE_INTERVAL=10", "RECONCILE_INTERVAL=30"))
-        self.assertEqual((env["TLS_MODE"], env["PANEL_HOST"], env["RECONCILE_INTERVAL"]), ("selfsigned", "::", "30"))
+        self.assertEqual((env["TLS_MODE"], env["PANEL_HOST"], env["RECONCILE_INTERVAL"]), ("selfsigned", "0.0.0.0", "30"))
+
+    def test_proxy_config_is_kept_on_update(self):
+        url = "https://panel.example.com:9443/"
+        env = self.run_sh(self.BASE, access="proxy", proxy_url=url)
+        self.assertEqual((env["PANEL_PUBLIC_URL"], env["PANEL_HOST"], env["PANEL_BASE_PATH"], env["TLS_MODE"]),
+                         (url, "127.0.0.1", "", "off"))
+        saved = "".join(f"{k}={v}\n" for k, v in env.items())
+        updated = self.run_sh(saved, access="proxy")
+        self.assertEqual((updated["PANEL_PUBLIC_URL"], updated["PUBLIC_HOST"]), (url, env["PUBLIC_HOST"]))
 
     def test_access_change_and_first_version_are_set_anew(self):
         ssh = self.BASE.replace("PANEL_ACCESS=public", "PANEL_ACCESS=ssh").replace("TLS_MODE=letsencrypt", "TLS_MODE=off") \

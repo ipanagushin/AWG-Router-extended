@@ -380,7 +380,7 @@ async function panelDnsOn(rules) {
     (правила сохраняются сразу) */
 function routingNow() {
   return { default: S.routing.default,
-    balance: { on: balOn(), skip: (S.routing.balance && S.routing.balance.skip) || [] }, strict: !!S.routing.strict };
+    balance: { on: balOn(), skip: (S.routing.balance && S.routing.balance.skip) || [], ...S.group_balance }, strict: !!S.routing.strict };
 }
 function routingDirty() {
   if (!routingDraft) return false;
@@ -393,15 +393,31 @@ async function saveRules(rules) {
   await refresh();
   return true;
 }
+function poolStatus(u) {
+  const quality = u.health?.group_quality;
+  if (!u.enabled) return t("bal.off");
+  if (quotaSwitched(u)) return t("bal.quota");
+  if (quality === "checking") return t("pool.checking");
+  if (!u.health?.healthy || quality === "unreachable") return t("bal.down");
+  if (quality === "slow") return t("pool.slow");
+  return t("ex.bal_clients", { n: u.bal_clients + u.group_clients });
+}
+function drawPoolStatus() {
+  for (const el of $$("[data-pool-status]")) {
+    const u = upstreamById(el.dataset.poolStatus);
+    if (u) {
+      const text = "— " + poolStatus(u);
+      if (el.textContent !== text) el.textContent = text;
+    }
+  }
+}
 /** выходы балансировки: галочки и состояние каждого */
 function balBox(d) {
   if (!S.upstreams.length) return `<p class="small muted" style="margin:0">${esc(t("bal.no_exits"))}</p>`;
-  const live = new Set(balMembers());
   const row = (u) => {
     const on = !d.balance.skip.includes(u.id);
-    const why = !on ? "" : live.has(u.id) ? t("ex.bal_clients", { n: u.bal_clients || 0 })
-      : !u.enabled ? t("bal.off") : quotaSwitched(u) ? t("bal.quota") : t("bal.down");
-    return `<label class="check"><input type="checkbox" data-bal="${esc(u.id)}" ${on ? "checked" : ""}><span><bdi>${esc(u.name)}</bdi>${why ? ` <span class="muted small">— ${esc(why)}</span>` : ""}</span></label>`;
+    return `<label class="check"><input type="checkbox" data-bal="${esc(u.id)}" ${on ? "checked" : ""}>
+      <span><bdi>${esc(u.name)}</bdi> <span class="muted small" data-pool-status="${esc(u.id)}" ${on ? "" : "hidden"}>— ${esc(poolStatus(u))}</span></span></label>`;
   };
   return `<div class="field"><span>${esc(t("bal.exits"))}</span><div class="check-cols">${S.upstreams.map(row).join("")}</div></div>`;
 }
@@ -431,9 +447,17 @@ function viewRouting() {
     </div>
     <div class="panel panel-pad bal-box" id="g-bal" ${rd.balance.on ? "" : "hidden"}>
       <p class="small muted" style="margin-top:0">${esc(t("bal.hint"))}</p>
-      <div id="g-bal-exits">${balBox(rd)}</div>
       <label class="field" style="margin-bottom:0"><span>${esc(t("bal.fallback"))}</span>
         <select id="g-bal-fb">${outOptions(rd.default)}</select><span class="hint">${esc(t("bal.fallback_hint"))}</span></label>
+    </div>
+    <div class="panel panel-pad bal-box" id="g-bal-exits">
+      <h3>${esc(t("pool.title"))}</h3><p class="small muted">${esc(t("pool.hint"))}</p>
+      ${balBox(rd)}
+      <details><summary>${esc(t("pool.settings"))}</summary><div class="row2" style="margin-top:12px">
+        ${Object.entries(S.group_balance_ranges).map(([key, [min, max]]) => `
+          <label class="field"><span>${esc(t("pool." + key))}</span><input type="number" min="${min}" max="${max}" step="1"
+            data-pool-option="${key}" data-field="${key}" value="${rd.balance[key]}"></label>`).join("")}
+      </div></details>
     </div>
     ${S.lists.some((l) => l.kind === "domains") || rd.strict ? `<div class="field" style="margin-top:14px">
       <label class="check"><input type="checkbox" id="g-strict" ${rd.strict ? "checked" : ""}><span>${esc(t("rt.strict"))}</span></label>
@@ -508,6 +532,11 @@ bind.routing = () => {
     const id = i.dataset.bal;
     draft.balance.skip = draft.balance.skip.filter((x) => x !== id);
     if (!i.checked) draft.balance.skip.push(id);
+    $("[data-pool-status]", i.closest("label")).hidden = !i.checked;
+    upd();
+  });
+  $$("[data-pool-option]").forEach((i) => i.oninput = () => {
+    draft.balance[i.dataset.poolOption] = i.valueAsNumber;
     upd();
   });
   $("#g-reset").onclick = () => { routingDraft = null; render(); };

@@ -98,7 +98,7 @@ class EngineQuestionTest(InstallerBase):
         env = os.path.join(self.tmp, ".env")
         with open(env, "w") as f:
             f.write(env_file)
-        body = (f'ENV_FILE="{env}"\nRECONF={reconf}\n'
+        body = (f'ENV_FILE="{env}"\nPANEL_ONLY={int(bool(env_file) and reconf == "0")}\n'
                 'envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }\n'
                 + block + '\necho "WANT=$WANT_KERNEL"\n')
         return self.run_sh(body, **kw)

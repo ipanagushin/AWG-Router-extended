@@ -13,12 +13,11 @@
 # когда у прошлой версии ещё нет готовых образов. E2E_CLEANUP=1 — убрать всё за собой (cleanup.sh).
 # Обновление до кода, который ещё не выпущен: E2E_TO_SRC — адрес архива кода (AWGR_SRC_URL, можно file://;
 # с IMAGES внутри — образы скачиваются, без — собираются здесь), E2E_TO_VERSION — версия этого кода.
-# Свой контейнер сервера AWG (E2E_MODE=container) с 1.22.0 обновляется вместе с панелью: проверяется, что
-# его образ сменился (при E2E_FROM=latest — что остался тем же), а порт, интерфейс и клиенты сервера — те же.
+# При обновлении панели проверяем сохранение образа, порта и клиентов своего контейнера AWG (E2E_MODE=container).
 # Журналы — в $E2E_LOGS (по умолчанию /tmp/e2e-logs).
 set -uo pipefail
 
-REPO="${E2E_REPO:-r-slashslash/AWG-Router}"
+REPO="${E2E_REPO:-ipanagushin/AWG-Router-extended}"
 MODE="${E2E_MODE:-container}"
 FROM="${E2E_FROM:-previous}"
 DIR=/opt/awg-router
@@ -70,7 +69,7 @@ sum=$(curl -fsSL --retry 3 "$url.sha256" | awk '{print $1}')
 echo "$sum  $tmp/a.tgz" | sha256sum -c --status || fail "checksum of $url"
 mkdir -p "$DIR" && tar -xzf "$tmp/a.tgz" --strip-components=1 -C "$DIR"
 if [ -f "$DIR/IMAGES" ]; then ok "the archive has IMAGES"; else echo "  (the archive has no IMAGES: $FROM is built here)"; fi
-AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
+AWGR_REPO="$REPO" AWGR_INSTALL="$MODE" AWGR_ACCESS=ssh AWGR_ENGINE=go bash "$DIR/install.sh" </dev/null >"$LOGS/install.log" 2>&1
 rc=$?
 hide_secrets "$DIR"
 tail -n 25 "$LOGS/install.log"
@@ -128,7 +127,7 @@ box_before=$(srv_box || true)
 # ---------------------------------------------------------------- обновление
 step "awg-router update"
 build_mtime=$(stat -c %Y "$DIR/data/build.log" 2>/dev/null || echo none)
-AWGR_SRC_URL="$TO_SRC" awg-router update </dev/null >"$LOGS/update.log" 2>&1
+AWGR_REPO="$REPO" AWGR_SRC_URL="$TO_SRC" awg-router update </dev/null >"$LOGS/update.log" 2>&1
 rc=$?
 hide_secrets "$DIR"
 tail -n 25 "$LOGS/update.log"
@@ -155,20 +154,13 @@ img=$(docker inspect -f '{{.Image}}' awg-router)
 ref=$(grep -E '^PANEL_IMAGE=' "$DIR/IMAGES" | cut -d= -f2-)
 docker image inspect -f '{{join .RepoDigests " "}}' "$img" | grep -qF "${ref#*@}" || fail "the running panel is not the image from IMAGES ($ref)"
 ok "the running panel is $ref"
-if [ -n "$box_before" ] && grep -q "refresh_own_server()" "$DIR/install.sh"; then
+if [ -n "$box_before" ] && grep -q -- '--apply-update' "$DIR/install.sh"; then
   for _ in $(seq 1 20); do docker exec amnezia-awg2 ip link show awg0 >/dev/null 2>&1 && break; sleep 1; done
   box_after=$(srv_box) || fail "the own AWG container is gone after the update"
   [ "$(cut -d' ' -f2 <<<"$box_after")" = "$(cut -d' ' -f2 <<<"$box_before")" ] || fail "the own AWG container has another port"
   [ "$(cut -d' ' -f3 <<<"$box_after")" = "$(cut -d' ' -f3 <<<"$box_before")" ] || fail "the own AWG container lost clients"
-  if [ "$FROM" = "$LATEST" ]; then
-    # обновление «на ту же версию»: образ сервера тот же, и refresh_own_server его справедливо не трогает
-    [ "$(cut -d' ' -f1 <<<"$box_after")" = "$(cut -d' ' -f1 <<<"$box_before")" ] || fail "the same version replaced the own AWG container"
-    ok "own AWG container: the same version keeps its image, port and clients"
-  else
-    [ "$(cut -d' ' -f1 <<<"$box_after")" != "$(cut -d' ' -f1 <<<"$box_before")" ] || fail "the own AWG container kept its old image"
-    grep -q "AmneziaWG runs on the new image" "$LOGS/update.log" || fail "the installer did not report the new AWG image"
-    ok "own AWG container: new image ($(docker exec amnezia-awg2 cat /etc/alpine-release 2>/dev/null | sed 's/^/Alpine /')), same port and clients"
-  fi
+  [ "$box_after" = "$box_before" ] || fail "a panel update changed the own AWG container"
+  ok "own AWG container: same image, port and clients"
 fi
 err=$(jq_py 'd["engine"]["last_error"]' <<<"$s")
 [ "$err" = None ] || fail "the panel reports: $err"

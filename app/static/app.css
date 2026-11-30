@@ -84,13 +84,21 @@ h3 { font-size: 1rem; font-weight: 600; margin: 0; }
   padding: 14px max(16px, calc((100vw - 1180px) / 2)) 10px;
 }
 .top-end { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
-.theme-btn {
-  width: 32px; height: 32px; flex: none; display: inline-grid; place-items: center; padding: 0; cursor: pointer;
+.top-controls { display: flex; align-items: center; gap: 8px; flex: none; margin-inline-start: auto; }
+.theme-btn, .logout-btn {
+  height: 32px; flex: none; cursor: pointer;
   border: 1px solid var(--rule-strong); border-radius: 8px; background: var(--surface); color: var(--ink-2);
-  font-size: 1rem; line-height: 1;
+  line-height: 1;
 }
-.theme-btn:hover { color: var(--ink); border-color: var(--muted); }
-.theme-btn svg { display: block; }
+.theme-btn { width: 32px; display: inline-grid; place-items: center; padding: 0; font-size: 1rem; }
+.logout-btn { display: inline-flex; align-items: center; justify-content: center; gap: 6px; padding-inline: 9px; font-size: .88rem; white-space: nowrap; }
+.theme-btn:hover, .logout-btn:hover { color: var(--ink); border-color: var(--muted); }
+.theme-btn svg, .logout-btn svg { display: block; flex: none; }
+[dir="rtl"] .logout-btn svg { transform: scaleX(-1); }
+@media (max-width: 560px) {
+  .logout-btn { width: 32px; padding: 0; }
+  .logout-label { display: none; }
+}
 .lang-select { width: auto !important; min-height: 32px !important; padding-block: 4px !important; font-size: .88rem; }
 .login-top { display: flex; justify-content: space-between; align-items: center; gap: 12px; margin-bottom: 24px; }
 .summary { margin: 0; padding-inline-start: 20px; display: grid; gap: 6px; }
@@ -292,6 +300,8 @@ textarea.short { min-height: 64px; }
 .table tr:last-child td { border-bottom: 0; }
 .table tbody tr.click { cursor: pointer; }
 .table tbody tr.click:hover { background: var(--surface-2); }
+.table .client-group-head th { background: var(--surface-2); border-top: 1px solid var(--rule); color: var(--ink); font-weight: 600; }
+.client-group-count { color: var(--muted); font-weight: 400; margin-inline-start: 8px; }
 .client-name { font-weight: 550; }
 .m-label { display: none; }   /* подпись ячейки — только в карточках на телефоне */
 .tag { display: inline-block; font-size: .76rem; padding: 1px 7px; border-radius: 5px; background: var(--surface-2); border: 1px solid var(--rule); color: var(--ink-2); margin-inline-start: 6px; vertical-align: 1px; }
@@ -299,6 +309,9 @@ textarea.short { min-height: 64px; }
   .table.responsive thead { display: none; }
   .table.responsive tr { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 12px; padding: 12px 14px; border-bottom: 1px solid var(--rule); }
   .table.responsive tr:last-child { border-bottom: 0; }
+  .table.responsive .client-group-head { padding: 0; border: 0; }
+  .table .client-group-head th { grid-column: 1 / -1; padding-inline: 14px; }
+  .table tbody:first-of-type .client-group-head th { border-top: 0; border-radius: var(--r) var(--r) 0 0; }
   .table.responsive td { padding: 0; border: 0; }
   .table.responsive td[data-m="hide"] { display: none; }
   /* выход и подпись под ним — у правого края, как трафик за месяц: иначе чип стоит у левого края колонки, а её
@@ -496,6 +509,9 @@ dialog::backdrop { background: rgba(18, 23, 29, .45); }
 .connect-actions details pre { margin-top: 8px; max-height: none; overflow: visible; white-space: pre-wrap; overflow-wrap: anywhere; }
 @media (max-width: 560px) { .qr-box { margin-inline: auto; } }
 .manage-row { display: flex; align-items: center; justify-content: space-between; gap: 14px; padding: 12px 0; border-top: 1px solid var(--rule); }
+.account-list { list-style: none; margin: 0; padding: 0 18px; }
+.account-row { flex-wrap: wrap; gap: 8px 14px; }
+.account-row:first-child { border-top: 0; }
 .btn.danger { color: var(--bad); }
 .btn.danger:hover { border-color: var(--bad); }
 

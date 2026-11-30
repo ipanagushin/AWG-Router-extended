@@ -44,6 +44,11 @@ def get_backup_encrypted(req):
 
 def make_backup() -> dict:
     st = store.snapshot(texts=True)          # тексты ручных списков — в самой копии, как до 1.21.0
+    st.pop("panel_accounts", None)
+    st.pop("client_owners", None)
+    for u in st["upstreams"]:
+        u.pop("owner", None)
+        u.pop("verified", None)
     srv = None
     t = engine.target
     if t and t.exists:
@@ -139,8 +144,24 @@ def restore_state(st: dict, new: dict) -> None:
     панели, и отсутствие своих — тогда остаётся PUBLIC_HOST из .env, а не IP старого сервера в конфигах, ссылке
     и сертификате. Адрес клиента из копии (#37) остаётся, только если он есть и у этого сервера."""
     own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "extra_hosts", "panel_name")}
+    accounts = st.get("panel_accounts", {})
+    for name, rates in Store.group_default_rates(st).items():
+        if name in accounts and rates:
+            accounts[name]["last_rates"] = rates
+    owners = st.get("client_owners", {})
+    exits = {u["id"]: u for u in st.get("upstreams", []) if u.get("owner")}
     st.clear()
     st.update(new)
+    if accounts:
+        st["panel_accounts"] = accounts
+    if owned := {pk: name for pk, name in owners.items() if pk in st.get("keys", {}) and name in accounts}:
+        st["client_owners"] = owned
+    for u in st.get("upstreams", []):
+        previous = exits.get(u["id"], {})
+        if previous.get("owner") in accounts:
+            u["owner"] = previous["owner"]
+            if previous.get("verified") and previous.get("config") == u["config"]:
+                u["verified"] = True
     for k, v in own.items():
         st["settings"].pop(k, None)
         if v:
@@ -202,6 +223,10 @@ def clean_backup_state(new: dict) -> dict:
         for k in ("rate_down", "rate_up"):
             if u.get(k) not in (None, "") and (v := at(f"{f}.{k}", lambda: checks.rate(u[k]))):
                 e[k] = v
+        if "group_preference" in u:
+            preference = at(f + ".group_preference", lambda: checks.group_preference(u["group_preference"]))
+            if preference != "normal":
+                e["group_preference"] = preference
         if "quic" in u and soft(lambda: checks.quic(u["quic"]), False) and pc.kind == "socks5":
             e["quic"] = True
         # свой список сайтов выхода (окно выхода): только если это список доменов из этой же
@@ -305,6 +330,9 @@ def clean_backup_state(new: dict) -> dict:
     if s.get("client_dns") is not None:
         # IPv6 DNS из копий до 1.6.0 не берём: в туннеле только IPv4
         out["client_dns"] = at("settings.client_dns", lambda: users.check_client_dns(s["client_dns"], old_v6=True))
+    if dns := {pk: at(f"client_dns.{pk}", lambda: users.check_client_dns(value, old_v6=True))
+               for pk, value in obj("client_dns").items() if pk in st["keys"]}:
+        st["client_dns"] = dns
     for k in ("panel_dns", "dom_filter"):
         if (v := soft(lambda: users.check_flag(s.get(k)), None)) is not None:
             out[k] = v

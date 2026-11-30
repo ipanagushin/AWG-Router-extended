@@ -24,7 +24,7 @@
 **快速开始**——在 Ubuntu 或 Debian 服务器上以 root 身份运行（没有 Docker 时安装程序会自动安装）：
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh | bash
 ```
 
 安装程序会完成全部配置（包括 Docker Compose），并在结束时显示面板链接和密码。详情见[安装](#安装)。
@@ -84,8 +84,9 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - 全部 AmneziaWG 参数：Jc/Jmin/Jmax、S1–S4、H1–H4、I1–I5、HeaderProtectionKey、ContentPaddingAddition、AWG 3 计时参数、RandomTrailers 和 DisableCookies。
 - 为签名数据包 I1–I5 提供现成的伪装：STUN（通话、WebRTC）、QUIC（HTTP/3）、DNS 查询、SIP 以及带有 Apple 真实地址的 icloud.com DNS 响应，并带随机部分，使每次握手都不相同。AmneziaVPN 默认使用的数据包（所有地方都相同，且其中 icloud.com 指向 Yandex 的地址）会被面板自动替换为这个。I1–I5 会被严格检查（只允许所有 AmneziaWG 都支持的标签，并显示数据包大小），还可按客户端单独设置：如果某个客户端的运营商开始封锁，只给它换一种伪装即可。
 - 一键生成新参数，生成方式与 AmneziaVPN 安装程序为 AWG 3.1 所用的相同。
-- 端口、子网、客户端 DNS/MTU/keepalive、公网地址以及客户端配置中的地址（IPv4 或 IPv6）。
+- 端口、子网、客户端 DNS/MTU/keepalive、公网地址以及客户端配置中的地址（IPv4 或带 A 记录的域名）。
 - **服务器的附加地址**：本服务器的其他 IP 或域名。其中任何一个都可以写入所有客户端的配置，或只写入某个客户端的配置（例如该客户端的主地址被封锁时）；网站看到的仍是服务器的主地址或出口的地址。
+- 在 **服务器 → AWG 监听地址** 中可以选择接收 AWG 连接的 IP，它们使用同一个 UDP 端口。启用多个地址后，可以为同一客户端按地址分别下载配置文件。
 - **服务器上的 DNS**（可选）：客户端向服务器查询 DNS，服务器再经由与该客户端流量相同的路径查询设置中的服务器，并带缓存和加密（DoH 或 DoT）。详见 [服务器上的 DNS](#服务器上的-dns)。
 - 添加或删除客户端即时生效，不会断开其他人。服务器端参数通过重启接口生效，只需几秒钟。
 
@@ -112,9 +113,9 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 - 使用为服务器 IP 或你的域名签发的 Let's Encrypt 证书提供 HTTPS，证书自动续期；也可以使用自有证书（例如 certbot 签发的）。如果 80 端口已被 nginx 或 Apache 占用，验证会通过它们进行；DNS 托管在 Cloudflare 的域名也可以通过 Cloudflare 验证，无需 80 端口。
 - 也可以设置为只能通过 SSH 隧道访问面板。
 - 地址包含随机端口和秘密路径，登录需要密码，并有防暴力破解保护。登录有效期为 4 小时。
-- 可选的第二重验证：身份验证器应用（Google Authenticator、Aegis、2FAS…）中的 6 位代码。在 **系统** 选项卡中启用。
+- 两种角色均可启用身份验证器应用生成的 6 位代码。系统管理员可在 **系统** 中设置，组管理员可在 **安全** 中设置。需要恢复访问时，系统管理员可在 **管理员** 中重置组账号的双重验证。
 - 可选的 Telegram 通知：出口停止或恢复工作或接近限额、AmneziaWG 服务器不可达或重启、服务器内存长时间超过 90% 或 CPU 长时间超过 95%、客户端即将或已经到期、即将或已经用完限额、新客户端首次连接、面板登录、证书无法续期、面板发布新版本；勾选后，每月 1 日还会发送上个月的汇总（服务器、出口和规则）。在 **系统** 选项卡中设置。在屏蔽 Telegram 的地区（俄罗斯、中国、伊朗），机器人可以经由你的某个出口发送消息；如果所选路径不通，机器人会尝试其他路径（**失败时尝试其他路径**，默认开启）：所选为直连时依次尝试你的出口，所选为出口时尝试其他出口，但绝不直连。可用的路径会被保留，所选路径每 10 分钟重试一次；若都不通，消息等待连接恢复。这适用于机器人所做的一切：通知、控制、发给客户端的消息和备份。**启用机器人** 是总开关：关闭后机器人完全不工作。
-- 可选的 Telegram 控制：机器人成为遥控器：`/start` 在一条消息中打开菜单——一张图片，显示 VPN 服务器地址、在线出口数、面板版本、客户端数、在线数和累计流量（**刷新** 会重新绘制）——所有操作都在这条消息里进行，用“‹ 菜单”按钮返回。**服务器** 中有状态，同样是图片（服务器是否运行、版本、IPv4 和 IPv6、服务器上的 DNS、运行时间、内存、本月流量）和出口（点击出口可检查它或设为默认）；**客户端** 以 **新建客户端** 按钮开头。此外还有：启用、停用或删除客户端（需确认）、发送其二维码和配置文件、+30 天或 +10 GB、用 `/add` 新建客户端、检查出口和更换默认出口、查询访问某地址的流量走哪里、备份、面板链接和更新面板。通知下方也会出现按钮（例如“使用期限已到”下方的“+30 天”）。机器人只听从面板中设置的数字 Chat ID 对应的聊天（@名称以后可能被别人占用）；来自其他聊天的命令不会执行，在私聊中机器人会用该聊天的号码回复。
+- 可选的 Telegram 控制：机器人成为遥控器：`/start` 在一条消息中打开菜单——一张图片，显示 VPN 服务器地址、在线出口数、面板版本、客户端数、在线数和累计流量（**刷新** 会重新绘制）——所有操作都在这条消息里进行，用“‹ 菜单”按钮返回。**服务器** 中有状态，同样是图片（服务器是否运行、版本、IPv4、服务器上的 DNS、运行时间、内存、本月流量）和出口（点击出口可检查它或设为默认）；**客户端** 以 **新建客户端** 按钮开头。此外还有：启用、停用或删除客户端（需确认）、发送其二维码和配置文件、+30 天或 +10 GB、用 `/add` 新建客户端、检查出口和更换默认出口、查询访问某地址的流量走哪里、备份、面板链接和更新面板。通知下方也会出现按钮（例如“使用期限已到”下方的“+30 天”）。机器人只听从面板中设置的数字 Chat ID 对应的聊天（@名称以后可能被别人占用）；来自其他聊天的命令不会执行，在私聊中机器人会用该聊天的号码回复。
 - 可以直接在面板中更改密码。
 - 单文件备份与恢复：面板设置、出口、规则、客户端密钥和 AmneziaWG 服务器配置——便于迁移到其他服务器。下载的文件可以用密码加密。机器人还可以每天或每周把备份发送到 Telegram，设置密码后备份会被加密。
 - 面板会显示自己的版本，在有更新时提示，并可一键更新（或在服务器上运行 `awg-router update`）。只会安装已发布的版本，其归档会按校验和检查。
@@ -135,7 +136,7 @@ AWG Router 让你的 AmneziaWG 服务器成为级联的入口（中转服务器�
 需要一台 **Ubuntu 或 Debian** 服务器。请以 root 身份运行（如果用其他用户登录，先执行 `sudo -i`）。如果没有 Docker，安装程序会自动安装。
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh | bash
 ```
 
 安装程序会把面板下载到 `/opt/awg-router`。它使用英文界面，会问几个问题：
@@ -143,8 +144,8 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
 1. **管理什么。**
    - 如果找到 AmneziaVPN 容器，会让你选择管理该容器，或主机上单独的 AmneziaWG 服务器。
    - 如果服务器上没有 AmneziaWG，会提供安装：可以像 AmneziaVPN 那样装进 Docker 容器（应用也能识别），也可以作为 systemd 服务直接装在主机上。会推荐一个随机 UDP 端口。
-2. **如何打开面板。** 通过浏览器 HTTPS 访问，或仅通过 SSH 隧道访问。
-3. **面板域名**（仅浏览器方式）。按 Enter 则通过 IP 打开面板；域名必须指向本服务器。
+2. **如何打开面板。** 使用直接 HTTPS、SSH 隧道或[反向代理](#通过反向代理访问面板)。
+3. **面板域名**（直接 HTTPS）。按 Enter 可通过 IPv4 打开面板。使用域名时，请将其 A 记录指向服务器。
 
 如果 80 端口已被 nginx 或 Apache 占用，安装程序会显示它可以为 Let's Encrypt 验证添加的小文件，并在添加前征求你的同意（见 [80 端口被网页服务器占用](#80-端口被网页服务器占用)）。
 
@@ -157,7 +158,9 @@ curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/instal
   Let's Encrypt certificate valid until 2026-11-04 08:15, renews automatically
 ```
 
-> **防火墙：** 请开放 TCP **80** 端口（Let's Encrypt 验证时会占用几秒钟）和面板端口。如果主机商在控制面板中有自己的防火墙，也要在那里开放这些端口。
+> **防火墙：** 开放 AWG 的 UDP 端口。使用直接 HTTPS 时，还需开放面板的 TCP 端口和用于 Let's Encrypt 验证的 TCP 80。使用 nginx 时，开放 nginx 的 TCP 443。如果主机商有自己的防火墙，也请在那里开放相应端口。
+
+运行 `sudo awg-router update` 更新面板并保留设置。有关本地构建和更新 VPN 容器的说明，请参阅[更新指南](README.md#update-an-existing-panel)。
 
 ### `awg-router` 命令
 
@@ -188,7 +191,6 @@ ssh -N -L PORT:127.0.0.1:PORT root@SERVER_IP
 - 面板通过 [lego](https://go-acme.github.io/lego/) 为服务器 IP 或面板域名获取 Let's Encrypt 证书，经 80 端口验证，并在不重启的情况下续期。Let's Encrypt 只为 IP 地址签发有效期 6 天的证书（`shortlived` 配置），因此面板大约每 3 天续期一次。
 - **系统 → 域名和证书**：设置面板域名（留空则通过 IP）并选择 Let's Encrypt 或自有证书。使用自有证书时，填写服务器上证书（完整链）和私钥的路径，例如 certbot 的 `/etc/letsencrypt/live/example.com/fullchain.pem` 和 `privkey.pem`。面板会检查证书是否签发给面板地址、私钥是否匹配；certbot 续期后，面板会在几分钟内加载新证书。
 - **通过 Cloudflare**（适用于 DNS 托管在 Cloudflare 的域名）：在同一窗口中选择 **如何验证域名 → 通过 Cloudflare**，并粘贴一个仅对该域名拥有 **Zone → Zone → Read** 和 **Zone → DNS → Edit** 权限的 Cloudflare API 令牌（在 Cloudflare 中：**My Profile → API Tokens → Create Token**）。这样 Let's Encrypt 会检查面板通过 Cloudflare API 添加的 TXT 记录，因此不需要 80 端口和网页服务器。面板在保存前会检查令牌；令牌只保存在此服务器上（`data/tls.json`，仅 root 可读），不包含在备份中，切换回 80 端口时会被删除。这类证书是普通的 90 天证书。这只用于获取证书：该域名在 Cloudflare 中的记录须为 **DNS only**（灰色云朵）——在 Cloudflare 代理之后（橙色云朵，新记录默认如此）无法通过域名打开面板。
-- 使用 IPv6 时（**服务器公网地址** 为 IPv6，或在 **配置中的地址** 中选择了 IPv6），证书同时签发给服务器的 IPv4 和 IPv6 地址，通过任一地址打开面板都不会出现警告。如果 Let's Encrypt 无法验证第二个地址（例如该地址的 80 端口被关闭），证书只签发给主地址，面板会在一天后再尝试第二个地址。通过 80 端口上的 Web 服务器验证时，证书只签发给主地址。
 - 域名是面板的地址。客户端配置使用 **服务器** 选项卡中的服务器地址；安装程序也会询问是否改用面板域名。
 - 如果签发失败，面板会使用临时自签名证书运行，浏览器会显示警告。每 30 分钟重试一次。
 - 状态和 **立即获取证书** 按钮位于 **系统** 选项卡。
@@ -296,11 +298,32 @@ AmneziaWG 可以作为 Linux 内核模块运行，也可以作为 `amneziawg-go`
 
 所有已应用的内容都可在 **系统** 选项卡的 **当前生效的配置** 中查看。
 
+## 通过反向代理访问面板
+
+在安装程序中选择 **Behind nginx or another HTTPS reverse proxy on this host**，或设置
+`AWGR_PANEL_URL=https://panel.example.com`。安装程序将设置和密码写入 `.env`。反向代理在域名根路径提供面板并处理 HTTPS。
+使用 nginx 时，请在 HTTPS 的 `server` 块中添加以下配置，并填入安装时选择的面板端口。
+
+```nginx
+location / {
+    proxy_pass http://127.0.0.1:5831;
+    proxy_set_header Host $http_host;
+    proxy_set_header X-Real-IP $remote_addr;
+}
+```
+
+如需仅通过 IPv4 访问公网面板，请为域名发布 A 记录，并将反向代理配置为监听 IPv4。
+
+面板使用公开 URL 生成分享链接。AmneziaWG 客户端通过 UDP 连接 AWG 服务器的地址和端口。
+
 ## 安全
 
 面板实际上拥有服务器的 root 权限。
-- 密码长且随机，地址包含随机端口和秘密路径。
-- 同一 IP 输错 8 次密码后，登录会被封禁 10 分钟。如果面板前面有你自己的反向代理（nginx 等），所有访问者都来自代理的地址，任何人输错 8 次密码就会封禁所有人的登录，包括你自己；请直接打开面板或通过 SSH 隧道访问。
+- 系统管理员以 `admin` 和现有面板密码登录，可以在 **管理员** 标签页创建账号、重置密码和管理登录权限。**客户端** 标签页按管理员分组显示客户端。组管理员管理自己的客户端和出口。在自己的一个出口通过首次检查后即可创建客户端。
+- 各组优先使用本组的稳定出口，遇到故障、高延迟或拥塞时使用共享池中有余量的出口。组出口的月度配额会影响选择，出口仍保持可用。系统管理员可在 **路由 → 共享出口池** 中配置成员和阈值。
+- 主出口在所有路由上为该组设定默认的下载及上传限速。第一个出口默认为主出口。组管理员可在 **出口** 中更改主出口，也可在客户端卡片中设置单独的限速。
+- 安装程序生成随机密码。直接访问和 SSH 访问还会使用随机端口和秘密路径。
+- 同一 IP 输错 8 次密码后，登录会被封禁 10 分钟。使用反向代理时，请用访客地址覆盖 `X-Real-IP`，以便按访客 IP 限制登录。
 - 最安全的方式是只允许通过 SSH 隧道访问。
 - 出口以及在面板中创建的客户端的私钥保存在 `/opt/awg-router/data/state.json` 中，权限为 600。
 - Telegram 控制只认聊天而不认人：如果该聊天是群组，任何成员都能控制面板；在频道中，任何订阅者都能点击通知下方的按钮。请使用与机器人的私聊。
@@ -311,10 +334,9 @@ AmneziaWG 可以作为 Linux 内核模块运行，也可以作为 `amneziawg-go`
 
 ## 限制
 
-- 隧道内仅支持 IPv4。客户端可通过 IPv4 或 IPv6 连接服务器，面板也可通过两者打开。
+- AWG 入口、出口和面板使用 IPv4。导出客户端配置时，面板将域名解析为 IPv4 地址。该地址变更后，请重新导出配置。隧道会阻断 IPv6，防止流量绕过 VPN。
 - 域名规则能看到 HTTPS、HTTP 和 HTTP/3（TCP 443 和 80、UDP 443），浏览器隐藏名称时（Encrypted Client Hello）看不到网站，这类连接按地址规则走。内核没有数据包队列（`nfnetlink_queue`，部分 OpenVZ/LXC 服务器上没有）时，有域名规则的客户端对所有网站关闭 HTTP/3，与 1.21.0 之前相同。在“主机上的 AWG”模式下，如果防火墙只用 nftables（例如 firewalld），请允许客户端接口上 TCP 10443 端口的入站流量；使用 iptables 或 ufw 时面板会自动处理。
 - SOCKS5 出口需要内核支持 IPv6（除了以 `ipv6.disable=1` 启动的服务器，都具备）。
-- AmneziaVPN 容器模式下经 IPv6 的出口需要 Docker 启用 IPv6：容器网络默认没有 IPv6，面板会直接说明原因，而不只是显示“无连接”。在 `/etc/docker/daemon.json` 中加入 `"ipv6": true, "fixed-cidr-v6": "fd5a:3c71:9e20::/64", "ip6tables": true`（保留文件中已有的设置；Docker 27 之前的版本还需要 `"experimental": true`），然后运行 `systemctl restart docker`——这会重启所有容器。也可以为出口改用 IPv4 地址或带 A 记录的域名。不想重启 Docker：用 `awg-router reconfigure` 把 AmneziaWG 服务器迁移到主机上（密钥、端口和客户端不变，客户端配置继续可用）——在主机上，出口使用主机自身的网络，包括 IPv6。
 - 国家列表基于注册数据生成。针对特定服务，ASN 列表更准确。
 - 按规则统计流量以及规则的每月限额和速度限制需要内核支持连接标签（`ct label`；部分 OpenVZ/LXC 服务器没有）。没有时面板会提示不统计按规则的流量；其他功能照常工作。
 - 负载均衡（默认的和规则内的）只按负载在出口之间迁移客户端：它看不出某个网站不喜欢某个出口的地址（例如 Google 在那里总是要求“我不是机器人”验证）。请用单独的规则让这类网站只走一个出口。
@@ -329,8 +351,14 @@ sudo PATH=<awg,amneziawg-go>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/awg_rea
                                                                         # 真实的 AWG 隧道 客户端 ↔ 服务器
 sudo PATH=<hev-socks5-tunnel>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/domains_socks_e2e.py
                                                                         # SOCKS5 出口和域名规则
-DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # 无需服务器的演示模式
+python3 -m app.demo                                                    # 无需 AWG 服务器的本地演示
 ```
+
+演示地址为 `http://127.0.0.1:8080/`，默认密码为 `demo`。面板包含示例客户端，修改保存在 `demo/` 中。
+使用 `--port` 更改端口，或用 `--data-dir` 指定单独的演示数据目录。
+在 **服务器 → AWG 监听地址** 中选中两个示例 IP，再创建客户端，即可为每次下载选择地址。不同配置使用相同的客户端密钥和 VPN 地址。
+若要测试角色，请用账号和密码 `demo-admin` 登录。在 **出口** 中添加 `socks5://203.0.113.10:1080`，并填写每月流量和双向速度。检查通过后即可创建客户端。系统管理员账号 `admin` 的初始密码为 `demo`。
+新演示目录预置了 `Demo reserve` 出口。创建客户端后，禁用本组出口即可测试切换到共享出口池。
 
 面板本身只依赖 Python 标准库。Docker 镜像额外包含 `amneziawg-go`、`amneziawg-tools`、`hev-socks5-tunnel` 和 `lego`。
 

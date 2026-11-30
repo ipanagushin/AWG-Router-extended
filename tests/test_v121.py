@@ -358,7 +358,9 @@ class CliUpdateTest(unittest.TestCase):
 
     def test_installer_writes_and_removes_marker(self):
         sh = install_sh()
-        self.assertIn('date +%s > "$DIR/data/installing"; trap \'rm -f "$DIR/data/installing"\' EXIT', sh)
+        self.assertIn('date +%s > "$DIR/data/installing"', sh)
+        self.assertIn('trap cleanup_install EXIT', sh)
+        self.assertIn('rm -f "$DIR/data/installing"', sh)
         self.assertLess(sh.index("data/installing"), sh.index('step "Starting"'))
 
     def test_ui(self):

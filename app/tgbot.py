@@ -1716,7 +1716,6 @@ class Bot:
                  *self._engine_line(L, h.get("engine")),
                  tr(L, "st_v4", ip=h["v4"]) if h.get("v4") else
                  tr(L, "st_v4_fail" if h.get("v4_state") == "failed" else "st_v4_wait"),
-                 tr(L, "st_v6", ip=h["v6"]) if h.get("v6") else tr(L, "st_v6_none"),
                  *self._dns_lines(L, h.get("dns")),
                  tr(L, "st_uptime", time=fmt_uptime(h.get("uptime"), L)),
                  tr(L, "st_ram", used=fmt_size(mem[0], L) if mem else "—", total=fmt_size(mem[1], L) if mem else "—"),
@@ -1732,7 +1731,7 @@ class Bot:
             "ok": bool(s.get("server_ok")), "version": cur, "latest": v["latest"] if upd else None,
             "awg": h.get("awg"), "engine": ("kernel", e.get("version")) if e.get("server") == "kernel" else
             ("go",) if e.get("server") == "go" else None,
-            "v4": h.get("v4"), "v4_state": h.get("v4_state"), "v6": h.get("v6"), "dns": h.get("dns"),
+            "v4": h.get("v4"), "v4_state": h.get("v4_state"), "dns": h.get("dns"),
             "uptime": h.get("uptime"), "memory": (size_parts(mem[0], L), size_parts(mem[1], L)) if mem else None,
             "online": online, "total": len(clients),
             "month": size_parts(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)})

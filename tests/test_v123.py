@@ -513,7 +513,10 @@ class ClientIPv6ClosedTest(unittest.TestCase):
         calls = []
 
         class T:
-            key, iface = "k1", "awg0"
+            key, iface, conf_path = "k1", "awg0", "/etc/awg0.conf"
+
+            def read_file(self, path):
+                return "[Interface]\nListenPort = 2098\n"
 
             def ns(self, cmd, check=True, **kw):
                 calls.append(cmd)
@@ -525,7 +528,8 @@ class ClientIPv6ClosedTest(unittest.TestCase):
             self.assertIn("-f", calls[-1])
             e._sync_v6(t)                                               # уже стоит — только проверка
             self.assertEqual(calls[-1][:4], ["nft", "list", "table", "ip6"])
-        text = srv_mod.v6_ruleset("awg0")
+        text = srv_mod.v6_ruleset("awg0", 2098)
+        self.assertIn("udp dport 2098 drop", text)
         self.assertIn('iifname "awg0" reject', text)
         self.assertIn("hook forward", text)
 

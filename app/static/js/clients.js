@@ -12,11 +12,11 @@ let clientParts = null, clientsShown = null;
 const ROWS_MARK = "\u0000rows\u0000";
 function patchClients(html) {
   const now = clientParts, was = clientsShown;
-  const body = $("#cl-rows");
-  if (!now || !was || !body || now.order !== was.order) return false;
+  const table = $("#cl-rows");
+  if (!now || !was || !table || now.order !== was.order) return false;
   const banner = html.slice(0, html.length - now.html.length);
   if (banner + now.shell !== was.banner + was.shell) return false;
-  const rows = body.querySelectorAll("tr[data-pk]");
+  const rows = table.querySelectorAll("tr[data-pk]");
   if (rows.length !== now.rows.length) return false;
   const tpl = document.createElement("tbody");
   now.rows.forEach(([pk, h], i) => {
@@ -38,56 +38,72 @@ function patchClients(html) {
 function clientRowClick(e) { editClient(e.currentTarget.dataset.pk); }
 
 function viewClients() {
+  const grouped = !groupAdmin();
+  const needsExit = !grouped && !S.can_create_clients;
+  const search = t(grouped ? "cl.search_grouped" : "cl.search");
   clientParts = null;
   const head = `
     <div class="section-head">
       <div><h2>${esc(t("cl.title"))}</h2><p class="muted small">${esc(t("cl.subtitle"))}</p></div>
       <div class="add-row">
-        ${S.clients.length ? `<input type="search" id="client-search" placeholder="${esc(t("cl.search"))}" style="max-width:240px">
+        ${S.clients.length ? `<input type="search" id="client-search" aria-label="${esc(search)}" placeholder="${esc(search)}" style="max-width:240px">
           <select id="client-sort" aria-label="${esc(t("cl.sort"))}" style="width:auto">${CLIENT_SORTS.map((k) =>
             `<option value="${k}" ${k === clientSort ? "selected" : ""}>${esc(t("cl.sort_" + k))}</option>`).join("")}</select>` : ""}
-        <button class="btn primary" id="add-client" ${serverMissing() || !S.target ? "disabled" : ""}>${esc(t("cl.add"))}</button>
+        <button class="btn primary" id="add-client" ${serverMissing() || !S.target || needsExit ? "disabled" : ""}>${esc(t("cl.add"))}</button>
       </div>
-    </div>`;
-  if (serverMissing()) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p><button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button></div></section>`;
+    </div>${needsExit ? `<div class="notice">${esc(t("err.own_exit_required"))}</div>` : ""}`;
+  if (serverMissing()) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p>${groupAdmin() ? "" : `<button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button>`}</div></section>`;
   if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p><p class="small">${esc(t("cl.empty_hint2"))}</p></div></section>`;
-  const rowList = sortedClients().map((c) => {
-    const live = c.live || {};
-    const age = live.handshake ? S.now - live.handshake : null;
-    const online = c.enabled && age != null && age < 180;
-    const p = c.policy;
-    const tags = (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
-      (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
-      (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
-      (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
-    const wanted = p.outbound !== "inherit" ? p.outbound : c.default;
-    // скорость сейчас — пустое место в строке, заполняет fillSpeeds: строка не меняется на каждом опросе
-    const activity = !c.enabled ? `<span class="muted">—</span>`
-      : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`
-        + (online ? `<span class="cl-speed small muted" data-speed="${esc(c.public_key)}"></span>` : "");
-    return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc((c.name + " " + c.ip + " " + p.note).toLowerCase())}">
-      <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
-      <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
-      <td data-m="sub">${activity}</td>
-      <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
-      <td data-m="right">${effChip(c.effective, wanted)}${p.outbound !== "inherit" ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
-        : c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
-    </tr>`];
-  });
-  const rows = rowList.map((r) => r[1]).join("");
+  const byOwner = new Map();
+  const systemGroup = t("cl.system_group");
+  for (const c of sortedClients()) {
+    const owner = grouped ? c.owner || "" : "";
+    if (!byOwner.has(owner)) byOwner.set(owner, []);
+    byOwner.get(owner).push(clientRow(c, grouped ? owner || systemGroup : ""));
+  }
+  const groups = [...byOwner].sort(([a], [b]) => a.localeCompare(b, LANG));
+  const bodies = groups.map(([owner, rows]) => `<tbody${grouped ? ` data-client-group="${esc(owner)}"` : ""}>${grouped ? `
+    <tr class="client-group-head"><th scope="rowgroup" colspan="5"><bdi>${esc(owner || systemGroup)}</bdi>
+      <span class="client-group-count">${esc(fmtNum(rows.length))}</span></th></tr>` : ""}
+    ${rows.map(([, html]) => html).join("")}</tbody>`).join("");
   const nSoon = S.clients.filter(endingSoon).length;
   if (!nSoon) clientSoon = false;
   const soon = nSoon ? `<div class="soon-bar"><button type="button" class="btn sm" id="client-soon" aria-pressed="${clientSoon}">⏳ ${esc(t("cl.soon", { n: nSoon }))}</button></div>` : "";
   const shell = `
   <section class="section">${head}${soon}
-    <div class="panel"><table class="table responsive">
+    <div class="panel"><table class="table responsive" id="cl-rows">
       <thead><tr><th>${esc(t("cl.col_name"))}</th><th>${esc(t("cl.col_ip"))}</th><th>${esc(t("cl.col_activity"))}</th><th>${esc(t("cl.col_month"))}</th><th>${esc(t("cl.col_exit"))}</th></tr></thead>
-      <tbody id="cl-rows">${ROWS_MARK}</tbody>
-    </table></div>
+      ${ROWS_MARK}
+    </table><div class="empty" id="client-no-match" role="status" hidden>${esc(t("cl.no_match"))}</div></div>
   </section>`;
-  const html = shell.replace(ROWS_MARK, () => rows);
-  clientParts = { shell, rows: rowList, order: rowList.map((r) => r[0]).join(","), html, banner: "" };
+  const html = shell.replace(ROWS_MARK, () => bodies);
+  const order = JSON.stringify(groups.map(([owner, rows]) => [owner, rows.map(([pk]) => pk)]));
+  clientParts = { shell, rows: groups.flatMap(([, rows]) => rows), order, html, banner: "" };
   return html;
+}
+function clientRow(c, groupLabel) {
+  const live = c.live || {};
+  const age = live.handshake ? S.now - live.handshake : null;
+  const online = c.enabled && age != null && age < 180;
+  const p = c.policy;
+  const tags = (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
+    (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
+    (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
+    (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
+  const wanted = p.outbound !== "inherit" ? p.outbound : c.default;
+  const query = [c.name, c.ip, p.note, groupLabel].join(" ").toLowerCase();
+  // Скорость сейчас заполняет fillSpeeds: строка не меняется на каждом опросе.
+  const activity = !c.enabled ? `<span class="muted">—</span>`
+    : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`
+      + (online ? `<span class="cl-speed small muted" data-speed="${esc(c.public_key)}"></span>` : "");
+  return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc(query)}">
+    <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
+    <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
+    <td data-m="sub">${activity}</td>
+    <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${trafficCell(c)}</td>
+    <td data-m="right">${c.shared_exit ? esc(t("acc.shared_exit")) : effChip(c.effective, wanted)}${p.outbound !== "inherit" ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
+      : c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
+  </tr>`];
 }
 /* Скорость клиентов сейчас (1.23.0): S.speeds приходит с каждым ответом опроса, и короткий ответ «ничего не
    изменилось» её тоже несёт — обновляются только эти места, не строки таблицы. «↓ к клиенту ↑ от клиента». */
@@ -119,12 +135,14 @@ function isoDay(ts) {
 function fmtDay(ts) { return dateFmt({ day: "numeric", month: "short", year: "numeric" }).format(new Date(ts * 1000)); }
 function limitTags(c) {
   const L = c.limits || {};
+  const defaults = c.default_rates || {};
   let h = "";
   if (L.auto_off === "exp") h += `<span class="tag tag-off">${esc(t("cl.tag_expired"))}</span>`;
   else if ((L.auto_off || "").startsWith("quota:")) h += `<span class="tag tag-off">${esc(t("cl.tag_quota"))}</span>`;
   else if (L.expires && L.expires <= S.now) h += `<span class="tag tag-warn">${esc(t("cl.tag_expired"))}</span>`;
   else if (L.expires) h += `<span class="tag ${L.expires - S.now < 3 * 86400 ? "tag-warn" : ""}">${esc(t("cl.tag_until", { date: fmtDay(L.expires) }))}</span>`;
-  if (L.rate_down || L.rate_up) h += `<span class="tag" title="${esc(t("cl.rate"))}">${rateHtml(L.rate_down, L.rate_up)}</span>`;
+  const down = L.rate_down || defaults.rate_down, up = L.rate_up || defaults.rate_up;
+  if (down || up) h += `<span class="tag" title="${esc(t(L.rate_down || L.rate_up ? "cl.rate" : "acc.default_limit"))}">${rateHtml(down, up)}</span>`;
   return h;
 }
 function trafficCell(c) {
@@ -177,7 +195,25 @@ function trafficHtml(c) {
 }
 function filterClients() {
   const q = ($("#client-search").value || "").toLowerCase().trim();
-  $$("tr[data-q]").forEach((tr) => tr.hidden = !!(q && !tr.dataset.q.includes(q)) || (clientSoon && !tr.dataset.soon));
+  const table = $("#cl-rows");
+  if (!table) return;
+  let any = false;
+  for (const group of table.tBodies) {
+    let visible = 0;
+    for (const row of $$("tr[data-q]", group)) {
+      row.hidden = !row.dataset.q.includes(q) || (clientSoon && !row.dataset.soon);
+      if (!row.hidden) visible++;
+    }
+    group.hidden = visible === 0;
+    const count = $(".client-group-count", group);
+    if (count) {
+      const value = fmtNum(visible);
+      if (count.textContent !== value) count.textContent = value;
+    }
+    any ||= visible > 0;
+  }
+  table.hidden = !any;
+  $("#client-no-match").hidden = any;
 }
 /** срок кончается через 3 дня или меньше, или израсходовано 90 % лимита (как предупреждения в Telegram) */
 let clientSoon = false;
@@ -230,6 +266,14 @@ function hostSelect(id, cur, hint = "cl.host_hint") {
   return `<label class="field"><span>${esc(t("cl.host"))}</span>
     <select id="${id}" dir="auto">${opts.map(([v, l]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(l)}</option>`).join("")}</select>
     <span class="hint">${esc(t(hint))}</span></label>`;
+}
+
+function configHostSelect() {
+  const hosts = (S.hosts || {}).choices || [];
+  if (hosts.length < 2) return "";
+  return `<label class="field"><span>${esc(t("cl.config_host"))}</span>
+    <select id="c-config-host" dir="auto"><option value="">${esc(t("cl.config_host_saved"))}</option>
+    ${hosts.map((host) => `<option value="${esc(host)}">${esc(host)}</option>`).join("")}</select></label>`;
 }
 
 function addClient() {
@@ -340,16 +384,19 @@ function editClient(pk, section = null) {
   if (!c) return;
   const draft = { outbound: c.policy.outbound, rules_mode: c.policy.rules_mode, note: c.policy.note,
     rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules) };
-  let view = section || (c.has_config ? "connect" : "route");
+  const group = groupAdmin();
+  let view = section || (c.has_config ? "connect" : group ? "manage" : "route");
   const L = c.limits || {};
+  const defaultRate = (key) => c.default_rates?.[key] ? t("acc.rate_default", { n: c.default_rates[key] }) : t("cl.no_limit");
+  const note = `<label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}" placeholder="${esc(t("cl.note_ph"))}"></label>`;
   openModal(c.name || c.ip, `
     <p class="muted small" style="margin-top:0"><bdi>${esc(c.ip || "")}</bdi> · ${esc(t("cl.key"))} <span class="mono">${esc(pk.slice(0, 10))}…</span>${c.enabled ? "" : ` · <span class="err">${esc(t("cl.disabled_tag"))}</span>`}</p>
     <div class="seg seg-wide" id="c-view">
       <button type="button" data-v="connect">${esc(t("cl.v_connect"))}</button>
-      <button type="button" data-v="route">${esc(t("cl.v_route"))}</button>
+      ${group ? "" : `<button type="button" data-v="route">${esc(t("cl.v_route"))}</button>`}
       <button type="button" data-v="manage">${esc(t("cl.v_manage"))}</button>
     </div>
-    <div id="c-pane-connect" class="c-pane">${hostSelect("c-host", c.host || "")}<div id="c-cps-box"></div><div id="c-conn"></div>${clientLinks(c)}</div>
+    <div id="c-pane-connect" class="c-pane">${hostSelect("c-host", c.host || "")}<div id="c-cps-box"></div>${c.has_config ? configHostSelect() : ""}<div id="c-conn"></div>${clientLinks(c)}</div>
     <div id="c-pane-route" class="c-pane">
       <label class="field"><span>${esc(t("cl.default_exit"))}</span>
         <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(S.routing.default) }) })}</select>
@@ -359,10 +406,12 @@ function editClient(pk, section = null) {
         <div class="seg" id="c-mode"><button type="button" data-v="inherit">${esc(t("cl.rules_global"))}</button><button type="button" data-v="custom">${esc(t("cl.rules_own"))}</button></div>
       </div>
       <div id="c-rules"></div>
-      <label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}" placeholder="${esc(t("cl.note_ph"))}"></label>
+      ${group ? "" : note}
     </div>
     <div id="c-pane-manage" class="c-pane">
       <label class="field"><span>${esc(t("cl.name"))}</span><input type="text" id="c-name" maxlength="60" value="${esc(c.name)}"></label>
+      <label class="field"><span>${esc(t("acc.client_dns"))}</span><input type="text" data-field="dns" id="c-dns" dir="ltr" value="${esc((c.dns || []).join(", "))}" placeholder="${esc(t("acc.dns_default"))}"></label>
+      ${group ? note : ""}
       ${trafficHtml(c)}
       <div class="row2">
         <label class="field"><span>${esc(t("cl.expires"))}</span>
@@ -375,11 +424,11 @@ function editClient(pk, section = null) {
       </div>
       <div class="row2">
         <label class="field"><span>${esc(t("cl.rate_down"))}</span>
-          <input type="number" id="c-rd" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${L.rate_down || ""}"></label>
+          <input type="number" id="c-rd" min="0" step="any" inputmode="decimal" placeholder="${esc(defaultRate("rate_down"))}" value="${L.rate_down || ""}"></label>
         <label class="field"><span>${esc(t("cl.rate_up"))}</span>
-          <input type="number" id="c-ru" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${L.rate_up || ""}"></label>
+          <input type="number" id="c-ru" min="0" step="any" inputmode="decimal" placeholder="${esc(defaultRate("rate_up"))}" value="${L.rate_up || ""}"></label>
       </div>
-      <p class="small muted" style="margin:-6px 0 14px">${esc(t("cl.rate_hint"))}</p>
+      <p class="small muted" style="margin:-6px 0 14px">${esc(t(c.default_rates ? "acc.rate_hint" : "cl.rate_hint"))}</p>
       <div class="manage-row">
         <div><b>${esc(t(c.enabled ? "cl.disable" : "cl.enable"))}</b><div class="small muted">${esc(t(c.enabled ? "cl.disable_hint" : "cl.enable_hint"))}</div></div>
         <button class="btn sm" id="c-toggle">${esc(t(c.enabled ? "cl.disable_btn" : "cl.enable_btn"))}</button>
@@ -443,15 +492,20 @@ function editClient(pk, section = null) {
       save({ preset: sel.value });
     };
   };
+  let connectRequest = 0;
   const loadConnect = async () => {
     const box = $("#c-conn");
     if (!c.has_config) {
       box.innerHTML = `<div class="notice">${esc(t("cl.no_config"))}</div>`;
       return;
     }
+    const id = ++connectRequest;
+    const host = $("#c-config-host")?.value;
+    const path = `users/${encodeURIComponent(pk)}/config`;
     box.innerHTML = `<p class="muted">${esc(t("probe.checking"))}</p>`;
     try {
-      const cfg = await api("GET", `users/${encodeURIComponent(pk)}/config`);
+      const cfg = host ? await api("POST", path, { host }) : await api("GET", path);
+      if (id !== connectRequest || !box.isConnected) return;
       box.innerHTML = `
         ${cfg.warn_host ? `<div class="notice warn">${esc(t("cl.warn_host"))}</div>` : ""}
         <div class="connect">
@@ -467,8 +521,9 @@ function editClient(pk, section = null) {
       $("#c-dl").onclick = () => download(cfg.filename, cfg.conf);
       $("#c-link").onclick = () => copyText(cfg.link);
       $("#c-copy").onclick = () => copyText(cfg.conf);
-    } catch (e) { box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    } catch (e) { if (id === connectRequest) box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
   };
+  if ($("#c-config-host")) $("#c-config-host").onchange = loadConnect;
   const showView = () => {
     $$("#c-view button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === view));
     $$(".c-pane").forEach((el) => el.hidden = el.id !== "c-pane-" + view);
@@ -506,7 +561,7 @@ function editClient(pk, section = null) {
       if (el.innerHTML !== html) el.innerHTML = html;
     });
   };
-  api("GET", "rule-traffic/" + encodeURIComponent(pk)).then((r) => {
+  if (!group) api("GET", "rule-traffic/" + encodeURIComponent(pk)).then((r) => {
     ruleAt = r.assign || {};
     if (r.state === "ok") ruleTr = r.rules || {};
     fillOwn();
@@ -527,7 +582,7 @@ function editClient(pk, section = null) {
     fillOwn();
   };
   $$("#c-mode button").forEach((b) => b.onclick = () => { draft.rules_mode = b.dataset.v; drawMode(); });
-  drawMode();
+  if (!group) drawMode();
   showView();
 
   $("#c-save").onclick = async () => {
@@ -535,6 +590,8 @@ function editClient(pk, section = null) {
     try {
       const name = $("#c-name").value.trim();
       if (name && name !== c.name) await api("PUT", "users/" + encodeURIComponent(pk), { name });
+      const dns = $("#c-dns").value.trim();
+      if (dns !== (c.dns || []).join(", ")) await api("PUT", "client-dns/" + encodeURIComponent(pk), { dns });
       const exp = $("#c-exp").value ? Math.floor(new Date($("#c-exp").value + "T23:59:59").getTime() / 1000) : null;
       const q = $("#c-quota").value.trim();
       const per = $("#c-period").value;
@@ -546,9 +603,10 @@ function editClient(pk, section = null) {
           rate_down: rd || null, rate_up: ru || null });
         if (r.enabled) toast(t("toast.client_enabled"));
       }
-      await api("PUT", "clients/" + encodeURIComponent(pk), {
-        outbound: $("#c-out").value, rules_mode: draft.rules_mode,
-        rules: draft.rules_mode === "custom" ? draft.rules : [], note: $("#c-note").value.trim() });
+      const note = $("#c-note").value.trim();
+      const policy = group ? { note } : { outbound: $("#c-out").value, rules_mode: draft.rules_mode,
+        rules: draft.rules_mode === "custom" ? draft.rules : [], note };
+      await api("PUT", "clients/" + encodeURIComponent(pk), policy);
       newLists.length = 0;                       // сохранены вместе с правилами клиента
       closeModal(); toast(t("toast.saved_applying")); refresh();
     } catch (e) { toast(e.message, true); markField(e, document.querySelector("dialog[open]")); }

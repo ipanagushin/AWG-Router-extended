@@ -121,7 +121,7 @@ class PanelPortTest(unittest.TestCase):
         with open(answers_file, "w") as f:
             f.write("".join(a + "\n" for a in answers))
         stubs = textwrap.dedent(f"""\
-            ENV_FILE="{self.envfile}"; RECONF={reconf}
+            ENV_FILE="{self.envfile}"; PANEL_RECONF={reconf}; PANEL_ONLY={int(bool(env_port) and not reconf)}
             envget() {{ [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }}
             random_port() {{ echo 7777; }}
             die() {{ echo "DIE $1"; exit 1; }}
@@ -170,9 +170,9 @@ class PanelPortTest(unittest.TestCase):
         r, port = self.choose(["5000"], env_port="4821", reconf=1)
         self.assertEqual(port, "5000")
 
-    def test_old_8080_still_moves_without_asking_on_update(self):
+    def test_existing_8080_port_is_preserved_on_update(self):
         r, port = self.choose([], env_port="8080")
-        self.assertEqual(port, "7777")
+        self.assertEqual(port, "8080")
         self.assertNotIn("Panel port [", r.stdout)
 
 

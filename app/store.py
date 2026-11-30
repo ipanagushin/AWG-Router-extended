@@ -361,6 +361,28 @@ class Store:
 
     # --- вспомогательные ---------------------------------------------------
     @staticmethod
+    def can_add_client(state: dict, account: str) -> bool:
+        return any(u.get("owner") == account and u.get("verified") and u.get("enabled", True)
+                   for u in state["upstreams"])
+
+    @staticmethod
+    def group_primary_exits(state: dict) -> dict[str, dict]:
+        accounts = state.get("panel_accounts", {})
+        primary = {}
+        for u in state.get("upstreams", []):
+            if owner := u.get("owner"):
+                if owner not in primary or u["id"] == accounts.get(owner, {}).get("primary_exit"):
+                    primary[owner] = u
+        return primary
+
+    @staticmethod
+    def group_default_rates(state: dict, primary: dict | None = None) -> dict[str, dict]:
+        primary = Store.group_primary_exits(state) if primary is None else primary
+        sources = {name: a["last_rates"] for name, a in state.get("panel_accounts", {}).items() if a.get("last_rates")}
+        sources.update(primary)
+        return {name: {k: u[k] for k in ("rate_down", "rate_up") if u.get(k)} for name, u in sources.items()}
+
+    @staticmethod
     def upstream(state: dict, uid: str) -> dict | None:
         return next((u for u in state["upstreams"] if u["id"] == uid), None)
 

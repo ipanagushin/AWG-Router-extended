@@ -109,6 +109,7 @@ function bindTelegram() {
 
 /* ======================================================= вход по коду (2FA) */
 function viewSecurity() {
+  const group = groupAdmin();
   const on = !!(S.security && S.security.totp);
   const hours = (S.security && S.security.session_hours) || 4;
   return `
@@ -121,11 +122,11 @@ function viewSecurity() {
       </div>
       <p class="muted small" style="margin-top:0">${esc(t(on ? "sec.on_hint" : "sec.off_hint"))}</p>
       <div class="actions"><button class="btn sm ${on ? "" : "primary"}" id="totp-btn">${esc(t(on ? "sec.disable" : "sec.enable"))}</button></div>
-      ${on ? `<p class="muted small" style="margin:12px 0 0">${th("sec.lost", { cmd: `<bdi class="mono">awg-router 2fa-off</bdi>` })}</p>` : ""}
-      <div class="manage-row" style="margin-top:16px">
+      ${on ? `<p class="muted small" style="margin:12px 0 0">${group ? esc(t("acc.totp_lost")) : th("sec.lost", { cmd: `<bdi class="mono">awg-router 2fa-off</bdi>` })}</p>` : ""}
+      ${group ? "" : `<div class="manage-row" style="margin-top:16px">
         <div><b>${esc(t("pw.title"))}</b><div class="small muted">${th("pw.hint", { cmd: `<bdi class="mono">awg-router password</bdi>` })}</div></div>
         <button class="btn sm" id="pw-btn" style="flex:none">${esc(t("pw.change"))}</button>
-      </div>
+      </div>`}
     </div>
   </section>`;
 }
@@ -136,7 +137,81 @@ function codeField(id, label) {
 function bindSecurity() {
   const on = !!(S.security && S.security.totp);
   $("#totp-btn").onclick = on ? totpDisable : totpEnable;
-  $("#pw-btn").onclick = changePassword;
+  const password = $("#pw-btn");
+  if (password) password.onclick = changePassword;
+}
+bind.security = bindSecurity;
+/* ====================================================== администраторы групп */
+function viewAccounts() {
+  const rows = S.accounts.map(({ username, enabled, totp }) => {
+    const name = esc(username);
+    return `<li class="manage-row account-row">
+      <div><b id="account-user-${name}"><bdi>${name}</bdi></b>${totp ? ` <span class="tag">2FA</span>` : ""}
+        <div class="state small"><span class="dot ${enabled ? "ok" : ""}"></span>${esc(t(enabled ? "acc.enabled" : "acc.disabled"))}</div></div>
+      <div class="actions">
+        <button class="btn sm" data-account-reset="${name}" aria-describedby="account-user-${name}">${esc(t("pw.change"))}</button>
+        ${totp ? `<button class="btn sm" data-account-reset-totp="${name}" aria-describedby="account-user-${name}">${esc(t("acc.totp_reset"))}</button>` : ""}
+        <button class="btn sm ${enabled ? "danger" : ""}" id="account-toggle-${name}" data-enabled="${enabled}" data-account-toggle="${name}" aria-describedby="account-user-${name}">${esc(t(enabled ? "acc.disable" : "acc.enable"))}</button>
+      </div></li>`;
+  }).join("");
+  return `<section class="section">
+    <div class="section-head"><h2>${esc(t("acc.title"))}</h2><button class="btn primary" id="add-account">${esc(t("acc.add"))}</button></div>
+    ${rows ? `<ul class="panel account-list" role="list">${rows}</ul>` : `<div class="panel empty">${esc(t("acc.empty"))}</div>`}
+  </section>`;
+}
+bind.accounts = () => {
+  $("#add-account").onclick = () => showAccountForm();
+  $$("[data-account-reset]").forEach((button) => button.onclick = () => showAccountForm(button.dataset.accountReset));
+  $$("[data-account-reset-totp]").forEach((button) => button.onclick = async () => {
+    const username = button.dataset.accountResetTotp;
+    if (!confirm(t("acc.totp_reset_confirm", { name: username }))) return;
+    button.disabled = true;
+    try {
+      await api("PUT", "accounts/" + username, { reset_totp: true });
+      toast(t("sec.disabled_toast"));
+      await refresh();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message, true);
+    } finally { button.disabled = false; }
+  });
+  $$("[data-account-toggle]").forEach((button) => button.onclick = async () => {
+    const username = button.dataset.accountToggle;
+    button.disabled = true;
+    try {
+      await api("PUT", "accounts/" + username, { enabled: button.dataset.enabled !== "true" });
+      await refresh();
+      if (tab === "accounts" && document.activeElement === document.body) document.getElementById(button.id)?.focus();
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message, true);
+    } finally { button.disabled = false; }
+  });
+};
+function showAccountForm(username = "") {
+  openModal(t(username ? "pw.change" : "acc.add"), `<form id="account-form">
+    ${username ? `<p class="muted small" style="margin-top:0"><bdi>${esc(username)}</bdi></p>` :
+      `<label class="field"><span>${esc(t("acc.username"))}</span><input name="username" data-field="username" type="text" maxlength="32" autocomplete="off" autocapitalize="none" dir="ltr" required></label>`}
+    <label class="field"><span>${esc(t("login.password"))}</span><input name="password" data-field="password" type="password" autocomplete="new-password" maxlength="128" required></label>
+    </form>`, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button>
+    <button class="btn primary" type="submit" form="account-form" id="account-submit">${esc(t(username ? "btn.save" : "btn.add"))}</button>`);
+  const form = $("#account-form"), submit = $("#account-submit");
+  $("input", form).focus();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    const data = Object.fromEntries(new FormData(form));
+    if (!username) data.username = data.username.trim();
+    submit.disabled = true;
+    try {
+      await (username ? api("PUT", "accounts/" + username, data) : api("POST", "accounts", data));
+      if (form.isConnected && $("#modal").open) closeModal();
+      if (username) toast(t("pw.done"));
+      else await refresh();
+    } catch (e) {
+      if (!(e instanceof AuthError)) {
+        toast(e.message, true);
+        markField(e, form);
+      }
+    } finally { submit.disabled = false; }
+  };
 }
 function changePassword() {
   const f = (id, key, ac) => `<label class="field"><span>${esc(t(key))}</span><input type="password" id="${id}" autocomplete="${ac}" maxlength="128"></label>`;
@@ -270,25 +345,31 @@ function showRestore(b) {
   };
 }
 function modalAction(btnId, inputId, fn) {
+  const button = $("#" + btnId), input = $("#" + inputId);
   const go = async () => {
-    const code = codeDigits($("#" + inputId).value);
-    if (code.length !== 6) { $("#" + inputId).focus(); return; }
-    $("#" + btnId).disabled = true;
+    if (button.disabled) return;
+    const code = codeDigits(input.value);
+    if (code.length !== 6) { input.focus(); return; }
+    button.disabled = true;
     try { await fn(code); }
     catch (e) {
       if (!(e instanceof AuthError)) toast(e.message, true);
-      $("#" + btnId).disabled = false;
+      button.disabled = false;
       if (e.keepCode) return;          // ошибка не в коде (пароль): код ещё годен, фокус уже где нужно
-      $("#" + inputId).value = ""; $("#" + inputId).focus();
+      input.value = ""; input.focus();
     }
   };
-  $("#" + btnId).onclick = go;
-  $("#" + inputId).onkeydown = (e) => { if (e.key === "Enter") go(); };
-  $("#" + inputId).focus();
+  button.onclick = go;
+  input.onkeydown = (e) => { if (e.key === "Enter") go(); };
+  input.focus();
 }
 async function totpEnable() {
+  const trigger = $("#totp-btn");
+  trigger.disabled = true;
   let r;
   try { r = await api("POST", "totp/setup", {}); } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); return; }
+  finally { trigger.disabled = false; }
+  if (!trigger.isConnected) return;
   const key = r.secret.replace(/(.{4})/g, "$1 ").trim();
   openModal(t("sec.enable_title"), `
     <p style="margin-top:0">${esc(t("sec.off_hint"))}</p>
@@ -306,12 +387,13 @@ async function totpEnable() {
     </div>`,
   `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="totp-ok">${esc(t("sec.enable"))}</button>`);
   $("#totp-copy").onclick = () => copyText(r.secret);
-  $("#totp-pw").onkeydown = (e) => { if (e.key === "Enter") $("#totp-ok").click(); };
+  const passwordInput = $("#totp-pw");
+  passwordInput.onkeydown = (e) => { if (e.key === "Enter") $("#totp-ok").click(); };
   // ошибка пароля: введённый код не стирается (сервер его ещё не принял), курсор — в поле пароля
-  const pwError = (e) => { e.keepCode = true; $("#totp-pw").value = ""; setTimeout(() => $("#totp-pw").focus()); return e; };
+  const pwError = (e) => { e.keepCode = true; passwordInput.value = ""; setTimeout(() => passwordInput.focus()); return e; };
   modalAction("totp-ok", "totp-code", async (code) => {
     // включение 2FA — с паролем панели: чужая открытая сессия не должна закрыть владельцу вход своим кодом
-    const password = $("#totp-pw").value;
+    const password = passwordInput.value;
     if (!password) throw pwError(new Error(t("sec.need_password")));
     try { await api("POST", "totp/enable", { code, password }); }
     catch (e) { throw e.key === "err.wrong_password" ? pwError(e) : e; }

@@ -5,8 +5,10 @@
 function viewSystem() {
   const tg = S.target;
   const P = S.panel || {}, T = P.tls || {};
+  const accessLabel = P.access === "ssh" ? "sy.access_ssh" : P.access === "proxy" ? "sy.access_proxy" : "sy.access_public";
   const pub = P.access !== "ssh" && (T.mode === "letsencrypt" || T.mode === "selfsigned");
   const tlsLine = P.access === "ssh" ? t("sy.tls_ssh")
+    : P.access === "proxy" ? t("sy.tls_proxy")
     : T.busy ? t("sy.tls_busy")
     : T.active === "letsencrypt" ? t(T.challenge === "cloudflare" ? "sy.tls_le_cf" : "sy.tls_le", { date: fmtTime(T.expires) })
     : T.active === "custom" ? t("sy.tls_custom", { date: fmtTime(T.expires) })
@@ -21,7 +23,7 @@ function viewSystem() {
     <div class="panel panel-pad">
       <div class="kv">
         <div><span>${esc(t("sy.url"))}</span><b><bdi>${esc(P.url || "—")}</bdi></b></div>
-        <div><span>${esc(t("sy.access_mode"))}</span><b>${esc(t(P.access === "ssh" ? "sy.access_ssh" : "sy.access_public"))}</b></div>
+        <div><span>${esc(t("sy.access_mode"))}</span><b>${esc(t(accessLabel))}</b></div>
         <div><span>${esc(t("sy.cert"))}</span><b>${esc(tlsLine)}</b></div>
         ${pub && W && T.source === "letsencrypt" && T.challenge !== "cloudflare" ? `<div><span>${esc(t("sy.tls_web"))}</span><b style="word-break:normal">${esc(webLine)}</b>${W.file ? `<span class="muted small" dir="ltr" style="display:block;overflow-wrap:anywhere">${esc(W.file)}</span>` : ""}</div>` : ""}
         <div><span>${esc(t("sy.version"))}</span><b>${esc((S.version || {}).current || "—")}</b></div>
@@ -117,7 +119,7 @@ bind.system = () => {
   bindSecurity();
   bindBackup();
   $("#reapply").onclick = async () => { await api("POST", "reapply", {}); toast(t("toast.applying")); setTimeout(refresh, 1500); };
-  $("#logout").onclick = async () => { await api("POST", "logout", {}); showLogin(); };
+  $("#logout").onclick = signOut;
   $("#load-debug").onclick = async () => {
     try {
       const d = await api("GET", "debug");

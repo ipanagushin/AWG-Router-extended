@@ -50,7 +50,8 @@ class ResolveTest(unittest.TestCase):
     def test_ip_is_not_resolved(self):
         with mock.patch("socket.getaddrinfo", side_effect=AssertionError("DNS не нужен")):
             self.assertEqual(awgconf.resolve_host("203.0.113.5"), "203.0.113.5")
-            self.assertEqual(awgconf.resolve_host("2001:db8::1"), "2001:db8::1")
+            with self.assertRaises(awgconf.ConfigError):
+                awgconf.resolve_host("2001:db8::1")
 
     def test_domain_prefers_ipv4(self):
         def gai(host, port, fam, typ):
@@ -58,13 +59,14 @@ class ResolveTest(unittest.TestCase):
         with mock.patch("socket.getaddrinfo", side_effect=gai):
             self.assertEqual(awgconf.resolve_host("relay.example.com"), "203.0.113.7")
 
-    def test_ipv6_fallback(self):
+    def test_aaaa_only_domain_is_rejected(self):
         def gai(host, port, fam, typ):
             if fam == socket.AF_INET:
                 raise socket.gaierror(-2, "no A")
             return answer("2001:db8::7", fam)
         with mock.patch("socket.getaddrinfo", side_effect=gai):
-            self.assertEqual(awgconf.resolve_host("relay.example.com"), "2001:db8::7")
+            with self.assertRaises(awgconf.ConfigError):
+                awgconf.resolve_host("relay.example.com")
 
     def test_failure_is_a_message(self):
         with mock.patch("socket.getaddrinfo", side_effect=socket.gaierror(-2, "unknown")):
@@ -100,10 +102,10 @@ class SetconfTest(unittest.TestCase):
         self.assertEqual(pc.endpoint, "relay.example.com:30070")
         self.assertIn("relay.example.com", pc.setconf)
 
-    def test_ipv6_in_brackets(self):
-        pc = awgconf.parse_upstream(conf("relay.example.com:30070"))
-        with mock.patch("socket.getaddrinfo", side_effect=[socket.gaierror(-2, "x"), answer("2001:db8::7", socket.AF_INET6)]):
-            self.assertIn("Endpoint = [2001:db8::7]:30070\n", resolved(pc))
+    def test_ipv6_in_brackets_is_rejected(self):
+        with self.assertRaises(awgconf.ConfigError):
+            awgconf.parse_upstream(conf("[2001:db8::7]:30070"))
+
 
     def test_ip_endpoint_unchanged(self):
         pc = awgconf.parse_upstream(conf("203.0.113.5:51820"))
@@ -575,7 +577,7 @@ class DetectHostTest(unittest.TestCase):
 
 
 class BotStatusTest(unittest.TestCase):
-    """Экран бота «Сервер › Состояние»: IPv4 и IPv6 без голого прочерка, строка DNS на сервере."""
+    """Экран бота «Сервер › Состояние»: IPv4 без голого прочерка, строка DNS на сервере."""
 
     def screen(self, **host):
         b = tgbot.Bot.__new__(tgbot.Bot)
@@ -591,9 +593,9 @@ class BotStatusTest(unittest.TestCase):
         return b._show.call_args.args[1]
 
     def test_addresses(self):
-        t = self.screen(v4="198.51.100.7", v4_state="ok", v6=None)
+        t = self.screen(v4="198.51.100.7", v4_state="ok", v6="2001:db8::5")
         self.assertIn("IPv4: <code>198.51.100.7</code>", t)
-        self.assertIn("IPv6: на сервере нет", t)
+        self.assertNotIn("IPv6:", t)
         self.assertIn("определяется", self.screen(v4=None, v4_state="pending"))
         self.assertIn("не определён", self.screen(v4=None, v4_state="failed"))
         for t in (self.screen(v4=None, v4_state="failed"), self.screen(v4=None, v6=None)):

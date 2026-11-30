@@ -30,7 +30,7 @@ from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
 from .diag import DiagMixin
 from .dns import DnsMixin
 from .routes import RoutesMixin
-from .server import ServerMixin
+from .server import ServerMixin, V6_TABLE
 from .sni import SniMixin
 from .speed import SpeedMixin
 from .tunnels import TunnelsMixin
@@ -129,6 +129,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._rr_busy: set[str] = set()          # выходы, у которых сейчас заново разбирается имя
         self._up_fail: dict[str, dict] = {}     # uid → {"n", "next", "sig", "err"}: неудачные запуски
         self.balancer = balance.Balancer()      # скорости выходов и распределение клиентов
+        self.group_balancer = balance.GroupBalancer()
+        self._group_probe_slots = threading.BoundedSemaphore(16)
         self.bal: dict[str, str] = {}           # балансировка: клиент → id выхода (пусто — выключена)
         self.bal_new: str | None = None         # выход для нового клиента (ещё не в self.bal)
         self.bal_nums: set[int] = set()         # номера рабочих выходов балансировки
@@ -419,6 +421,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.target_error = Msg("sys.host_no_server")
                 self.clients = []
                 return
+            try:
+                self._sync_v6(t)
+            except Exception:  # noqa: BLE001
+                log.exception("ipv6 table")
             if self._watch_server(t):
                 # сервер только что перезапущен: у контейнера новый PID, а интерфейс поднимается не сразу —
                 # этот проход не применяет ничего к старой цели, следующий (RECONCILE_INTERVAL) найдёт новую
@@ -497,10 +503,13 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._sync_rules(t, add_only=True)
             self._update_health(t, st)
             try:
+                self._update_group_health(t, st)
+                self._verify_owned_exits(st)
                 self._balance(st)
             except Exception:  # noqa: BLE001
                 log.exception("balance")
                 self.bal, self.bal_new, self.bal_nums = {}, None, set()
+                self.group_bal = {}
             try:
                 sniff = self._sync_sni(t, st)
             except Exception as e:  # noqa: BLE001
@@ -574,10 +583,6 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._save_hold(t, st)
             self._sync_rules(t)
             try:
-                self._sync_v6(t)
-            except Exception:  # noqa: BLE001
-                log.exception("ipv6 table")
-            try:
                 self._sync_shaping(t, st)
             except Exception as e:  # noqa: BLE001
                 log.exception("shaping")
@@ -615,21 +620,24 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         if getattr(self, "_srv_up", True):
             self._settle = None
 
-    def teardown(self) -> None:
-        """Полностью убирает следы панели (как будто её не было)."""
+    def teardown(self, *, keep_ipv4_only: bool = False) -> None:
+        """Убирает правила панели. При остановке сохраняет ограничение AWG на IPv4."""
         with self.lock:
             t = self.target
             self._stop_all()
             self._stop_sni()
             self._stop_dns()
+            if not keep_ipv4_only and not config.DRY_RUN:
+                self._sync_docker_v6(())
             if t:
                 self._clear_shaping(t)
                 self._drop_hold(t)
                 t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.ACCT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.RACCT_TABLE], check=False)   # учёт по правилам (1.24.0)
-                t.ns(["nft", "delete", "table", "ip6", "awgr6"], check=False)      # server.V6_TABLE
-                self._v6_key = None
+                if not keep_ipv4_only:
+                    t.ns(["nft", "delete", "table", "ip6", V6_TABLE], check=False)
+                    self._v6_key = None
                 self._input_rule(t, "del")
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
                 self._acct_key = None
@@ -652,7 +660,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.traffic.save()
         st = self.store.snapshot()
         if st["settings"].get("on_stop") == "restore":
-            self.teardown()
+            self.teardown(keep_ipv4_only=True)
         else:
             with self.lock:
                 self._stop_all()

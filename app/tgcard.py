@@ -25,7 +25,7 @@ MAGIC = b"AWGRATLAS1\n"
 
 W = 1280                   # ширина картинки: столько Telegram и хранит, мельче на телефоне — буквы мельче
 MENU_H = 800
-STATUS_H = 1150
+STATUS_H = 1058
 PAD_X = 88
 PAD_Y = 64
 ROW_H = 92                 # строка: 2 точки линии сверху и 90 под текст
@@ -497,7 +497,7 @@ def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
 
 def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     """«Состояние» без строки «Хост». d: ok, version, latest, awg, engine ("kernel", версия) | ("go",) | None,
-    v4, v4_state, v6, dns (None — выключен; state, listen, encrypt, queries, cached, upstream_error), uptime (с),
+    v4, v4_state, dns (None — выключен; state, listen, encrypt, queries, cached, upstream_error), uptime (с),
     memory (занято, всего в байтах — уже (число, ключ) у каждого), online, total, month (число, ключ)."""
     p = Painter(atlas or Atlas(), lang, STATUS_H)
     p.logo("status", PAD_X, PAD_Y + 4)
@@ -537,9 +537,6 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     else:
         v4 = sval([_p(tx, "ps_v4_fail" if d.get("v4_state") == "failed" else "ps_v4_wait")], GRAY)
     rows.append(("globe", "ps_v4", v4, None))
-    v6 = p.fit(_ascii(d["v6"]), SHOST_STYLES, room("ps_v6")) if d.get("v6") else \
-        [Seg("sof", GRAY, [_p(tx, "ps_v6_none")])]
-    rows.append(("globe", "ps_v6", v6, None))
     dns, dsub = d.get("dns"), None
     if not dns:
         dval = sval([_p(tx, "ps_dns_off")], GRAY)

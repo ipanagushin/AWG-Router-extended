@@ -103,6 +103,9 @@ class FetchCodeTest(unittest.TestCase):
         self.addCleanup(shutil.rmtree, self.tmp)
         src = os.path.join(self.tmp, "src", "awg-router")
         os.makedirs(src)
+        os.makedirs(os.path.join(src, "app"))
+        for name in ("install.sh", "Dockerfile", "docker-compose.yml"):
+            open(os.path.join(src, name), "w").close()
         with open(os.path.join(src, "marker"), "w") as f:
             f.write("ok")
         self.tgz = os.path.join(self.tmp, "good.tgz")

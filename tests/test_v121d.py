@@ -4,6 +4,7 @@
 python3 -m unittest discover tests
 """
 import os
+import socket
 import sys
 import tempfile
 import unittest
@@ -106,13 +107,13 @@ class KernelI1Test(unittest.TestCase):
 # ------------------------------------------------------------------ дополнительные адреса (#37)
 class ExtraHostsParseTest(unittest.TestCase):
     def test_parse(self):
-        self.assertEqual(users.parse_extra_hosts("203.0.113.20, VPN2.example.com\n[2001:db8::5] 203.0.113.20"),
-                         ["203.0.113.20", "vpn2.example.com", "2001:db8::5"])
+        self.assertEqual(users.parse_extra_hosts("203.0.113.20, VPN2.example.com\n203.0.113.20"),
+                         ["203.0.113.20", "vpn2.example.com"])
         self.assertEqual(users.parse_extra_hosts(["198.51.100.1", " "]), ["198.51.100.1"])
         self.assertEqual(users.parse_extra_hosts(""), [])
 
     def test_bad(self):
-        for v in ("bad host", "-x.example.com", "a..b", "localhost", "1.2.3.4:51820", None, 5, [1], {"a": 1}):
+        for v in ("bad host", "-x.example.com", "a..b", "localhost", "[2001:db8::5]", "1.2.3.4:51820", None, 5, [1], {"a": 1}):
             with self.assertRaises(users.UserError, msg=repr(v)):
                 users.parse_extra_hosts(v)
         with self.assertRaises(users.UserError):
@@ -143,16 +144,22 @@ class ClientHostTest(unittest.TestCase):
         self.assertEqual(st["hosts"]["choices"][-2:], ["198.51.100.20", "vpn2.example.com"])
         default = self.endpoint(self.pk)
         clients.put_client_host(Req({"host": "vpn2.example.com"}), self.pk)
-        self.assertTrue(self.endpoint(self.pk).startswith("vpn2.example.com:"), self.endpoint(self.pk))
+        with mock.patch("socket.getaddrinfo", return_value=[
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.51.100.20", 0))
+        ]) as lookup:
+            self.assertTrue(self.endpoint(self.pk).startswith("198.51.100.20:"))
+        lookup.assert_called_once_with("vpn2.example.com", None, socket.AF_INET, socket.SOCK_STREAM)
         c = next(x for x in state.get_state(None)["clients"] if x["public_key"] == self.pk)
         self.assertEqual(c["host"], "vpn2.example.com")
         clients.put_client_host(Req({"host": ""}), self.pk)                      # снова как у всех
         self.assertEqual(self.endpoint(self.pk), default)
 
-    def test_ipv6_in_brackets(self):
-        server.put_server(Req({"extra_hosts": ["2001:db8::5"]}))
-        clients.put_client_host(Req({"host": "2001:db8::5"}), self.pk)
-        self.assertTrue(self.endpoint(self.pk).startswith("[2001:db8::5]:"), self.endpoint(self.pk))
+    def test_legacy_ipv6_client_host_falls_back(self):
+        endpoint = self.endpoint(self.pk)
+        panel.store.mutate(lambda st: st["chost"].update({self.pk: "2001:db8::5"}))
+        self.assertEqual(self.endpoint(self.pk), endpoint)
+        self.assertEqual(code(server.put_server, Req({"extra_hosts": ["2001:db8::5"]})), 400)
+        self.assertEqual(code(clients.put_client_host, Req({"host": "2001:db8::5"}), self.pk), 400)
 
     def test_bad_values(self):
         server.put_server(Req({"extra_hosts": "198.51.100.20"}))
@@ -174,8 +181,16 @@ class ClientHostTest(unittest.TestCase):
     def test_domain_for_everyone(self):
         """Домен из дополнительных можно выбрать и «для всех»; произвольный домен — нет (только IP)."""
         server.put_server(Req({"extra_hosts": "vpn2.example.com", "client_host": "vpn2.example.com"}))
-        self.assertTrue(self.endpoint(self.pk).startswith("vpn2.example.com:"))
+        with mock.patch("socket.getaddrinfo", return_value=[
+            (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("198.51.100.20", 0))
+        ]):
+            self.assertTrue(self.endpoint(self.pk).startswith("198.51.100.20:"))
         self.assertEqual(code(server.put_server, Req({"client_host": "other.example.com"})), 400)
+
+    def test_endpoint_without_ipv4_cannot_be_exported(self):
+        server.put_server(Req({"extra_hosts": "vpn6.example.com", "client_host": "vpn6.example.com"}))
+        with mock.patch("socket.getaddrinfo", side_effect=socket.gaierror("no A")), self.assertRaises(users.UserError):
+            self.endpoint(self.pk)
 
     def test_new_client_with_host_and_delete(self):
         server.put_server(Req({"extra_hosts": "198.51.100.20"}))

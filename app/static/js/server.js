@@ -107,7 +107,11 @@ function viewServer() {
         </div>
         <label class="field"><span>${esc(t("srv.public_host"))}</span><input type="text" data-field="public_host" id="s-host" dir="ltr" value="${esc(SRV.public_host)}" placeholder="203.0.113.10"><span class="hint">${esc(t("srv.public_host_hint"))}</span></label>
         <label class="field"><span>${esc(t("srv.extra_hosts"))}</span><input type="text" data-field="extra_hosts" id="s-extra" dir="ltr" placeholder="203.0.113.20, vpn2.example.com" value="${esc((SRV.extra_hosts || []).join(", "))}"><span class="hint">${esc(t("srv.extra_hosts_hint"))}</span></label>
-        <label class="field"><span>${esc(t("srv.client_host"))}</span><select data-field="client_host" id="s-ch">${clientHostOptions()}</select><span class="hint" id="s-ch-hint">${clientHostHint(SRV.client_host)}</span></label>
+        <div class="manage-row">
+          <div><b>${esc(t("srv.ingress_title"))}</b><div class="small muted"><bdi>${esc(SRV.ingress?.ips.join(", ") || t("srv.ingress_all"))}</bdi></div></div>
+          <button class="btn sm" id="s-ingress">${esc(t("btn.edit"))}</button>
+        </div>
+        <label class="field"><span>${esc(t("srv.client_host"))}</span><select data-field="client_host" id="s-ch">${clientHostOptions()}</select><span class="hint">${esc(t("srv.client_host_hint"))}</span></label>
         <div class="row2">
           <label class="field"><span>${esc(t("srv.port"))}</span><input type="number" data-field="port" id="s-port" min="1" max="65535" value="${SRV.port}"><span class="hint">${esc(t("srv.port_hint"))}</span></label>
           <label class="field"><span>${esc(t("srv.subnet"))}</span><input type="text" data-field="address" id="s-addr" dir="ltr" value="${esc(SRV.address)}" ${SRV.subnet_locked ? "disabled" : ""}><span class="hint">${esc(t(SRV.subnet_lock === "container" ? "srv.subnet_container_hint" : SRV.subnet_locked ? "srv.subnet_locked_hint" : "srv.subnet_hint"))}</span></label>
@@ -380,24 +384,20 @@ function sigTemplate(d) {
       <option value="" ${cur ? "" : "selected"} disabled>${esc(t("cps.custom"))}</option></select>
     <span class="hint">${esc(t("srv.cps_template_hint"))}</span></label>`;
 }
-/* Адрес сервера в конфигах клиентов: внешний адрес или найденный IPv4/IPv6 */
+/* Адрес сервера в конфигах клиентов: внешний адрес или найденный IPv4 */
 function clientHostOptions() {
+  const selected = SRV.ingress?.ips || [];
   const A = SRV.addrs || {}, cur = SRV.client_host || "";
+  if (selected.length) {
+    const main = selected.includes(SRV.public_host) ? SRV.public_host : selected[0];
+    const opts = [["", t("srv.ch_main", { v: main })], ...selected.map((ip) => [ip, ip])];
+    return opts.map(([v, label]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`).join("");
+  }
   const opts = [["", t("srv.ch_main", { v: SRV.public_host || "—" })]];
   if (A.v4 && A.v4 !== SRV.public_host) opts.push([A.v4, "IPv4 · " + A.v4]);
-  (A.v6 || []).forEach((ip) => { if (ip !== SRV.public_host) opts.push([ip, "IPv6 · " + ip]); });
   (SRV.extra_hosts || []).forEach((h) => { if (h !== SRV.public_host && !opts.some(([v]) => v === h)) opts.push([h, t("srv.ch_extra", { v: h })]); });
-  if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, (cur.includes(":") ? "IPv6 · " : "IPv4 · ") + cur]);
+  if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
   return opts.map(([v, label]) => `<option value="${esc(v)}" ${v === cur ? "selected" : ""}>${esc(label)}</option>`).join("");
-}
-function clientHostHint(val) {
-  const A = SRV.addrs || {}, v6 = A.v6 || [];
-  const host = val || SRV.public_host || "";
-  const out = [esc(t("srv.client_host_hint"))];
-  if (val && val.includes(":") && !v6.includes(val)) out.push(`<span class="warn-text">${esc(t("srv.client_host_gone"))}</span>`);
-  if (host.includes(":") && !A.v6_listen) out.push(`<span class="warn-text">${esc(t("srv.v6_not_listening", { port: SRV.port }))}</span>`);
-  if (!v6.length) out.push(esc(t("srv.no_v6")));
-  return out.join(" ");
 }
 function srvDirty() {
   if (!SRV || !srvDraft) return false;
@@ -426,6 +426,33 @@ async function loadServer() {
   srvDraft = null;
   if (tab === "server") render();
 }
+function ingressModal() {
+  const data = SRV.ingress || { ips: [], choices: [] };
+  const choices = [...new Set([...data.choices, ...data.ips])];
+  openModal(t("srv.ingress_title"), `
+    <p class="muted small">${esc(t("srv.ingress_hint"))}</p>
+    <label class="check"><input type="checkbox" id="i-all" ${data.ips.length ? "" : "checked"}><span>${esc(t("srv.ingress_all"))}</span></label>
+    <div id="i-choices">${choices.map((ip) => `<label class="check"><input type="checkbox" value="${esc(ip)}" ${(!data.ips.length || data.ips.includes(ip)) ? "checked" : ""}><bdi>${esc(ip)}</bdi></label>`).join("")}</div>`,
+  `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="i-save">${esc(t("btn.save"))}</button>`);
+  const all = $("#i-all"), options = $$("#i-choices input"), save = $("#i-save");
+  all.onchange = () => options.forEach((el) => { el.disabled = all.checked; });
+  all.onchange();
+  save.onclick = async () => {
+    const ips = all.checked ? [] : options.filter((el) => el.checked).map((el) => el.value);
+    if (!all.checked && !ips.length) return toast(t("srv.ingress_bad_ip"), true);
+    if (ips.length === data.ips.length && ips.every((ip, i) => ip === data.ips[i])) return closeModal();
+    if (SRV.kind === "container" && !confirm(t("srv.confirm_restart"))) return;
+    save.disabled = true;
+    try {
+      const saved = await api("PUT", "server/ingress", { ips });
+      data.ips = saved.ips;
+      closeModal();
+      toast(t("toast.settings_saved"));
+      await refresh();
+      if (tab === "server") render();
+    } catch (e) { toast(e.message, true); save.disabled = false; }
+  };
+}
 bind.server = () => {
   const retry = $("#s-retry");
   if (retry) retry.onclick = () => { SRV = null; render(); };
@@ -449,6 +476,7 @@ bind.server = () => {
     flashBar($("#s-bar"));
     return true;
   };
+  $("#s-ingress").onclick = () => { if (!srvKeepTyped()) ingressModal(); };
   $("#sh-save").onclick = async () => {
     if (saveFirst()) return;
     const b = $("#sh-save"); b.disabled = true;
@@ -480,7 +508,7 @@ bind.server = () => {
     syncTpl(); showBar();
   };
   const ch = $("#s-ch");
-  if (ch) ch.onchange = () => { $("#s-ch-hint").innerHTML = clientHostHint(ch.value); showBar(); };
+  if (ch) ch.onchange = showBar;
   showBar();
   $("#s-restart").onclick = async () => {
     if (saveFirst() || !confirm(t("srv.restart_confirm"))) return;

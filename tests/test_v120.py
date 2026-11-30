@@ -75,46 +75,12 @@ class SelfTestPathTest(unittest.TestCase):
         self.assertEqual(sorted(os.listdir(f"{root}{webroot}/.well-known")), ["acme-challenge"])
 
 
-class V6RouteTest(unittest.TestCase):
-    """Выход по IPv6 проверяет путь в сети сервера AWG, а не режим: у кого IPv6 в Docker включён, работает."""
-
-    def target(self, kind: str, rc: int):
-        calls = []
-        t = mock.Mock(kind=kind)
-        t.ns = lambda cmd, **kw: calls.append(cmd) or subprocess.CompletedProcess(cmd, rc, "", "")
-        return t, calls
-
-    def test_ipv4_not_checked(self):
-        t, calls = self.target("container", 2)
-        engine.Engine._v6_route(t, "203.0.113.7")
-        self.assertEqual(calls, [])
-
-    def test_no_route(self):
-        for kind, key in (("container", "sys.no_v6_container"), ("host", "sys.no_v6_route")):
-            t, calls = self.target(kind, 2)
-            with self.assertRaises(system.SysError) as cm:
-                engine.Engine._v6_route(t, "2001:db8::7")
-            self.assertEqual(cm.exception.msg.key, key)
-            self.assertEqual(cm.exception.msg.p, {"ip": "2001:db8::7"})
-            self.assertEqual(calls, [["ip", "-6", "route", "get", "2001:db8::7"]])
-
-    def test_route_ok(self):
-        t, _ = self.target("container", 0)
-        engine.Engine._v6_route(t, "2001:db8::7")
-
-
-class PanelV6Test(unittest.TestCase):
-    """Панель слушает и IPv6: «Внешний адрес сервера» может быть IPv6 — по нему открывается панель, на него
-    выписан сертификат и к нему подключаются клиенты, как и задумано у одного поля (issue #20)."""
-
-    def test_v6_public_host_accepted(self):
-        panel.engine.reconcile()            # демо-сервер AWG как цель
-        try:
+class PanelIPv4Test(unittest.TestCase):
+    def test_public_ipv6_host_is_rejected(self):
+        from app.users import UserError
+        panel.engine.reconcile()
+        with self.assertRaises(UserError):
             panel.engine.srv.update_server({"public_host": "[2001:db8::5]"})
-            self.assertEqual(panel.store.snapshot()["settings"]["public_host"], "2001:db8::5")
-            self.assertEqual(panel.panel_url().split("//", 1)[1].split("/", 1)[0][:14], "[2001:db8::5]:")
-        finally:
-            panel.engine.srv.update_server({"public_host": "203.0.113.5"})
 
     def test_client_key(self):
         self.assertEqual(web.client_key("203.0.113.5"), "203.0.113.5")
@@ -125,8 +91,7 @@ class PanelV6Test(unittest.TestCase):
         self.assertNotEqual(web.client_key("2001:db8:1:2::1"), web.client_key("2001:db8:1:3::1"))
         self.assertEqual(web.client_key("fe80::1%eth0"), "fe80::/64")
 
-    def test_listens_v4_and_v6(self):
-        """Один сокет на «все адреса» принимает IPv4 и IPv6; без IPv6 в ядре — только IPv4."""
+    def test_listens_only_on_ipv4(self):
         app = web.App()
 
         @app.get("/ping")
@@ -147,11 +112,9 @@ class PanelV6Test(unittest.TestCase):
                 finally:
                     c.close()
             self.assertEqual(get("127.0.0.1"), "127.0.0.1")
-            if srv.address_family == socket.AF_INET6:
-                self.assertEqual(get("::1"), "::/64")
-            else:
-                with self.assertRaises(OSError):
-                    socket.socket(socket.AF_INET6)         # уходит на IPv4 только без IPv6 в ядре
+            self.assertEqual(srv.address_family, socket.AF_INET)
+            with self.assertRaises(OSError):
+                get("::1")
         finally:
             srv.shutdown()
             srv.server_close()
@@ -273,20 +236,13 @@ class TwoAddressCertTest(unittest.TestCase):
         cert = os.path.join(tlsmgr.TLS_DIR, "self.crt")
         self.assertTrue(tlsmgr._san_matches(cert, "2001:db8::7") and tlsmgr._san_matches(cert, "203.0.113.7"))
 
-    def test_main_alt(self):
-        """Второй адрес — только если IPv6 в ходу: в «Внешнем адресе» или в «Адрес в конфигах»."""
-        st = panel.store.snapshot()["settings"]
-        def with_settings(**kw):
-            panel.store.mutate(lambda s: s["settings"].update(kw))
-            return panel._tls_alt()
-        try:
-            with mock.patch.object(config, "PUBLIC_HOST", "203.0.113.5"):
-                self.assertEqual(with_settings(public_host="2001:db8::5", client_host=""), ["203.0.113.5"])
-                self.assertEqual(with_settings(public_host="203.0.113.5", client_host="2001:db8::9"), ["2001:db8::9"])
-                self.assertEqual(with_settings(public_host="203.0.113.5", client_host=""), [])
-                self.assertEqual(with_settings(public_host="vpn.example.com", client_host="2001:db8::9"), [])
-        finally:
-            panel.store.mutate(lambda s: s["settings"].update({k: st.get(k, "") for k in ("public_host", "client_host")}))
+    def test_panel_uses_ipv4_instead_of_legacy_ipv6_host(self):
+        with mock.patch.object(config, "PUBLIC_HOST", "203.0.113.5"), \
+                mock.patch.object(tlsconf, "domain", return_value="2001:db8::5"), \
+                mock.patch.object(panel.store, "peek", side_effect=lambda fn: fn({
+                    "settings": {"public_host": "2001:db8::5", "client_host": "2001:db8::9"}
+                })):
+            self.assertEqual(panel.tls.names(), ["203.0.113.5"])
 
 
 class SysMonTest(unittest.TestCase):

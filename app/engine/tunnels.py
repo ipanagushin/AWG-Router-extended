@@ -10,13 +10,15 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, config, cps, limits, nftgen, socks, system, traffic
+from .. import awgconf, balance, config, cps, limits, nftgen, socks, system, traffic
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
 from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, log
+from .diag import PROBE
 
 SOCK_DIR = "/var/run/amneziawg"
+GROUP_PROBE_EVERY = 20
 RERESOLVE_AFTER = 30     # туннель с именем в Endpoint не отвечает столько секунд после запуска — разбираем заново
 RERESOLVE_EVERY = 60     # и потом не чаще, чем раз в столько секунд
 UP_PAUSES = (10, 30, 60, 120, 300)      # пауза перед новой попыткой запустить выход, с
@@ -138,7 +140,6 @@ class TunnelsMixin:
                     ip = awgconf.resolve_host(host)
                 except awgconf.ConfigError as e:
                     raise system.SysError(e.msg) from None
-            self._v6_route(t, ip)
             setconf = awgconf.setconf_for(pc, ip)
         r.engine = self.exit_engine()
         kernel_err = None       # awg setconf на модуле не прошёл: ошибка модуля или самого конфига
@@ -303,18 +304,6 @@ class TunnelsMixin:
             if not config.DRY_RUN:
                 os.remove(path)
 
-    @staticmethod
-    def _v6_route(t: system.Target, ip: str) -> None:
-        """Выход по адресу IPv6: есть ли до него путь в сети сервера AWG. У сети Docker контейнера
-        Amnezia по умолчанию IPv6 нет, и туннель без проверки висел бы «без связи» (issue #20).
-        Смотрим сам маршрут, а не режим: у кого IPv6 в Docker включён, выход работает."""
-        if ":" not in ip:
-            return
-        p = t.ns(["ip", "-6", "route", "get", ip], check=False, timeout=10)
-        if p.returncode != 0:
-            raise system.SysError(Msg("sys.no_v6_container" if t.kind == "container" else "sys.no_v6_route",
-                                      ip=ip))
-
     def _start_socks(self, t: system.Target, r: UpRT, u: dict, pc: awgconf.UpstreamConf) -> None:
         """hev-socks5-tunnel в сети сервера: создаёт TUN awgrN и отправляет всё из него в прокси."""
         if config.DRY_RUN:
@@ -330,7 +319,6 @@ class TunnelsMixin:
             ip = getattr(self, "_pre", {}).get(host) or socks.resolve(host)
         except socks.SocksError as e:
             raise system.SysError(e.msg) from None
-        self._v6_route(t, ip)
         r.socks_ip = ip
         path = os.path.join(RUN_DIR, f"{r.iface}.yml")      # в нём пароль прокси — только для root
         fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
@@ -401,6 +389,7 @@ class TunnelsMixin:
             try:
                 pc = self.parsed(u)
             except awgconf.ConfigError as e:
+                self._stop_up(uid)
                 self.health[uid] = {"state": "error", "error": e.msg}
                 continue
             h = _sha((pc.setconf if pc.kind == "awg" else pc.raw) + str(pc.mtu))
@@ -505,8 +494,8 @@ class TunnelsMixin:
                 self._socks_health(t, u, r, now, links)
                 continue
             if config.DRY_RUN and self._fake and r.iface not in self._fake.handshakes:
-                # в демо второй туннель «мёртвый», чтобы было видно резервирование
-                self._fake.handshakes[r.iface] = now - (900 if r.num == 2 else 20)
+                # второй общий выход в демо показывает отказ, выходы групп служат для проверки регистрации
+                self._fake.handshakes[r.iface] = now - (900 if r.num == 2 and not u.get("owner") else 20)
             peers = (dumps or {}).get(r.iface)
             if peers is None:                   # нет в общем ответе — спросить сам туннель, как раньше
                 p = t.ns(["awg", "show", r.iface, "dump"], check=False, timeout=10)
@@ -534,6 +523,60 @@ class TunnelsMixin:
                 "endpoint": peer["endpoint"] if peer else None,
                 "since": r.started,
             }
+
+    def _update_group_health(self, t: system.Target, st: dict) -> None:
+        if not st.get("panel_accounts") and not st.get("client_owners"):
+            return
+        options = st["routing"].get("balance") or {}
+        latency = options.get("group_latency", balance.GROUP_DEFAULTS["group_latency"])
+        samples = options.get("group_samples", balance.GROUP_DEFAULTS["group_samples"])
+        skip = set(options.get("skip") or [])
+        now = time.monotonic()
+        pending = []
+        for u in st["upstreams"]:
+            uid = u["id"]
+            r = self.rt.get(uid)
+            if not r or not u.get("enabled", True) or (uid in skip and not u.get("owner")):
+                continue
+            if config.DRY_RUN:
+                r.group_probes = (35,) * samples
+            r.group_quality = balance.group_quality(r.group_probes, r.group_quality, latency, samples)
+            self.health[uid].update(group_quality=r.group_quality,
+                                    group_latency_ms=r.group_probes[-1] if r.group_probes else None)
+            if not config.DRY_RUN and not r.group_probe_busy and now - r.group_probe_at >= GROUP_PROBE_EVERY:
+                pending.append((r.group_probe_at, uid, r))
+
+        def run(r):
+            try:
+                self._probe_group_exit(t, r)
+            finally:
+                self._group_probe_slots.release()
+
+        for _, uid, r in sorted(pending):
+            if not self._group_probe_slots.acquire(blocking=False):
+                break
+            r.group_probe_at = now
+            r.group_probe_busy = True
+            try:
+                threading.Thread(target=run, args=(r,), name=f"pool-check-{uid}", daemon=True).start()
+            except RuntimeError:
+                r.group_probe_busy = False
+                self._group_probe_slots.release()
+                log.warning("could not start pool check for %s", uid)
+
+    @staticmethod
+    def _probe_group_exit(t: system.Target, r: UpRT) -> None:
+        ms = None
+        try:
+            p = t.ns(["python3", PROBE, str(nftgen.mark_for(r.num)), "--health", r.iface], check=False, timeout=12)
+            if p.returncode == 0:
+                latency = json.loads(p.stdout).get("latency_ms")
+                ms = latency if type(latency) is int and latency >= 0 else None
+        except (OSError, ValueError, AttributeError, subprocess.SubprocessError, system.SysError):
+            pass
+        finally:
+            r.group_probes = (*r.group_probes, ms)[-balance.GROUP_RANGES["group_samples"][1]:]
+            r.group_probe_busy = False
 
     def _watch_connecting(self) -> None:
         """Поток: выходы AWG, которые только что запущены и ещё не ответили («подключается»). Их клиенты в блоке
@@ -588,13 +631,10 @@ class TunnelsMixin:
         def run():
             try:
                 ip = awgconf.resolve_host(host)
-                addr = f"[{ip}]:{port}" if ":" in ip else f"{ip}:{port}"
+                addr = f"{ip}:{port}"
                 cur = peer.get("endpoint")
                 if cur == addr or uid not in self.rt or self.rt[uid] is not r:
                     return
-                # имя стало указывать только на IPv6, а пути туда нет: адрес не меняем. Только журнал —
-                # проверка идёт раз в RERESOLVE_EVERY, событие с уведомлением повторялось бы каждую минуту
-                self._v6_route(t, ip)
                 t.ns(["awg", "set", r.iface, "peer", pc.peer_public_key, "endpoint", addr], timeout=15)
                 self.event("info", Msg("ev.endpoint_changed", name=u["name"], host=host,
                                        old=cur or "—", new=addr))
@@ -609,8 +649,9 @@ class TunnelsMixin:
         Проверка идёт в фоне раз в минуту, чтобы не задерживать цикл."""
         uid = u["id"]
         if config.DRY_RUN:
-            self._socks_res[uid] = {"ok": r.num != 2, "ms": 35, "at": now,
-                                    "error": None if r.num != 2 else Msg("socks.timeout")}
+            ok = r.num != 2 or bool(u.get("owner"))
+            self._socks_res[uid] = {"ok": ok, "ms": 35, "at": now,
+                                    "error": None if ok else Msg("socks.timeout")}
         res = self._socks_res.get(uid)
         if (not res or now - res["at"] >= socks.CHECK_EVERY) and uid not in self._socks_busy:
             conf = self.parsed(u).socks
@@ -773,7 +814,7 @@ class TunnelsMixin:
         """Куда идёт трафик выхода, когда его квота исчерпана: 'direct' | 'block' | 'up:<id>';
         None — только уведомить. 'fallback' — значение из первых сборок 1.3.0: как резерв."""
         qa = u.get("quota_action") or "notify"
-        if qa == "notify":
+        if qa == "notify" or u.get("owner"):
             return None
         if qa == "fallback":
             return u.get("fallback") or "direct"

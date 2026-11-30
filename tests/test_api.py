@@ -4,15 +4,18 @@ import socket
 import sys
 import tempfile
 import unittest
+from http.client import HTTPMessage
+from types import SimpleNamespace
+from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
-from app import awgconf, awgserver, web  # noqa: E402
+from app import awgconf, awgserver, config, panel, web  # noqa: E402
 from app.traffic import Traffic  # noqa: E402
-from app.api import backup, routing  # noqa: E402
+from app.api import auth, backup, routing  # noqa: E402
 
 PRIV = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="
 PUB = "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="
@@ -74,6 +77,40 @@ class ConnectionLimitTest(unittest.TestCase):
             self.assertFalse(srv._take("10.9.9.9"))       # общий предел
         finally:
             srv.server_close()
+
+
+class ReverseProxyTest(unittest.TestCase):
+    def test_public_origin(self):
+        self.assertEqual(config.panel_public_origin("https://Panel.example.com:443/"), "https://panel.example.com")
+        self.assertEqual(config.panel_public_origin("http://192.0.2.1:8080/"), "http://192.0.2.1:8080")
+        with self.assertRaises(ValueError):
+            config.panel_public_origin("http://[2001:db8::1]:8080/")
+        for invalid in ("panel.example.com", "https://user@panel.example.com", "https://panel.example.com/panel",
+                        "https://panel.example.com:0", "https://panel.example.com?", "https://panel.example.com#"):
+            with self.subTest(url=invalid), self.assertRaises(ValueError):
+                config.panel_public_origin(invalid)
+
+    def test_links_and_origin_behind_proxy(self):
+        origin = "https://panel.example.com"
+        with mock.patch.object(config, "PANEL_PUBLIC_URL", origin), mock.patch.object(panel, "BASE", ""):
+            self.assertEqual(panel.share_url("example"), origin + "/s/example")
+            self.assertEqual(panel.panel_access(), "proxy")
+            for value, allowed in ((origin, True), ("http://panel.example.com", False),
+                                   ("https://other.example.com", False)):
+                req = SimpleNamespace(method="POST", headers={"Host": "127.0.0.1:5831", "Origin": value})
+                self.assertEqual(auth.same_origin(req), allowed)
+
+    def test_real_ip_requires_local_proxy(self):
+        headers = HTTPMessage()
+        headers["X-Real-IP"] = "198.51.100.10"
+        h = SimpleNamespace(client_address=("127.0.0.1", 1000), command="POST", headers=headers)
+        self.assertEqual(web.Request(h, "/", {}).client_ip, "127.0.0.1")
+        self.assertEqual(web.Request(h, "/", {}, proxy=True).client_ip, "198.51.100.10")
+        h.client_address = ("198.51.100.20", 1000)
+        self.assertEqual(web.Request(h, "/", {}, proxy=True).client_ip, "198.51.100.20")
+        h.client_address = ("::ffff:127.0.0.1", 1000)
+        headers["X-Real-IP"] = "198.51.100.11"
+        self.assertEqual(web.Request(h, "/", {}, proxy=True).client_ip, "127.0.0.1")
 
 
 class UpstreamKeysTest(unittest.TestCase):

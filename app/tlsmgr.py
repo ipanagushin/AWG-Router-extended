@@ -93,7 +93,8 @@ class TLSManager:
         return src if src == "custom" or self.mode == "letsencrypt" else "selfsigned"
 
     def host(self) -> str:
-        return tlsconf.domain() or self._get_host() or ""
+        domain = tlsconf.domain()
+        return (domain if ":" not in domain else "") or self._get_host() or ""
 
     def names(self) -> list[str]:
         """Адреса сертификата: основной первым (по нему lego называет файлы), второй — только у IP."""
@@ -255,7 +256,7 @@ class TLSManager:
                 self.last_try = time.time()
                 return False
             self.port80 = None
-            cmd += ["--http", "--no-random-sleep", "--http.address", f":{config.ACME_HTTP_PORT}"]
+            cmd += ["--http", "--no-random-sleep", "--http.address", f"0.0.0.0:{config.ACME_HTTP_PORT}"]
         if config.DRY_RUN:
             self.error = "demo: no Let's Encrypt"
             self.last_try = time.time()

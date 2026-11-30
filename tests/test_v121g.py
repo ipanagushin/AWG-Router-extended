@@ -298,7 +298,9 @@ class HostInputTest(unittest.TestCase):
         for bad in ("p.example.com;\nlocation / { return 200; }", "a b", "x\ny", "$(id)", "a/b"):
             with self.assertRaises(users.UserError, msg=bad):
                 users.check_public_host(bad)
-        self.assertEqual(users.check_public_host(" [2001:db8::1] "), "2001:db8::1")
+        self.assertEqual(users.check_public_host(" 192.0.2.1 "), "192.0.2.1")
+        with self.assertRaises(users.UserError):
+            users.check_public_host(" [2001:db8::1] ")
 
     def test_backup_client_host_whole_value(self):                          # C14
         from app import checks

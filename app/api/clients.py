@@ -9,11 +9,12 @@ import time
 from .. import (awgconf, checks, config, cps, limits)
 from ..checks import bad
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
+from ..users import check_client_dns
 from ..web import Page
-from . import routing
+from . import auth, routing
 
 # ----------------------------------------------- срок и лимит трафика клиента
-@app.put("/api/limits/{pk:path}")
+@app.put("/api/limits/{pk:path}", scope="client")
 def put_limits(req, pk):
     _pk(pk)
     body = req.json()
@@ -63,7 +64,7 @@ def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates
     return enable
 
 
-@app.post("/api/shares/{pk:path}")
+@app.post("/api/shares/{pk:path}", scope="client")
 def create_share(req, pk):
     _pk(pk)
     return {"url": ensure_share(pk)}
@@ -84,7 +85,7 @@ def ensure_share(pk: str) -> str:
     return share_url(store.mutate(fn))
 
 
-@app.post("/api/shares-renew/{pk:path}")   # не «/shares/{pk}/renew»: ключ клиента с «/» — :path
+@app.post("/api/shares-renew/{pk:path}", scope="client")   # ключ клиента с «/» — :path
 def renew_share(req, pk):
     """«Обновить»: новая личная ссылка и новое приглашение в бота; прежние перестают работать (и чат Telegram,
     подключённый по прежнему приглашению, — тоже: бот сверяет ключ при каждом сообщении)."""
@@ -102,7 +103,7 @@ def renew_share(req, pk):
     return {"url": share_url(tok), "bot_url": bot_invite(tok)}
 
 
-@app.delete("/api/shares/{pk:path}")
+@app.delete("/api/shares/{pk:path}", scope="client")
 def delete_share(req, pk):
     def fn(st):
         st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
@@ -187,11 +188,14 @@ def share_info(token: str, config: bool = True) -> dict | None:
             "limits": limits.view(lim), "has_config": has_key}
 
 
-@app.put("/api/clients/{pk:path}")
+@app.put("/api/clients/{pk:path}", scope="client")
 def put_client(req, pk):
     if not awgconf.KEY_RE.match(pk) and not (config.DRY_RUN and pk.startswith("DEMO")):
         bad("err.bad_client_key")
     body = req.json()
+    account = auth.request_account(req)
+    if account and body.keys() - {"note"}:
+        bad("err.forbidden", 403)
 
     def fn(st):
         # клиента удалили с другого устройства, а окно его осталось открытым: «Сохранить» не должно возвращать его запись
@@ -199,6 +203,9 @@ def put_client(req, pk):
         if pk not in st["clients"] and engine.clients and not any(x["public_key"] == pk for x in engine.clients):
             bad("err.client_gone", 404)
         old = st["clients"].get(pk) or {}
+        if account:
+            st["clients"][pk] = {**old, "note": str(body.get("note") or "")[:120]}
+            return []
         before = routing.rule_lists(old.get("rules") if old.get("rules_mode") == "custom" else [])
         c = {**checks.client_policy(st, body, engine.dns_listen()),
              "name": next((x.get("name") for x in engine.clients if x["public_key"] == pk), "")}
@@ -223,7 +230,7 @@ def cps_view(entry) -> dict | None:
             "values": cps.for_client(entry) if entry["preset"] == "custom" else None}
 
 
-@app.get("/api/cps")
+@app.get("/api/cps", scope="session")
 def get_cps(req):
     """Шаблоны и текущие I1–I5 сервера — для выбора маскировки в окне клиента."""
     try:
@@ -235,7 +242,7 @@ def get_cps(req):
             "server_match": sv.get("cps_server")}
 
 
-@app.put("/api/cps/{pk:path}")
+@app.put("/api/cps/{pk:path}", scope="client")
 def put_client_cps(req, pk):
     """preset: "server" (как на сервере) | имя шаблона | "custom" + values {I1..I5}."""
     if not awgconf.KEY_RE.match(pk) and not (config.DRY_RUN and pk.startswith("DEMO")):
@@ -269,11 +276,13 @@ def _client_name(v) -> str:
     return v
 
 
-@app.post("/api/users")
+@app.post("/api/users", scope="create-client")
 def add_user(req):
     body = req.json()
     host = _client_host_value(body.get("host"))           # проверка до создания: отказ — без клиента
-    pk = user_errors(lambda: engine.srv.add_client(_client_name(body.get("name"))))
+    owner = auth.request_account(req)
+    name = _client_name(body.get("name"))
+    pk = user_errors(lambda: engine.srv.add_client(name, owner=owner) if owner else engine.srv.add_client(name))
     if host:
         store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
     engine.reconcile_soon()
@@ -287,7 +296,7 @@ def _client_host_value(value) -> str:
     return checks.client_host(value, engine.srv.host_choices(store.snapshot()))
 
 
-@app.put("/api/hosts/{pk:path}")
+@app.put("/api/hosts/{pk:path}", scope="client")
 def put_client_host(req, pk):
     """host: "" — как у всех, иначе адрес из «Сервер → Дополнительные адреса» (или основной)."""
     _pk(pk)
@@ -305,7 +314,7 @@ def put_client_host(req, pk):
     return {"ok": True, "host": host or None}
 
 
-@app.put("/api/users/{pk:path}")
+@app.put("/api/users/{pk:path}", scope="client")
 def edit_user(req, pk):
     body = req.json()
     _pk(pk)
@@ -331,7 +340,7 @@ def set_client_enabled(pk: str, on: bool) -> None:
     engine.reconcile_soon()
 
 
-@app.delete("/api/users/{pk:path}")
+@app.delete("/api/users/{pk:path}", scope="client")
 def del_user(req, pk):
     delete_user(pk)
     return {"ok": True}
@@ -355,6 +364,32 @@ def rule_traffic(req, pk):
     return {"state": engine.racct_state, "rules": engine.traffic.client_rules(pk), "assign": assign}
 
 
-@app.get("/api/users/{pk:path}/config")
+@app.get("/api/users/{pk:path}/config", scope="client")
 def user_config(req, pk):
     return user_errors(lambda: engine.srv.client_config(_pk(pk)))
+
+
+@app.post("/api/users/{pk:path}/config", scope="client")
+def user_config_variant(req, pk):
+    host = req.json().get("host")
+    if not host:
+        bad("err.bad_value")
+    return user_errors(lambda: engine.srv.client_config(_pk(pk), host=host))
+
+
+@app.put("/api/client-dns/{pk:path}", scope="client")
+def put_client_dns(req, pk):
+    _pk(pk)
+    if not any(client["public_key"] == pk for client in engine.clients):
+        bad("err.not_found", 404)
+    with checks.field("dns"):
+        dns = user_errors(lambda: check_client_dns(req.json().get("dns")))
+
+    def save(st):
+        entries = st.setdefault("client_dns", {})
+        if dns:
+            entries[pk] = dns
+        else:
+            entries.pop(pk, None)
+    store.mutate(save)
+    return {"dns": dns}

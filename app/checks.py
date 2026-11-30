@@ -15,7 +15,7 @@ import copy
 import math
 import re
 
-from . import awgconf, config, cps, domains, limits, lists, notify, shaping
+from . import awgconf, balance as balance_policy, config, cps, domains, limits, lists, notify, shaping
 from .i18n import Msg, MsgError
 from .store import ID_RE, Store, new_id
 from .web import HTTPError
@@ -230,8 +230,21 @@ def balance(st: dict, b) -> dict:
     """Балансировка: {"on": bool, "skip": [id выходов, которые в ней не участвуют]}."""
     if not isinstance(b, dict) or not isinstance(b.get("skip", []), list):
         bad("err.bad_value")
-    skip = [x for x in dict.fromkeys(b.get("skip") or []) if isinstance(x, str) and Store.upstream(st, x)]
-    return {"on": flag(b.get("on"), False), "skip": skip}
+    skip = list(dict.fromkeys(x for x in b.get("skip", []) if isinstance(x, str) and Store.upstream(st, x)))
+    out = {"on": flag(b.get("on"), False), "skip": skip}
+    for key, (low, high) in balance_policy.GROUP_RANGES.items():
+        if key in b:
+            value = b[key]
+            if type(value) is not int or not low <= value <= high:
+                bad("err.bad_value", field=key)
+            out[key] = value
+    return out
+
+
+def group_preference(value) -> str:
+    if value not in balance_policy.GROUP_PREFERENCES:
+        bad("err.bad_value", field="group_preference")
+    return value
 
 
 def strict(v) -> bool | None:

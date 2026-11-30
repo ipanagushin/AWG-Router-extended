@@ -24,10 +24,10 @@ It installs its own AmneziaWG server — in a Docker container or on the host �
 **Quick start** — on an Ubuntu or Debian server, as root (Docker is installed if it's missing):
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh | bash
 ```
 
-The installer sets up everything, including Docker Compose, and prints the panel link and password at the end. Details: [Install](#install).
+[First install](#install) · [Install behind nginx](#panel-behind-a-reverse-proxy) · [Update](#update-an-existing-panel)
 
 <p align="center">
   <img src="docs/screenshots/install.gif" alt="Installing with one command, then the panel: sign in, rules for Russia with one button, a new client with its QR code, exits and routing" width="860">
@@ -84,8 +84,9 @@ Details are in [How routing works](#how-routing-works).
 - Every AmneziaWG parameter: Jc/Jmin/Jmax, S1–S4, H1–H4, I1–I5, HeaderProtectionKey, ContentPaddingAddition, AWG 3 timings, RandomTrailers and DisableCookies.
 - Ready-made masking for the signature packets I1–I5: STUN (calls, WebRTC), QUIC (HTTP/3), DNS query, SIP and a DNS response for icloud.com with Apple’s real address, with random parts so no two handshakes look alike. The packet AmneziaVPN puts in by default (the same everywhere, with icloud.com pointing to a Yandex address) is replaced with this one by the panel itself. I1–I5 are checked strictly (only tags every AmneziaWG understands, packet size shown) and can be set per client: if a client's provider starts blocking, give that one client another masking.
 - Fresh parameters on demand, generated the same way as the AmneziaVPN installer does for AWG 3.1.
-- Port, subnet, client DNS/MTU/keepalive, public address and the address in client configs (IPv4 or IPv6).
+- Port, subnet, client DNS/MTU/keepalive, public address and the address in client configs (IPv4 or a domain with an A record).
 - **Additional server addresses**: other IPs or domains of this server. Any of them can go into all configs or into one client's config (for example, when one address is blocked for that client); websites still see the server's main address or the exit's.
+- **AWG listen addresses** in **Server** select which server IPs receive AWG on the shared UDP port. With several selected IPs, use **Address for this download** in the client's connection dialog to save a separate config for each address. The configs use the same client keys and VPN address.
 - **DNS on the server** (optional): clients ask the server for DNS, and it asks the servers from the settings the same way the client's traffic goes, with a cache and encryption (DoH or DoT). See [DNS on the server](#dns-on-the-server).
 - Adding or removing a client is applied live without dropping anyone. Server-side parameters restart the interface, which takes a few seconds.
 
@@ -112,9 +113,9 @@ Details are in [How routing works](#how-routing-works).
 - HTTPS with a Let's Encrypt certificate for the server's IP or your domain, renewed by itself, or with your own certificate (for example, from certbot). If nginx or Apache already holds port 80, validation goes through it; a domain whose DNS is in Cloudflare can be validated through Cloudflare instead, without port 80.
 - Alternatively, the panel can be reachable only through an SSH tunnel.
 - The address uses a random port and a secret path, and login is password-protected with brute-force protection. A sign-in lasts 4 hours.
-- Optional second factor: a 6-digit code from an authenticator app (Google Authenticator, Aegis, 2FAS…). Turned on in **System**.
+- Both roles can enable 6-digit codes from an authenticator app. The setting is under **System** for the system administrator and under **Security** for group administrators. The system administrator can reset a group's 2FA under **Administrators** if needed.
 - Optional Telegram notifications: an exit stops or recovers or nears its limit, the AmneziaWG server is unreachable or restarted, server memory stays above 90% or CPU above 95%, a client nears or hits its end date or limit, a new client connects for the first time, panel sign-ins, a certificate that can't be renewed, a new panel version, and, if you tick it, last month's totals on the 1st (the server, exits and rules). Set up in **System**. Where Telegram is blocked (Russia, China, Iran), the bot can send through one of your exits; if the chosen path doesn't work, the bot tries others (**If it fails, try other paths**, on from the start): from Direct — your exits one by one, from an exit — the other exits, but never directly. A path that works is kept, the chosen one is tried again every 10 minutes; if nothing works, messages wait for a connection. This covers everything the bot does: notifications, control, messages to clients and backups. **Turn on the bot** is the main switch: off means the bot is silent.
-- Optional control from Telegram: the bot becomes a remote: `/start` opens the menu in a single message — a picture with the VPN server's address, how many exits are online, the panel version, clients, how many are online and all-time traffic (**Refresh** draws it again) — and everything happens in that message, with a ‹ Menu button to go back. **Server** holds the status, also as a picture (whether the server is running, versions, IPv4 and IPv6, DNS on the server, uptime, RAM, traffic this month) and the exits (tap an exit to check it or make it the default); **Clients** starts with **New client**. Also: turning a client on or off or deleting it (after a confirmation), its QR code and config file, +30 days or +10 GB, a new client with `/add`, checking an exit and changing the default one, where traffic to an address goes, a backup, a link to the panel and a panel update. Buttons also appear under notifications (for example, +30 days under “access period ended”). Only the chat with the numeric Chat ID set in the panel is obeyed (a `@name` can later be taken by someone else); a command from another chat is not run, and in a private chat the bot answers it with that chat's number.
+- Optional control from Telegram: the bot becomes a remote: `/start` opens the menu in a single message — a picture with the VPN server's address, how many exits are online, the panel version, clients, how many are online and all-time traffic (**Refresh** draws it again) — and everything happens in that message, with a ‹ Menu button to go back. **Server** holds the status, also as a picture (whether the server is running, versions, IPv4, DNS on the server, uptime, RAM, traffic this month) and the exits (tap an exit to check it or make it the default); **Clients** starts with **New client**. Also: turning a client on or off or deleting it (after a confirmation), its QR code and config file, +30 days or +10 GB, a new client with `/add`, checking an exit and changing the default one, where traffic to an address goes, a backup, a link to the panel and a panel update. Buttons also appear under notifications (for example, +30 days under “access period ended”). Only the chat with the numeric Chat ID set in the panel is obeyed (a `@name` can later be taken by someone else); a command from another chat is not run, and in a private chat the bot answers it with that chat's number.
 - The password can be changed right in the panel.
 - Backup and restore in one file: panel settings, exits, rules, client keys and the AmneziaWG server config — handy for moving to another server. The downloaded file can be encrypted with a password. The bot can also send a backup to Telegram every day or week, encrypted with a password if you set one.
 - The panel shows its version, tells you when an update is out and updates itself with one button (or `awg-router update` on the server). Only a released version is installed, and its archive is checked against its checksum.
@@ -132,39 +133,87 @@ Details are in [How routing works](#how-routing-works).
 
 ## Install
 
-You need an **Ubuntu or Debian** server. Run this as root (if you log in as another user, run `sudo -i` first). If Docker is missing, the installer sets it up.
+Run the fork's installer on an **Ubuntu or Debian** server. The installer sets up Docker and Compose if needed.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh | sudo bash
 ```
 
-The installer downloads the panel into `/opt/awg-router` and asks a few questions:
+1. **Choose the AWG server.** Manage an existing AmneziaWG server on the host or in an AmneziaVPN container with its keys and clients. For a new server, choose Docker or a systemd service on the host. The installer suggests an available UDP port.
+2. **Choose panel access.** Use direct HTTPS with Let's Encrypt, an [SSH tunnel](#access-through-an-ssh-tunnel), or a [reverse proxy](#panel-behind-a-reverse-proxy). For direct HTTPS, use the server's IPv4 address or a hostname with an `A` record pointing to it.
+3. **Choose the panel's TCP port.** Press Enter to accept the suggested available port. The installer pulls an image from the release or builds it from source, creates `/opt/awg-router/.env` with mode `0600`, and generates the password.
+4. **Sign in as `admin`.** The installer prints the URL and password. Run `sudo awg-router info` to display the sign-in details again.
 
-1. **What to manage.**
-   - If it finds an AmneziaVPN container, it offers to manage that container or a separate AmneziaWG server on the host.
-   - If there's no AmneziaWG on the server, it offers to install one, either in a Docker container like AmneziaVPN does (the app will see it too) or directly on the host as a systemd service. It suggests a random UDP port.
-2. **How to open the panel.** Choose a browser over HTTPS, or an SSH tunnel only.
-3. **Panel domain** (browser only). Press Enter to open the panel by IP; a domain must point to this server.
+Allow the **AWG UDP port** in the server and hosting firewalls. For direct HTTPS, also allow the **panel's TCP port** and **TCP 80** for Let's Encrypt validation. If a web server already uses TCP 80, the installer offers to [configure validation through it](#port-80-is-taken-by-a-web-server).
 
-If port 80 is already taken by nginx or Apache, the installer shows the small file it can add there for the Let's Encrypt validation and asks before adding it (see [Port 80 is taken by a web server](#port-80-is-taken-by-a-web-server)).
+### Panel behind a reverse proxy
 
-It asks for the panel port (Enter — a random free 4-digit one); the rest is automatic: a password, the panel image, the certificate. The image is downloaded ready-made from GitHub's registry (ghcr.io), so the server doesn't have to reach Alpine and GitHub sources, which are filtered in some countries; if the download fails, the image is built on the server as before (`AWGR_BUILD=1` always builds it). At the end it prints the link and password:
+1. Point an `A` record for `panel.example.com` to the nginx host's IPv4 address and omit the `AAAA` record. Have a TLS certificate and key for the hostname ready.
+2. Run the installer on the server. `AWGR_PANEL_URL` selects proxy mode. Set `AWGR_PORT` to fix the local TCP port, or let the installer pick one and print it as `Nginx upstream`.
 
+   ```bash
+   curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh |
+     sudo env AWGR_PANEL_URL=https://panel.example.com AWGR_PORT=5831 bash
+   ```
+
+   If installing interactively, select **Behind nginx or another HTTPS reverse proxy on this host** and enter the same URL. From a checkout with `docker-compose.yml`, run `sudo env AWGR_PANEL_URL=https://panel.example.com AWGR_PORT=5831 bash install.sh`. The installer uses that directory for the panel and `.env`.
+3. Add an HTTPS block for the panel hostname to nginx on the same host. Use your certificate and key paths and the port printed by the installer. If a `server` block already exists for this hostname, add the `location /` to it.
+
+   ```nginx
+   server {
+       listen 0.0.0.0:443 ssl;
+       server_name panel.example.com;
+       ssl_certificate /path/to/fullchain.pem;
+       ssl_certificate_key /path/to/privkey.pem;
+
+       location / {
+           proxy_pass http://127.0.0.1:5831;
+           proxy_set_header Host $http_host;
+           proxy_set_header X-Real-IP $remote_addr;
+           proxy_set_header X-Forwarded-Proto $scheme;
+       }
+   }
+   ```
+
+   ```bash
+   sudo nginx -t && sudo systemctl reload nginx
+   ```
+
+4. Allow TCP 443 for nginx in the firewall, open `https://panel.example.com/`, and sign in as `admin`. The panel listens on its local port at `127.0.0.1`, and AmneziaWG clients connect directly to the AWG UDP port.
+
+The installer detects the IPv4 address for client configs. To select one explicitly, add `AWGR_PUBLIC_HOST=203.0.113.5` to the `sudo env` arguments. Choose the AWG listen addresses and each client's endpoint in the panel.
+
+To switch an existing panel to nginx, run the command below and set `proxy_pass` to the port it prints.
+
+```bash
+sudo env AWGR_PANEL_URL=https://panel.example.com awg-router reconfigure-panel
 ```
-  AWG Router is ready
-  Link:     https://203.0.113.5:4721/3f9a1c2e7b6d/
-  Password: Xk3vQ9mT2pLw8ZrA
-  Let's Encrypt certificate valid until 2026-11-04 08:15, renews automatically
+
+### Update an existing panel
+
+Run on the server:
+
+```bash
+sudo awg-router update && sudo awg-router info
 ```
 
-> **Firewall:** open TCP port **80** (used for a few seconds while Let's Encrypt validates) and the panel port. If your hosting provider has its own firewall in its control panel, open the ports there as well.
+The installer uses the repository and branch saved in `.env`. For `main`, it uses the fork's latest release or builds from the branch archive if the fork has no release. It recreates the panel container and keeps the URL, port, password, settings, clients, and keys. If the new panel fails to start, the installer restores the previous `.env` and image. Use `sudo awg-router logs` to troubleshoot.
+
+- **Update the VPN container managed by the installer as well.** Run `sudo awg-router update --with-awg`. Clients reconnect when the container is recreated.
+- **Build from local source.** Update the project files in the existing installation directory and retain `.env`, `data/`, and `awg-server/data/`. Run the update from that directory. For a default installation:
+
+  ```bash
+  cd /opt/awg-router
+  sudo bash install.sh --update --local
+  ```
 
 ### The `awg-router` command
 
 | Command | What it does |
 |---|---|
 | `awg-router info` | show the link and password |
-| `awg-router update` | download the latest version and update (settings are kept) |
+| `awg-router update` | download the panel update from the configured fork and apply it |
+| `awg-router reconfigure-panel` | change how the panel is reached |
 | `awg-router password` | set a new random password |
 | `awg-router 2fa-off` | turn off the authenticator code (if you lost your phone) |
 | `awg-router restart` | restart the panel |
@@ -188,7 +237,6 @@ Keep it running and open `http://127.0.0.1:PORT/secret-path/`. Run `awg-router i
 - The panel gets a Let's Encrypt certificate with [lego](https://go-acme.github.io/lego/) for the server's IP or the panel domain, validating over port 80, and renews it without a restart. For an IP address Let's Encrypt issues only 6-day certificates (the `shortlived` profile), so the panel renews about every 3 days.
 - **System → Domain and certificate** sets the panel domain (empty — by IP) and chooses Let's Encrypt or your own certificate. For your own, give the paths on the server to the certificate (full chain) and the key, for example certbot's `/etc/letsencrypt/live/example.com/fullchain.pem` and `privkey.pem`. The panel checks that the certificate is for the panel address and that the key matches; when certbot renews it, the panel picks up the new one within a few minutes.
 - **Through Cloudflare** (for a domain whose DNS is in Cloudflare): in the same window choose **How to verify the domain → Through Cloudflare** and paste a Cloudflare API token with **Zone → Zone → Read** and **Zone → DNS → Edit** for that domain only (Cloudflare: **My Profile → API Tokens → Create Token**). Let's Encrypt then checks a TXT record that the panel adds through the Cloudflare API, so port 80 and a web server aren't needed. The panel checks the token before saving it; the token is kept only on this server (`data/tls.json`, readable by root only), isn't part of backups and is removed when you switch back to port 80. Such certificates are the usual 90-day ones. This only gets the certificate: the domain's record in Cloudflare must be **DNS only** (grey cloud) — behind Cloudflare's proxy (orange cloud, the default for a new record) the panel doesn't open by the domain.
-- With IPv6 in use (an IPv6 **Server public address**, or IPv6 picked in **Address in configs**), the certificate covers both the server's IPv4 and IPv6 addresses, so the panel opens without a warning at either. If Let's Encrypt can't validate the second address (for example, port 80 is closed over it), the certificate covers the main one and the panel tries the second again a day later. Through a web server on port 80 the certificate covers only the main address.
 - The domain is the panel's address. Client configs use the server address from the **Server** tab; the installer offers to put the panel domain there too.
 - If issuance fails, the panel runs with a temporary self-signed certificate, so the browser will show a warning. It retries every 30 minutes.
 - Status and a **Get a certificate now** button are on the **System** tab.
@@ -299,8 +347,12 @@ Everything that's applied is visible on the **System** tab under **What's applie
 ## Security
 
 The panel effectively has root access to the server.
-- The password is long and random, and the address includes a random port and a secret path.
-- After 8 wrong passwords, logins from that IP are blocked for 10 minutes. Behind your own reverse proxy (nginx and the like in front of the panel) every visitor comes from the proxy's address, so 8 wrong passwords from anyone block everyone, you included; open the panel directly or through an SSH tunnel instead.
+- The system administrator signs in as `admin` with the existing panel password. In **Administrators**, they can create accounts, reset passwords and control sign-in. The **Clients** tab groups clients by administrator. Group administrators manage their own clients and exits. They can create clients after one of their own exits passes its first check.
+- Groups prefer their own stable exits and use spare exits in the shared pool during outages, high latency or congestion. Group exit quotas influence selection and keep the exit available. The system administrator manages pool membership and thresholds under **Routing → Shared exit pool**.
+- A group administrator can set each of their exits to normal, preferred or standby for their own clients. Preferred exits take more clients at similar utilization. Standby exits serve the group when its regular exits lack capacity. Other groups follow the shared pool rules.
+- The primary exit sets a group's default download and upload limits on every route. The first exit is primary by default. Group administrators can change it under **Exits** and set individual limits in the client card.
+- The installer generates a random password. It also chooses a random port and a secret path for direct and SSH access.
+- After 8 wrong passwords, logins from that IP are blocked for 10 minutes. In reverse proxy mode, configure the proxy to replace `X-Real-IP` with the visitor's address for per-client limits.
 - The most locked-down option is access through an SSH tunnel only.
 - Private keys of exits and of clients created in the panel are stored in `/opt/awg-router/data/state.json`, with permissions 600.
 - Telegram control obeys a chat, not a person: if that chat is a group, every member can control the panel, and in a channel every subscriber can press the buttons under notifications. Use a private chat with the bot.
@@ -311,10 +363,9 @@ The panel effectively has root access to the server.
 
 ## Limitations
 
-- Inside the tunnel, IPv4 only. Clients connect to the server over IPv4 or IPv6, and the panel opens over both.
+- AWG ingress, exits and the panel use IPv4. When a client config is exported, the panel resolves its endpoint domain to an IPv4 address. Export a new config after that IP changes. IPv6 is blocked in the tunnel to prevent traffic from bypassing the VPN.
 - Domain rules see HTTPS, HTTP and HTTP/3 (TCP 443 and 80, UDP 443) and can't see the site when the browser hides the name (Encrypted Client Hello); such connections follow the address rules. Without a packet queue in the kernel (`nfnetlink_queue`, missing on some OpenVZ/LXC servers) HTTP/3 is turned off for all sites for clients with domain rules, as before 1.21.0. In host mode with an nftables-only firewall (for example, firewalld), allow incoming TCP port 10443 on the clients' interface; with iptables or ufw the panel does it itself.
 - SOCKS5 exits need IPv6 support in the kernel (always there, except on servers booted with `ipv6.disable=1`).
-- Exits over IPv6 in the AmneziaVPN container mode need IPv6 in Docker: by default the container's network has none, and the panel says so instead of a bare “no connection”. Add `"ipv6": true, "fixed-cidr-v6": "fd5a:3c71:9e20::/64", "ip6tables": true` to `/etc/docker/daemon.json` (keep what is already there; Docker older than 27 also needs `"experimental": true`) and run `systemctl restart docker` — this restarts every container. Or give the exit an IPv4 address or a domain with an A record. Without restarting Docker: move the AmneziaWG server to the host with `awg-router reconfigure` (the same keys, port and clients, so client configs keep working) — there the exits use the host's own network, IPv6 included.
 - Country lists are built from registry data. For a specific service, an ASN list is more accurate.
 - Traffic by rule and a rule's monthly and speed limits need connection labels in the kernel (`ct label`; missing on some OpenVZ/LXC servers). Without them the panel says traffic by rule isn't counted; everything else works.
 - Load balancing (the default one or inside a rule) moves clients between exits by load alone: it can't see that a site dislikes one exit's address (for example, Google keeps asking “I'm not a robot” there). Send such sites through one exit with a rule of their own.
@@ -329,8 +380,14 @@ sudo PATH=<awg,amneziawg-go>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/awg_rea
                                                                         # a real AWG tunnel client ↔ server
 sudo PATH=<hev-socks5-tunnel>:$PATH PYTHONPATH=<pyroute2>:. python3 tests/domains_socks_e2e.py
                                                                         # a SOCKS5 exit and domain rules
-DRY_RUN=1 PANEL_PASSWORD=demo DATA_DIR=./demo python3 -m app.main       # demo without a server
+python3 -m app.demo                                                    # local demo without an AWG server
 ```
+
+The demo is at `http://127.0.0.1:8080/` with default password `demo`. It includes example clients and stores changes in `demo/`.
+Use `--port` to change the port or `--data-dir` to keep a separate demo scenario.
+To try alternate configs, select both example IPs under **Server → AWG listen addresses**, then create a client and choose an address for each download.
+To test roles, sign in as `demo-admin` with password `demo-admin`. Add the demo exit `socks5://203.0.113.10:1080` under **Exits** and enter the monthly allowance and both speeds. Once the exit passes its check, create a client. The `admin` account uses the initial password `demo` and can manage groups.
+A new demo directory includes the `Demo reserve` exit. After creating a client, disable the group's own exit to check failover to the shared pool.
 
 The panel has no Python dependencies outside the standard library. The Docker image adds `amneziawg-go`, `amneziawg-tools`, `hev-socks5-tunnel` and `lego`.
 

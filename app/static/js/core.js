@@ -389,6 +389,9 @@ window.addEventListener("awgr-theme", drawThemeBtn);
 function applyStaticTexts() {
   $$("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
   drawThemeBtn();
+  const logout = $("#top-logout");
+  logout.title = t("sy.logout");
+  logout.setAttribute("aria-label", logout.title);
   $("#lang-login").outerHTML = langSelect("lang-login");
   $("#lang-top").outerHTML = langSelect("lang-top");
   bindLang("lang-login");
@@ -408,6 +411,12 @@ function showLogin() {
   pollOn = false;
   clearTimeout(pollTimer);
   closeModal();
+  S = pendingS = routingDraft = SRV = srvDraft = null;
+  stateShown = ++stateSeq;
+  Object.keys(probes).forEach((key) => { delete probes[key]; });
+  $("#main").replaceChildren();
+  $("#modal-body").replaceChildren();
+  $("#modal2-body").replaceChildren();
   $("#app").hidden = true;
   $("#login").hidden = false;
   $("#login-code-wrap").hidden = true;
@@ -418,7 +427,7 @@ $("#login-form").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("#login-err").hidden = true;
   const codeWrap = $("#login-code-wrap");
-  const body = { password: $("#login-pass").value };
+  const body = { username: $("#login-user").value.trim(), password: $("#login-pass").value };
   if (!codeWrap.hidden) body.code = codeDigits($("#login-code").value);
   try {
     const r = await api("POST", "login", body);
@@ -438,6 +447,16 @@ $("#login-form").addEventListener("submit", async (e) => {
     if (!codeWrap.hidden) { $("#login-code").value = ""; $("#login-code").focus(); }
   }
 });
+async function signOut(e) {
+  const button = e.currentTarget;
+  button.disabled = true;
+  try { await api("POST", "logout", {}); showLogin(); }
+  catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); }
+  finally { button.disabled = false; }
+}
+$("#top-logout").onclick = signOut;
+
+function groupAdmin() { return S?.account?.role === "group"; }
 
 /* ================================================================ каркас */
 let lastTyping = 0;
@@ -508,7 +527,7 @@ async function refresh(auto = false) {
     try { renderStatus(); } finally { S = keep; }
     return;
   }
-  if (followUpdate()) return;
+  if (!groupAdmin() && followUpdate()) return;
   renderStatus();
   if (same) { if (tab === "clients") fillSpeeds(); return; }
   // на вкладке «Маршрутизация» опрос обновляет только строки правил: список скачивается (их предупреждения) или правила
@@ -521,7 +540,7 @@ async function refresh(auto = false) {
   // перезагрузкой страницы)
   if (auto && tab === "server" && !anyModal()) drawEngine();
   // трафик по правилам (1.24.0) — только цифры в готовых местах строк
-  if (auto && tab === "routing" && !anyModal()) { fillRuleTraffic(); drawClientRules(); }
+  if (auto && tab === "routing" && !anyModal()) { fillRuleTraffic(); drawClientRules(); drawPoolStatus(); }
   listsBusy = busy;
   // при фоновом опросе не трогаем вкладки с формами и результатами проверок
   if (auto && !["overview", "clients", "exits"].includes(tab)) return;
@@ -614,7 +633,8 @@ function renderStatus() {
   const problem = kind === "bad";
   $("#status").innerHTML = `<span class="state${problem ? " state-bad" : ""}" id="state" title="${esc(hint || "")}"><span class="dot ${kind === "busy" ? "warn" : kind}"></span><b>${esc(label)}</b></span>`
     + sysmonHtml()   // порядок: статус → ресурсы сервера → клиенты
-    + (tg ? `<span>${esc(t("n.clients", { n: S.clients.length }) + sep("phrase") + t("status.online", { n: online }))}</span>` : "");
+    + (tg ? `<span>${esc(t("n.clients", { n: S.clients.length }) + sep("phrase") + t("status.online", { n: online }))}</span>` : "")
+    + (groupAdmin() ? `<bdi>${esc(S.account.username)}</bdi>` : "");
   if (problem) $("#state").onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
   // новая версия: метка в строке состояния (видна и на телефоне) и точка на вкладке «Система»
   const v = S.version || {};
@@ -657,11 +677,27 @@ function statusProblem() {
 }
 
 function render(force = false) {
+  if (!S) return;
   // вкладка приходит из адреса (#…): Map вместо объекта, чтобы #toString или #__proto__ не доставали
   // свойства Object.prototype
   const views = new Map([["overview", viewOverview], ["clients", viewClients], ["exits", viewExits],
-                         ["routing", viewRouting], ["server", viewServer], ["system", viewSystem]]);
+                         ["accounts", viewAccounts], ["routing", viewRouting], ["server", viewServer],
+                         ["system", viewSystem], ["security", viewSecurity]]);
   if (!views.has(tab)) tab = "overview";
+  if (groupAdmin()) {
+    for (const name of views.keys()) if (!["clients", "exits", "security"].includes(name)) views.delete(name);
+    if (!views.has(tab)) {
+      tab = "clients";
+      history.replaceState(null, "", "#clients");
+    }
+  } else {
+    views.delete("security");
+    if (tab === "security") {
+      tab = "system";
+      history.replaceState(null, "", "#system");
+    }
+  }
+  $$("#tabs button").forEach((b) => { b.hidden = !views.has(b.dataset.tab); });
   const sEl = $("#client-search");
   const keepSearch = sEl ? sEl.value : null;
   // поиск печатают, пока идёт опрос: перерисовка не должна уводить курсор из поля
@@ -690,7 +726,8 @@ function banners() {
   if (updatingTo) h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || t("sy.updating_wait"))}</span></div>`;
   if (S.demo) h += `<div class="banner info"><b>${esc(t("banner.demo_title"))}</b> ${th("banner.demo", { flag: code("DRY_RUN=1") })}</div>`;
   if (!S.target) h += `<div class="banner bad"><b>${esc(t("banner.no_target_title"))}</b> ${esc(tm(S.target_error))}<br><span class="small">${th("banner.no_target_hint", { a: code("pid: host"), b: code("privileged: true") })}</span></div>`;
-  else if (serverMissing() && tab !== "server") h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn sm" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;
+  if (groupAdmin()) return h;
+  if (serverMissing() && tab !== "server") h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn sm" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;
   if (S.engine.last_error) h += `<div class="banner bad"><b>${esc(t("banner.apply_error"))}</b> ${esc(tm(S.engine.last_error))}</div>`;
   h += engineBanner();
   const goSys = `<button class="btn sm" data-goto="system">${esc(t("tab.system"))}</button>`;

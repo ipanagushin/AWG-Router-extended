@@ -7,6 +7,7 @@ import time
 
 from .. import config, shaping, system
 from ..i18n import Msg
+from ..store import Store
 from .common import RUN_DIR
 
 
@@ -16,11 +17,15 @@ class SpeedMixin:
     # ------------------------------------------------ ограничение скорости (tc)
     def shaping_plan(self, t: system.Target, st: dict) -> dict:
         lim = st.get("limits") or {}
+        owners = st.get("client_owners", {})
+        defaults = Store.group_default_rates(st)
         clients = {}
         for c in self.clients:
             if c.get("ip"):
-                L = lim.get(c["public_key"]) or {}
-                clients[c["ip"]] = {"down": L.get("rate_down"), "up": L.get("rate_up")}
+                pk = c["public_key"]
+                L = lim.get(pk) or {}
+                default = defaults.get(owners.get(pk), {})
+                clients[c["ip"]] = {d: L.get("rate_" + d) or default.get("rate_" + d) for d in ("down", "up")}
         exits = [{"num": r.num, "iface": r.iface, "down": u.get("rate_down"), "up": u.get("rate_up")}
                  for u in st["upstreams"] if (r := self.rt.get(u["id"])) and r.target_key == t.key]
         return shaping.plan(t.iface, st["settings"].get("shaping") or {}, clients, exits)

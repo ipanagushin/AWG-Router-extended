@@ -113,7 +113,7 @@ class ShareAtCreateTest(unittest.TestCase):
     def test_route_does_not_clash_with_create(self):
         """Ключ клиента бывает с «/» ({pk:path}), поэтому «обновить» — свой адрес, а не …/shares/<pk>/renew."""
         src = read("app", "api", "clients.py")
-        self.assertIn('@app.post("/api/shares-renew/{pk:path}")', src)
+        self.assertIn('@app.post("/api/shares-renew/{pk:path}", scope="client")', src)
         self.assertIn('"shares-renew/"', read("app", "static", "js", "clients.js"))
 
     def test_invite_needs_bot_name(self):
@@ -669,6 +669,8 @@ case "$1" in
   inspect) case "$3" in
              *Mounts*) echo "$MOUNT" ;;
              *Image*) echo sha256:old ;;
+             *ingress-ips*) echo "${INGRESS_IPS:-}" ;;
+             *PortBindings*) echo "${PORT_BINDINGS:-0.0.0.0=41234}" ;;
              *) echo running ;;
            esac ;;
 esac
@@ -720,7 +722,7 @@ class RefreshOwnServerTest(unittest.TestCase):
         out, log = self.run_sh()
         self.assertIn("docker pull ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64, log)
         self.assertRegex(log, r"docker rename amnezia-awg2 amnezia-awg2-prev-\d{8}-\d{6}")
-        self.assertIn("-p 41234:41234/udp", log)                            # тот же порт — конфиги клиентов те же
+        self.assertIn("-p 0.0.0.0:41234:41234/udp", log)                            # тот же порт — конфиги клиентов те же
         self.assertIn(f"-v {self.tmp}/awg-server/data:/opt/amnezia/awg", log)
         self.assertRegex(log, r"docker rm -f amnezia-awg2-prev-")
         self.assertIn("AmneziaWG runs on the new image", out)
@@ -729,6 +731,18 @@ class RefreshOwnServerTest(unittest.TestCase):
         out, log = self.run_sh(NEW_IMG="sha256:old")
         self.assertNotIn("docker stop", log)
         self.assertNotIn("docker run", log)
+
+    def test_same_image_migrates_wildcard_binding(self):
+        out, log = self.run_sh(NEW_IMG="sha256:old", PORT_BINDINGS="=41234")
+        self.assertIn("-p 0.0.0.0:41234:41234/udp", log)
+        self.assertIn("AmneziaWG runs on the new image", out)
+
+    def test_new_image_keeps_ingress_bindings(self):
+        out, log = self.run_sh(INGRESS_IPS="192.0.2.2,2001:db8::5")
+        self.assertIn("--label io.awg-router.ingress-ips=192.0.2.2 ", log)
+        self.assertIn("-p 192.0.2.2:41234:41234/udp", log)
+        self.assertNotIn("2001:db8::5", log)
+        self.assertIn("AmneziaWG runs on the new image", out)
 
     def test_failure_brings_old_back(self):
         out, log = self.run_sh(UP_RC="1")
@@ -741,10 +755,11 @@ class RefreshOwnServerTest(unittest.TestCase):
         self.assertNotIn("docker pull", log)
         self.assertNotIn("docker stop", log)
 
-    def test_called_on_update(self):
+    def test_server_refresh_is_opt_in(self):
         a = self.sh.index("refresh_own_server() {")
-        self.assertIn("\nrefresh_own_server\n", self.sh[a:])
-        self.assertLess(self.sh.index("\nrefresh_own_server\n"), self.sh.index('step "Starting"'))
+        invocation = '\n[ "$WITH_AWG" = 0 ] || refresh_own_server\n'
+        self.assertIn(invocation, self.sh[a:])
+        self.assertLess(self.sh.index(invocation), self.sh.index('step "Starting"'))
 
 
 
@@ -950,7 +965,7 @@ class ContainerPortTest(unittest.TestCase):
         self.assertEqual(b["Labels"], {"x": "1"})
         self.assertEqual(b["ExposedPorts"], {"40000/udp": {}})
         self.assertEqual(b["HostConfig"]["PortBindings"],
-                         {"40000/udp": [{"HostIp": "", "HostPort": "40000"}, {"HostIp": "::", "HostPort": "40000"}]})
+                         {"40000/udp": [{"HostIp": "0.0.0.0", "HostPort": "40000"}]})
         self.assertTrue(b["HostConfig"]["Privileged"])
         self.assertEqual(system.extra_networks(self.INFO),
                          {"amnezia-dns-net": {"Aliases": ["awg"], "IPAMConfig": {"IPv4Address": "172.29.172.3"}}})

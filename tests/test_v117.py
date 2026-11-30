@@ -145,14 +145,14 @@ class InstallerImagesTest(unittest.TestCase):
     # ---------------------------------------------------------- скачать или собрать
     def run_section(self, **env):
         stubs = textwrap.dedent("""\
-            IMAGE=awg-router:latest
+            IMAGE=awg-router:latest; NAME=awg-router; PANEL_RECONF=0; RECONF=0; _update=0
             step() { echo "STEP $1"; }; ok() { echo "OK $1"; }; warn() { echo "WARN $1"; }
             die() { echo "DIE $1"; exit 1; }; buildx_ver() { echo 0.38.1; }
             """)
         body = stubs + "".join(func(n) for n in ("build_image", "image_ref", "no_ready_image", "pull_image",
                                                  "last_line", "with_spinner")) + image_section()
         r, calls = self.bash(body, **env)
-        return r, [c.split()[1] for c in calls if c.split()[1] != "image"]
+        return r, [c.split()[1] for c in calls if c.split()[1] not in ("image", "inspect")]
 
     def test_ready_image_is_used(self):
         self.images(f"PANEL_IMAGE={PANEL}\n")

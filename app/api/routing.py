@@ -41,7 +41,9 @@ def put_routing(req):
     def fn(st):
         before = rule_lists(st["routing"]["rules"])
         old_rules = st["routing"]["rules"]
-        bal = checks.balance(st, body["balance"]) if "balance" in body else st["routing"].get("balance")
+        bal = st["routing"].get("balance") or {}
+        if "balance" in body:
+            bal = {**bal, **checks.balance(st, body["balance"])}
         strict = checks.strict(body["strict"] if "strict" in body else st["routing"].get("strict"))
         st["routing"] = {"default": checks.outbound(st, body.get("default")),
                          "rules": checks.rules(st, body.get("rules", []), engine.dns_listen())}

@@ -29,6 +29,21 @@ CLIENT_PAUSE = 600       # одного клиента — не чаще раз�
 NOMINAL = 100.0          # Мбит/с: условная мощность, когда ограничений нет ни у одного участника
 MAX_GAP = 120            # пауза между замерами больше — замер не считаем (панель стояла)
 QUANT = 0.05             # загрузки, отличающиеся меньше чем на 5 %, считаются равными
+GROUP_DEFAULTS = {"group_load": 85, "group_latency": 500, "group_samples": 2}
+GROUP_RANGES = {"group_load": (50, 100), "group_latency": (50, 5000), "group_samples": (1, 5)}
+GROUP_PREFERENCES = ("normal", "preferred", "standby")
+
+
+def group_quality(samples: tuple, previous: str, latency: int, count: int) -> str:
+    window = samples[-count:]
+    if not window:
+        return "checking"
+    good = [ms is not None and ms <= latency for ms in window]
+    if (previous == "checking" and good[-1]) or (len(window) == count and all(good)):
+        return "stable"
+    if len(window) == count and not any(good):
+        return "slow" if any(ms is not None for ms in window) else "unreachable"
+    return previous
 
 
 def _bps(mbit: float) -> float:
@@ -227,3 +242,110 @@ class Balancer:
         for uid in self.assign.values():
             out[uid] = out.get(uid, 0) + 1
         return out
+
+
+class GroupBalancer:
+    """Назначает клиентам выходы общего пула, сохраняя приоритет собственной группы."""
+
+    def __init__(self):
+        self.assign: dict[str, str] = {}
+        self.overloaded: dict[str, float] = {}
+        self.moved: dict[str, float] = {}
+        self.last_move = -math.inf
+
+    def plan(self, members: list[dict], owners: dict[str, str], stats: Balancer,
+             threshold: float, now: float) -> dict[str, str]:
+        by_id = {m["id"]: m for m in members}
+        stable = [m["id"] for m in members if m["quality"] == "stable"]
+        own: dict[str | None, list[str]] = {}
+        standby = {m["id"] for m in members if m.get("preference") == "standby"}
+        for uid in stable:
+            own.setdefault(by_id[uid]["owner"], []).append(uid)
+        caps = stats.capacities(members)
+        rates = {uid: stats.rate(uid) for uid in by_id}
+        loads = {uid: stats._load(r, caps[uid]) for uid, r in rates.items()}
+        self.overloaded = {uid: self.overloaded.get(uid, now) for uid, load in loads.items() if load >= threshold}
+        previous = self.assign
+        self.assign = {pk: uid for pk, uid in previous.items() if pk in owners and uid in by_id
+                       and (uid in stable or not stable)}
+        self.moved = {pk: at for pk, at in self.moved.items() if pk in owners}
+        counts = stats.counts()
+        local_counts: dict[str, int] = {}
+        for pk, uid in self.assign.items():
+            counts[uid] = counts.get(uid, 0) + 1
+            if by_id[uid]["owner"] == owners[pk]:
+                local_counts[uid] = local_counts.get(uid, 0) + 1
+        recent: dict[str, list[float]] = {}
+        for (pk, _), rate in stats.client_rate.items():
+            if pk in owners and max(rate) > max(recent.get(pk, (0, 0))):
+                recent[pk] = rate
+
+        def projected(pk, uid):
+            r = recent.get(pk, (0, 0))
+            base = rates[uid]
+            return stats._load((base[0] + r[0], base[1] + r[1]), caps[uid])
+
+        def weight(uid):
+            return min(caps[uid]) * (2 if by_id[uid].get("preference") == "preferred" else 1)
+
+        def best(ids, owner):
+            def score(uid):
+                share = (local_counts.get(uid, 0) / weight(uid) if by_id[uid]["owner"] == owner
+                         else counts.get(uid, 0) / min(caps[uid]))
+                return (round(loads[uid] / QUANT), round(by_id[uid]["quota_used"], 1),
+                        by_id[uid]["owner"] == owner and uid in standby, share)
+            return min(ids, key=score)
+
+        def place(pk, uid):
+            self.assign[pk] = uid
+            counts[uid] = counts.get(uid, 0) + 1
+            if by_id[uid]["owner"] == owners[pk]:
+                local_counts[uid] = local_counts.get(uid, 0) + 1
+            loads[uid] = projected(pk, uid)
+            r = recent.get(pk, (0, 0))
+            rates[uid] = [rates[uid][0] + r[0], rates[uid][1] + r[1]]
+
+        for pk, owner in sorted(owners.items()):
+            if pk in self.assign or not by_id:
+                continue
+            local = own.get(owner, [])
+            local_spare = [uid for uid in local if projected(pk, uid) < threshold]
+            regular_spare = [uid for uid in local_spare if uid not in standby]
+            pool_spare = [uid for uid in stable if projected(pk, uid) < threshold]
+            foreign_slow = [uid for uid in by_id if by_id[uid]["owner"] != owner]
+            place(pk, best(regular_spare or local_spare or pool_spare or local or stable or foreign_slow or by_id,
+                           owner))
+
+        if now - self.last_move >= STEP:
+            # Сначала освобождаем перегруженные выходы от резервного трафика других групп.
+            def move_order(item):
+                pk, src = item
+                return by_id[src]["owner"] == owners[pk], -max(stats.client_rate.get((pk, src), (0, 0)))
+
+            for pk, src in sorted(self.assign.items(), key=move_order):
+                if now - self.moved.get(pk, -math.inf) < CLIENT_PAUSE:
+                    continue
+                owner = owners[pk]
+                local = [uid for uid in own.get(owner, []) if uid != src and projected(pk, uid) < threshold]
+                regular = [uid for uid in local if uid not in standby]
+                congested = (now - self.overloaded.get(src, math.inf) >= SUSTAIN
+                             and max(stats.client_rate.get((pk, src), (0, 0))) >= ACTIVE_BPS)
+                borrowed = by_id[src]["owner"] != owner
+                if congested:
+                    destinations = regular or local
+                elif borrowed or src in standby:
+                    returns = local if borrowed else regular
+                    spare = [uid for uid in returns if projected(pk, uid) < threshold - QUANT]
+                    destinations = [uid for uid in spare if uid not in standby] or spare
+                else:
+                    destinations = []
+                if congested and not destinations:
+                    destinations = [uid for uid in stable if uid != src and projected(pk, uid) < threshold]
+                if not destinations and not borrowed and src not in standby and max(recent.get(pk, (0, 0))) < ACTIVE_BPS:
+                    destinations = [uid for uid in regular if (local_counts.get(uid, 0) + 1) / weight(uid)
+                                    < local_counts[src] / weight(src) and loads[uid] <= loads[src] + QUANT]
+                if destinations:
+                    place(pk, best(destinations, owner))
+                    self.last_move = self.moved[pk] = now
+                    break
+        return dict(self.assign)

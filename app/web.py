@@ -1,7 +1,6 @@
 """Минимальный HTTP-фреймворк на стандартной библиотеке (без внешних зависимостей)."""
 from __future__ import annotations
 
-import errno
 import gzip
 import hashlib
 import ipaddress
@@ -158,17 +157,32 @@ def parse_cookies(header: str) -> dict[str, str]:
 
 
 class Request:
-    def __init__(self, h: BaseHTTPRequestHandler, path: str, params: dict):
+    def __init__(self, h: BaseHTTPRequestHandler, path: str, params: dict, *, proxy: bool = False):
         self.h = h
         self.method = h.command
         self.path = path
         self.params = params
         self.headers = h.headers
-        self.client_ip = client_key(h.client_address[0])     # IPv6 — сетью /64 (client_key)
+        addr = h.client_address[0]
+        # Прокси на этом же хосте заменяет X-Real-IP адресом своего клиента.
+        peer = ipaddress.ip_address(addr) if proxy else None
+        if isinstance(peer, ipaddress.IPv6Address) and peer.ipv4_mapped:
+            peer = peer.ipv4_mapped
+        if peer and peer.is_loopback:
+            values = h.headers.get_all("X-Real-IP", [])
+            if len(values) == 1:
+                try:
+                    addr = str(ipaddress.ip_address(values[0].strip()))
+                except ValueError:
+                    pass
+        self.client_ip = client_key(addr)     # IPv6 — сетью /64 (client_key)
         self.cookies = parse_cookies(h.headers.get("Cookie", ""))
         self.set_cookies: list[str] = []
         self._body = None
         self.authed = False             # вход проверен (auth_mw) или только что выдан (вход в панель)
+        self.account: str | None = None  # логин обычного администратора
+        self.account_generation: str | None = None
+        self.scope: str | None = None    # адрес, разрешённый обычному администратору
 
     def json(self, limit: int = MAX_BODY) -> dict:
         """limit — для запросов без входа (вход в панель): тело до MAX_BODY читается в память целиком."""
@@ -201,8 +215,9 @@ class Request:
 
 
 class App:
-    def __init__(self, base: str = ""):
+    def __init__(self, base: str = "", *, proxy: bool = False):
         self.base = base
+        self.proxy = proxy
         self.routes: list[tuple[str, re.Pattern, callable]] = []
         self.middleware = None
         self.static: tuple[str, str] | None = None
@@ -210,6 +225,7 @@ class App:
         self.public_files: set[str] = set()                  # какие файлы отдавать по public_static
         self.index_file: str | None = None
         self.public: set = set()                             # обработчики без проверки входа
+        self.scopes: dict = {}                               # остальные адреса доступны только системному администратору
         self._tag: tuple[float, str] | None = None           # (когда посчитан, отпечаток статики)
 
     def static_tag(self) -> str:
@@ -241,7 +257,7 @@ class App:
         mark = b"v-" + self.static_tag().encode() + b"/"
         return _STATIC_REF.sub(lambda m: m.group(1) + m.group(2) + mark, html)
 
-    def route(self, method: str, pattern: str, public: bool = False):
+    def route(self, method: str, pattern: str, public: bool = False, *, scope: str | None = None):
         # /lists/{lid} → именованные группы; {pk:path} — с косыми чертами
         # public=True: адрес без секретного префикса и без проверки входа
         rx = re.sub(r"\{(\w+):path\}", r"(?P<\1>.+)", pattern)
@@ -252,13 +268,15 @@ class App:
             self.routes.append((method, compiled, fn))
             if public:
                 self.public.add(fn)
+            if scope:
+                self.scopes[fn] = scope
             return fn
         return deco
 
-    def get(self, p, public=False): return self.route("GET", p, public)
-    def post(self, p, public=False): return self.route("POST", p, public)
-    def put(self, p, public=False): return self.route("PUT", p, public)
-    def delete(self, p, public=False): return self.route("DELETE", p, public)
+    def get(self, p, public=False, *, scope=None): return self.route("GET", p, public, scope=scope)
+    def post(self, p, public=False, *, scope=None): return self.route("POST", p, public, scope=scope)
+    def put(self, p, public=False, *, scope=None): return self.route("PUT", p, public, scope=scope)
+    def delete(self, p, public=False, *, scope=None): return self.route("DELETE", p, public, scope=scope)
 
     def handler(self):
         app = self
@@ -388,7 +406,8 @@ class App:
                         allowed = True
                         if method != self.command:
                             continue
-                        req = Request(self, path, m.groupdict())
+                        req = Request(self, path, m.groupdict(), proxy=app.proxy)
+                        req.scope = app.scopes.get(fn)
                         trust = getattr(self.server, "trust", None)
                         if app.middleware and fn not in app.public:
                             app.middleware(req)
@@ -454,18 +473,8 @@ class App:
         return H
 
     def serve(self, host: str, port: int, tls=None) -> ThreadingHTTPServer:
-        """tls — функция, возвращающая текущий SSLContext (или None для HTTP).
-        «Все адреса» (`0.0.0.0`, `::`) — один сокет IPv6, который принимает и IPv4; без IPv6 в ядре
-        (`ipv6.disable=1`) — только IPv4. Конкретный адрес (127.0.0.1 для SSH-туннеля) — как есть."""
-        if host in ("", "0.0.0.0", "::"):
-            try:
-                srv = DualServer(("::", port), self.handler())
-            except OSError as e:
-                if e.errno != errno.EAFNOSUPPORT:
-                    raise
-                srv = Server(("0.0.0.0", port), self.handler())
-        else:
-            srv = (DualServer if ":" in host else Server)((host, port), self.handler())
+        """Слушает IPv4. tls — функция, возвращающая текущий SSLContext (или None для HTTP)."""
+        srv = Server((host, port), self.handler())
         srv.tls = tls
         return srv
 
@@ -656,15 +665,6 @@ class Server(ThreadingHTTPServer):
 
     def handle_error(self, request, client_address):  # без трассировок на каждый обрыв
         log.debug("connection error from %s", client_address)
-
-
-class DualServer(Server):
-    """Сокет IPv6 с IPV6_V6ONLY = 0: те же порт и сокет принимают и IPv4 (адреса `::ffff:a.b.c.d`)."""
-    address_family = socket.AF_INET6
-
-    def server_bind(self):
-        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        super().server_bind()
 
 
 def _redirect_plain(sock) -> None:

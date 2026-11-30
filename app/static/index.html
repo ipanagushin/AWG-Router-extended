@@ -24,6 +24,9 @@
       <div class="brand brand-lg"><span class="brand-mark" aria-hidden="true"></span>AWG Router</div>
       <select id="lang-login"></select>
     </div>
+    <label class="field"><span data-i18n="acc.username"></span>
+      <input type="text" id="login-user" autocomplete="username" placeholder="admin" maxlength="32" autocapitalize="none" dir="ltr">
+    </label>
     <label class="field"><span data-i18n="login.password"></span>
       <input type="password" id="login-pass" autocomplete="current-password" required autofocus>
     </label>
@@ -41,17 +44,27 @@
     <div class="brand"><span class="brand-mark" aria-hidden="true"></span>AWG Router<span id="brand-traffic" class="brand-traffic" hidden></span></div>
     <div class="top-end">
       <div id="status" class="status"></div>
-      <select id="lang-top"></select>
-      <button type="button" id="theme-btn" class="theme-btn" aria-pressed="false"></button>
+      <div class="top-controls">
+        <select id="lang-top"></select>
+        <button type="button" id="theme-btn" class="theme-btn" aria-pressed="false"></button>
+        <button type="button" id="top-logout" class="logout-btn">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10 17l5-5-5-5m5 5H3m11-8h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4"/>
+          </svg>
+          <span class="logout-label" data-i18n="sy.logout"></span>
+        </button>
+      </div>
     </div>
   </header>
   <nav class="tabs" id="tabs" role="tablist">
     <button data-tab="overview" role="tab" data-i18n="tab.overview"></button>
     <button data-tab="clients" role="tab" data-i18n="tab.clients"></button>
     <button data-tab="exits" role="tab" data-i18n="tab.exits"></button>
+    <button data-tab="accounts" role="tab" data-i18n="tab.accounts"></button>
     <button data-tab="routing" role="tab" data-i18n="tab.routing"></button>
     <button data-tab="server" role="tab" data-i18n="tab.server"></button>
     <button data-tab="system" role="tab" data-i18n="tab.system"></button>
+    <button data-tab="security" role="tab" data-i18n="tab.security" hidden></button>
   </nav>
   <main id="main"></main>
 </div>

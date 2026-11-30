@@ -54,6 +54,10 @@ class UpRT:
         self.socks_ip: str | None = None        # адрес прокси SOCKS5 (имя разрешает панель)
         self.engine = "go"                      # go (amneziawg-go) | kernel (модуль ядра amneziawg)
         self.reresolved = 0.0                   # когда последний раз заново разбирали имя из Endpoint
+        self.group_probes: tuple[float | None, ...] = ()
+        self.group_probe_at = float("-inf")
+        self.group_probe_busy = False
+        self.group_quality = "checking"
 
 
 class HelperRT:

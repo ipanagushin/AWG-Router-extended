@@ -36,6 +36,21 @@ def global_ipv6(path: str = "/proc/net/if_inet6", limit: int = 4) -> list[str]:
     return out[:limit]
 
 
+def ingress_addresses(links: list[dict]) -> list[str]:
+    """IPv4-адреса интерфейсов хоста, на которых можно опубликовать AWG."""
+    out = {}
+    for link in links:
+        if link.get("ifname", "").startswith(_SKIP_IFACES):
+            continue
+        for addr in link.get("addr_info", []):
+            if not addr.get("local") or addr.get("scope") != "global" or addr.get("temporary") or addr.get("tentative"):
+                continue
+            ip = ipaddress.ip_address(addr["local"])
+            if ip.version == 4:
+                out[str(ip)] = None
+    return list(out)
+
+
 def udp6_listening(port: int, path: str = "/proc/net/udp6") -> bool:
     """Есть ли на хосте UDP-сокет IPv6 на этом порту (AWG в режиме хоста или docker-proxy)."""
     try:

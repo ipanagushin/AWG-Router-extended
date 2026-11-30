@@ -6,10 +6,10 @@ import hashlib
 import json
 import time
 
-from .. import (awgconf, checks, config, countries, hostnet, limits, lists, notify,
+from .. import (awgconf, balance, checks, config, countries, hostnet, limits, lists, notify,
                 selfupdate, totp)
 from ..i18n import Msg
-from ..panel import (app, engine, notifier, panel_origin, panel_url, store, tls, updates)
+from ..panel import (app, engine, notifier, panel_access, panel_origin, panel_url, store, tls, updates)
 from ..store import Store
 from ..traffic import month_key
 from . import auth, clients, routing, server, telegram
@@ -32,6 +32,8 @@ def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts
         info = {"config_error": str(e)}
     eff = engine.resolve("up:" + u["id"], st)
     return {"id": u["id"], "name": u["name"], "num": u["num"],
+            "owner": u.get("owner"), "verified": bool(u.get("verified")),
+            "group_preference": u.get("group_preference", "normal"),
             "iface": f"{config.IFACE_PREFIX}{u['num']}", "enabled": u.get("enabled", True),
             "fallback": u.get("fallback", "direct"), "created": u.get("created"),
             **info, "health": engine.health.get(u["id"], {"state": "down"}), "effective": eff,
@@ -61,34 +63,32 @@ def _state_tag(out: dict) -> str:
     return hashlib.sha256(json.dumps(out, default=plain).encode()).hexdigest()[:20]
 
 
-@app.get("/api/state")
+@app.get("/api/state", scope="session")
 def get_state(req):
     """Состояние для браузера. Заголовок X-State-Tag с отпечатком прошлого ответа: ничего не изменилось —
     короткий ответ {"same": true} со временем, процессором, памятью и скоростью клиентов (без сжатия и разбора
     всего состояния)."""
-    out = _state_view()
+    account = auth.request_account(req)
+    out = _state_view(account) if account else _state_view()
     last = out["engine"].pop("last_reconcile")
     out["tag"] = _state_tag(out)
     out["engine"]["last_reconcile"] = last
     vol = {"now": time.time(),
            # демо: постоянные числа — снимки README не меняются от загрузки машины, где их снимали
-           "system": {"cpu": 7.0, "cores": 2, "load": [0.14, 0.11, 0.09], "mem": [770 * 2**20, 2 * 2**30]}
+           "system": None if account else {"cpu": 7.0, "cores": 2, "load": [0.14, 0.11, 0.09], "mem": [770 * 2**20, 2 * 2**30]}
            if config.DRY_RUN else hostnet.system_view(),
            # скорость клиентов сейчас (список клиентов, 1.23.0): меняется на каждом замере — вне отпечатка
            "speeds": engine.client_speeds()}
+    if account:
+        own = {row["public_key"] for row in out["clients"]}
+        vol["speeds"] = {pk: v for pk, v in vol["speeds"].items() if pk in own}
     seen = req.headers.get("X-State-Tag") if req is not None and getattr(req, "headers", None) else None
     if seen and seen == out["tag"]:
         return {"same": True, "tag": out["tag"], "last_reconcile": last, **vol}
     return {**out, **vol}
 
 
-def _state_view() -> dict:
-    st = store.snapshot()
-    t = engine.target
-    bal_members = {m["id"] for m in engine.balance_members(st)}
-    bal_counts = {}
-    for uid in engine.bal.values():
-        bal_counts[uid] = bal_counts.get(uid, 0) + 1
+def _client_rows(st: dict, account: str | None, default_rates: dict | None = None) -> list[dict]:
     # Адрес панели и ссылки — один раз на запрос: share_url() на каждого клиента заново копировал всё
     # состояние (panel_url → snapshot), и ответ на тысячу клиентов со ссылками занимал полторы секунды.
     origin = panel_origin()
@@ -96,20 +96,43 @@ def _state_view() -> dict:
     for tok, sh in st.get("shares", {}).items():
         share_of.setdefault(sh.get("pk"), tok)
     bot_name = telegram.bot.username()      # приглашение клиента в бота — по тому же ключу, что личная ссылка
+    ingress_ips = engine.srv.ingress_ips()
+    own_exits = {u["id"] for u in st["upstreams"] if u.get("owner") == account} if account else set()
     rows = []
     for c in engine.clients:
-        cp = st["clients"].get(c["public_key"], {})
-        pol = engine.policy_for(st, c["public_key"])
-        out = engine.default_out(st, c["public_key"], pol)
-        rows.append({
+        pk = c["public_key"]
+        owner = st.get("client_owners", {}).get(pk)
+        if account and owner != account:
+            continue
+        cp = st["clients"].get(pk, {})
+        pol = engine.policy_for(st, pk)
+        out = engine.default_out(st, pk, pol)
+        host = (st.get("chost") or {}).get(pk)
+        row = {
             **c,
+            "owner": owner,
+            "dns": st.get("client_dns", {}).get(pk, []),
             "traffic": engine.traffic.view(c["public_key"], history=False),
-            "limits": limits.view(st.get("limits", {}).get(c["public_key"])),
+            "limits": limits.view(st.get("limits", {}).get(pk)),
             "share_url": f"{origin}/s/{share_of[c['public_key']]}" if c["public_key"] in share_of else None,
             "bot_url": f"https://t.me/{bot_name}?start={share_of[c['public_key']]}"
                        if bot_name and c["public_key"] in share_of else None,
-            "cps": clients.cps_view(st.get("cps", {}).get(c["public_key"])),
-            "host": (st.get("chost") or {}).get(c["public_key"]),
+            "cps": clients.cps_view(st.get("cps", {}).get(pk)),
+            "host": host if host and ":" not in host and (not ingress_ips or host in ingress_ips) else None,
+        }
+        if owner and default_rates and owner in default_rates:
+            row["default_rates"] = default_rates[owner]
+        if account:
+            u = Store.upstream(st, out[3:]) if out.startswith("up:") else None
+            if "by_out" in row["traffic"]:
+                row["traffic"]["by_out"] = {uid: value for uid, value in row["traffic"]["by_out"].items() if uid in own_exits}
+            row.update(policy={"outbound": "inherit", "rules_mode": "inherit", "rules": [], "note": cp.get("note", "")},
+                       default=out if u and u.get("owner") == account else "block",
+                       effective=u["num"] if u and u.get("owner") == account else "block",
+                       shared_exit=bool(u and u.get("owner") != account), balanced=bool(u))
+            rows.append(row)
+            continue
+        rows.append({**row,
             "policy": {"outbound": cp.get("outbound", "inherit"),
                        "rules_mode": cp.get("rules_mode", "inherit"),
                        "rules": cp.get("rules") or [], "note": cp.get("note", "")},
@@ -122,18 +145,50 @@ def _state_view() -> dict:
             "effective": engine.resolve(out, st),
         })
     rows.sort(key=lambda c: tuple(int(x) for x in (c.get("ip") or "255.255.255.255").split(".")))
+    return rows
+
+
+def _state_view(account: str | None = None) -> dict:
+    st = store.snapshot()
+    t = engine.target
+    hosts = {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st)}
+    primary = Store.group_primary_exits(st)
+    rows = _client_rows(st, account, Store.group_default_rates(st, primary))
+    primary_ids = {u["id"] for u in primary.values()}
+    if account:
+        upstreams = []
+        for u in st["upstreams"]:
+            if u.get("owner") == account:
+                view = _upstream_view(st, u, set(), {})
+                view.update(refs=[], fallback="block", effective="block", quota_action="notify", primary=u["id"] in primary_ids)
+                upstreams.append(view)
+        return {"account": {"username": account, "role": "group"}, "demo": config.DRY_RUN,
+                "security": {"totp": bool(st.get("panel_accounts", {}).get(account, {}).get("totp")),
+                             "session_hours": auth.SESSION_TTL // 3600},
+                "target": {"exists": t.exists} if t else None,
+                "engine": {"last_reconcile": engine.last_reconcile}, "phase": engine.phase(),
+                "clients": rows, "upstreams": upstreams, "hosts": hosts,
+                "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
+                "can_create_clients": Store.can_add_client(st, account),
+                "routing": {"default": "block", "rules": []}, "lists": [], "settings": {}}
+    bal_members = {m["id"] for m in engine.balance_members(st)}
+    bal_counts = _counts(engine.bal)
+    group_counts = _counts(getattr(engine, "group_bal", {}))
+    group_options = st["routing"].get("balance") or {}
     return {
+        "account": {"username": auth.SYSTEM_ACCOUNT, "role": "system"},
+        "accounts": auth.account_summaries(st),
         "demo": config.DRY_RUN,
         "target": {"container": t.container, "kind": t.kind, "pid": t.pid, "iface": t.iface,
                    "conf": t.conf_path, "exists": t.exists} if t else None,
-        "panel": {"url": panel_url(), "access": "ssh" if config.PANEL_HOST.startswith("127.") else "public",
+        "panel": {"url": panel_url(), "access": panel_access(),
                   "tls": tls.status(), "mode": config.AWG_MODE, "ip": engine.srv.public_host(st)},
         "target_error": engine.target_error,
         "engine": {"last_apply": engine.last_apply, "last_reconcile": engine.last_reconcile,
                    "last_error": engine.last_error, "ruleset_size": len(engine.ruleset)},
         "phase": engine.phase(),
         "routing": st["routing"],
-        "hosts": {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st)},
+        "hosts": hosts,
         "global_effective": engine.resolve(engine.default_out(st, None), st),
         "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st))},
         "country_presets": countries.view(),     # «Применить для …» и выбор страны в правиле
@@ -146,8 +201,12 @@ def _state_view() -> dict:
         "tg_bot": telegram.bot.view(),
         # бот сейчас идёт запасным путём: выбранный не отвечает (notify.Paths, 1.23.0)
         "tg_path": notify.paths.view(notify.cfg_of(st)["via"]),
-        "upstreams": [_upstream_view(st, u, bal_members, bal_counts) for u in st["upstreams"]],
+        "upstreams": [{**_upstream_view(st, u, bal_members, bal_counts), "primary": u["id"] in primary_ids,
+                       "group_clients": group_counts.get(u["id"], 0)}
+                      for u in st["upstreams"]],
         "balance": {"members": sorted(bal_members), "new": engine.bal_new},
+        "group_balance": {k: group_options.get(k, v) for k, v in balance.GROUP_DEFAULTS.items()},
+        "group_balance_ranges": balance.GROUP_RANGES,
         "shaping": engine.shape_state and {k: v for k, v in engine.shape_state.items() if k != "sig"},
         "direct_traffic": engine.traffic.out_view("direct"),
         "server_traffic": engine.traffic.server_view(),
