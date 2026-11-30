@@ -262,7 +262,7 @@ class GroupBalancer:
         self.moved: dict[str, float] = {}
         self.last_move = -math.inf
 
-    def plan(self, members: list[dict], owners: dict[str, str], stats: Balancer,
+    def plan(self, members: list[dict], owners: dict[str, str | None], stats: Balancer,
              threshold: float, now: float) -> dict[str, str]:
         by_id = {m["id"]: m for m in members}
         stable = [m["id"] for m in members if m["quality"] == "stable"]

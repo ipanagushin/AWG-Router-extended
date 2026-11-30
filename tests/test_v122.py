@@ -158,7 +158,7 @@ class ShareAtCreateTest(unittest.TestCase):
         cfg = clients.share_info(tok)["config"]
         if cfg:                                                       # в демо у клиента панели ключ есть
             self.assertNotIn("name", cfg)
-            self.assertRegex(cfg["filename"], r"^\d{8}\.conf$")
+            self.assertEqual(cfg["filename"], "share-info.conf")
         self.assertIsNone(clients.share_info("y" * 24))
 
 
@@ -1103,7 +1103,7 @@ class ContainerPortTest(unittest.TestCase):
 
 
 class ClientLabelTest(unittest.TestCase):
-    """Файл конфига и описание в vpn:// — 8 цифр клиента, а не его имя (1.22.0), и в панели тоже."""
+    """Файл конфига и описание в vpn:// используют имя клиента."""
 
     @classmethod
     def setUpClass(cls):
@@ -1113,16 +1113,14 @@ class ClientLabelTest(unittest.TestCase):
         import base64
         import json as _json
         import zlib
-        from app import users
         pk = clients.add_user(Req({"name": "label-name"}))["public_key"]
         cfg = panel.engine.srv.client_config(pk)
-        self.assertEqual(cfg["filename"], users.conf_filename(pk))
+        self.assertEqual(cfg["filename"], "label-name.conf")
         self.assertEqual(cfg["name"], "label-name")                   # панели имя по-прежнему нужно
         raw = base64.urlsafe_b64decode(cfg["link"][len("vpn://"):] + "==")
         doc = _json.loads(zlib.decompress(raw[4:]))
-        self.assertEqual(doc["description"], users.conf_label(pk))
+        self.assertEqual(doc["description"], "label-name")
         self.assertNotIn("label-name", cfg["conf"])
-        self.assertNotIn("label-name", zlib.decompress(raw[4:]).decode())
 
     def test_no_period_after_a_command(self):
         """Точка сразу за командой копируется вместе с ней — и команда не работает."""

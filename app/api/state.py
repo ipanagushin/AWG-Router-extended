@@ -132,6 +132,8 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
     ingress_ips = engine.srv.ingress_ips()
     own_exits = {u["id"] for u in st["upstreams"] if u.get("owner") == account} if account else set()
     exits_by_num = {u["num"]: u for u in st["upstreams"]}
+    exits_by_id = {u["id"]: u for u in st["upstreams"]} if account else {}
+    recent = engine.recent_client_exits if account else {}
     skipped = set((st["routing"].get("balance") or {}).get("skip") or [])
     rows = []
     for c in engine.clients:
@@ -157,6 +159,7 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
             "host": host if host and ":" not in host and (not ingress_ips or host in ingress_ips) else None,
             "fixed_exit": cp.get("fixed_exit") if not account or cp.get("fixed_exit") in own_exits else None,
             "fixed_exit_assigned": bool(cp.get("fixed_exit")),
+            "fixed_fallback": cp.get("fixed_fallback", "block") if cp.get("fixed_exit") else None,
             "manual_route": bool(cp.get("fixed_exit") or cp.get("outbound", "inherit") != "inherit"),
             "balanced": bool(pol.get("group") or pol["balanced"]),
             "fixed_choices": [u["id"] for u in st["upstreams"] if u.get("owner") == account
@@ -167,13 +170,32 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
         if account:
             actual = exits_by_num.get(effective)
             shared = actual and actual["id"] not in own_exits and Store.pool_allows(actual, pk, owner)
+            by_out = row["traffic"].get("by_out", {})
+            exit_traffic = []
+            for uid, (rx, tx) in by_out.items():
+                if not (rx or tx):
+                    continue
+                totals = {"month_rx": rx, "month_tx": tx}
+                if uid == "direct":
+                    exit_traffic.append({"direct": True, **totals})
+                elif u := exits_by_id.get(uid):
+                    if uid in own_exits or (uid not in skipped and Store.pool_allows(u, pk, owner)):
+                        exit_traffic.append({"name": u["name"], **totals})
+            pool_traffic = sorted({
+                u["name"] for uid in recent.get(pk, ())
+                if uid not in own_exits and uid not in skipped and (u := exits_by_id.get(uid))
+                and Store.pool_allows(u, pk, owner)
+            })
             if "by_out" in row["traffic"]:
-                row["traffic"]["by_out"] = {uid: value for uid, value in row["traffic"]["by_out"].items() if uid in own_exits}
+                row["traffic"] = {**row["traffic"], "by_out": {uid: value for uid, value in by_out.items() if uid in own_exits}}
             row.update(policy={"outbound": "inherit", "rules_mode": "inherit", "rules": [], "note": cp.get("note", "")},
                        default=out if not out.startswith("up:") or out[3:] in own_exits else "block",
                        effective=effective if effective in ("direct", "block") or actual and actual["id"] in own_exits else "block",
                        shared_exit=bool(shared),
-                       shared_exit_name=actual["name"] if shared and actual["id"] not in skipped else None)
+                       shared_exit_name=actual["name"] if shared and actual["id"] not in skipped else None,
+                       shared_pool=bool(shared and pol.get("group")),
+                       pool_traffic=pool_traffic,
+                       exit_traffic=sorted(exit_traffic, key=lambda x: -(x["month_rx"] + x["month_tx"])))
             rows.append(row)
             continue
         rows.append({**row,

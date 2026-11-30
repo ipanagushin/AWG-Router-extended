@@ -14,6 +14,7 @@ import re
 import secrets
 import subprocess
 import time
+import unicodedata
 
 from . import awgconf, awgserver, config, cps, hostnet, ingress, system
 from .awgserver import ServerConf
@@ -71,19 +72,40 @@ class UserError(MsgError):
 
 
 TUNNEL_NAME = re.compile(r"[A-Za-z0-9_=+.-]{1,15}")
+_RUSSIAN = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+_LATIN = ("a", "b", "v", "g", "d", "e", "yo", "zh", "z", "i", "y", "k", "l", "m", "n", "o",
+          "p", "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya")
+_TRANSLIT = str.maketrans({**dict(zip(_RUSSIAN, _LATIN, strict=True)),
+                           **dict(zip(_RUSSIAN.upper(), (c.capitalize() for c in _LATIN), strict=True))})
+_RESERVED_FILE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.IGNORECASE)
 
 
-def conf_label(pk: str) -> str:
-    """Название подключения у клиента — 8 цифр из его ключа (1.22.0, решение владельца): одно и то же при
-    каждом скачивании, у разных клиентов разное, и без имени, которое клиенту дал владелец панели. Подходит
-    приложениям AmneziaWG и WireGuard: имя туннеля у них — [A-Za-z0-9_=+.-]{1,15}."""
-    num = int.from_bytes(hashlib.sha256(pk.encode()).digest()[:8], "big") % 10 ** 8
-    return f"{num:08d}"
+def conf_label(pk: str, name: str = "", *, host: str | None = None, duplicate: bool = False) -> str:
+    """Имя профиля для AmneziaVPN и имя туннеля для .conf, не длиннее 15 символов."""
+    label = unicodedata.normalize("NFKC", name).translate(_TRANSLIT)
+    label = unicodedata.normalize("NFKD", label)
+    label = "".join(c for c in label if not unicodedata.combining(c))
+    label = re.sub(r"[^A-Za-z0-9_=+.-]+", "-", label).strip("-.")
+    if not label:
+        num = int.from_bytes(hashlib.sha256(pk.encode()).digest()[:8], "big") % 10 ** 8
+        label = f"{num:08d}"
+    if _RESERVED_FILE.match(label):
+        label = "vpn-" + label
+    if host or duplicate:
+        suffix = hashlib.sha256(f"{pk}|{host or ''}".encode()).hexdigest()[:6]
+        return f"{label[:8].rstrip('-.')}-{suffix}"
+    return label[:15].rstrip("-.")
 
 
-def conf_filename(pk: str) -> str:
+def conf_filename(pk: str, name: str = "", *, host: str | None = None, duplicate: bool = False) -> str:
     """Имя файла конфига = имя туннеля в приложениях AmneziaWG и WireGuard."""
-    return conf_label(pk) + ".conf"
+    return conf_label(pk, name, host=host, duplicate=duplicate) + ".conf"
+
+
+def _stored_name(row: dict) -> str:
+    data = row.get("userData")
+    name = data.get("clientName") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else ""
 
 
 EXTRA_HOSTS_MAX = 16
@@ -509,23 +531,22 @@ class ServerManager:
         prof = self.profile(st, sc, pk, endpoint)
         override = cps.for_client(st.get("cps", {}).get(pk))      # свои I1–I5 клиента
         conf = awgserver.client_conf(sc, prof, p, priv, override)
-        name = self._name(rows, pk) or p.ip
-        # Название подключения по умолчанию — 8 цифр клиента (conf_label), и в имени файла, и в vpn:// для AmneziaVPN: ни
-        # имени клиента, ни адреса сервера (его приложение и так показывает; issue #7). В .conf и QR названия
-        # нет вовсе: приложения AmneziaWG берут его из имени файла или спрашивают. name — только для панели.
-        label = conf_label(pk)
-        if host:
-            # До 15 символов для имени туннеля. Разные адреса можно импортировать рядом.
-            label += "-" + hashlib.sha256(host.encode()).hexdigest()[:6]
-        filename = label + ".conf" if host else conf_filename(pk)
-        return {"name": name, "conf": conf, "filename": filename,
-                "link": awgserver.vpn_link(sc, prof, p, priv, conf, label, override),
+        name = self._name(rows, pk, "")
+        label = conf_label(pk, name).casefold()
+        duplicate = not host and any(
+            isinstance(r["clientId"], str) and r["clientId"] != pk
+            and conf_label(r["clientId"], _stored_name(r)).casefold() == label
+            for r in rows
+        )
+        filename = conf_filename(pk, name, host=host, duplicate=duplicate)
+        return {"name": name or pk[:8] or p.ip, "conf": conf, "filename": filename,
+                "link": awgserver.vpn_link(sc, prof, p, priv, conf, filename.removesuffix(".conf"), override),
                 "warn_host": not endpoint}
 
     @staticmethod
-    def _name(rows: list[dict], pk: str) -> str:
-        r = next((r for r in rows if r["clientId"] == pk), None)
-        return ((r or {}).get("userData") or {}).get("clientName") or pk[:8]
+    def _name(rows: list[dict], pk: str, default: str | None = None) -> str:
+        r = next((r for r in rows if r["clientId"] == pk), {})
+        return _stored_name(r) or (pk[:8] if default is None else default)
 
     # -------------------------------------------------------------- сервер
     def server_view(self) -> dict:

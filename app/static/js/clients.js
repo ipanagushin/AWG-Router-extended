@@ -101,13 +101,16 @@ function clientRow(c, groupLabel) {
     : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`
       + (online && !group ? `<span class="cl-speed small muted" data-speed="${esc(c.public_key)}"></span>` : "");
   const manual = c.manual_route;
+  const pool = c.enabled && (c.shared_pool ? "cl.shared_pool" : c.pool_traffic?.length ? "cl.shared_pool_traffic" : "");
   return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc(query)}">
     <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
     <td data-m="sub" class="nowrap"><bdi>${esc(c.ip || "—")}</bdi></td>
     <td data-m="sub">${activity}</td>
     <td data-m="month" class="nowrap muted"><span class="m-label">${esc(t("ex.month"))}: </span>${group ? esc(fmtBytes(monthBytes(c))) : trafficCell(c)}</td>
-    <td data-m="right">${c.shared_exit ? `<bdi>${esc(c.shared_exit_name || t("acc.shared_exit"))}</bdi>` : effChip(c.effective, wanted)}${manual ? `<div class="small muted" style="margin-top:3px">${esc(t("cl.manual"))}</div>`
-      : c.balanced ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
+    <td data-m="right">${c.shared_exit ? `<bdi>${esc(c.shared_exit_name || t("acc.shared_exit"))}</bdi>` : effChip(c.effective, wanted)}
+      ${pool ? `<div class="small muted">${esc(t(pool))}</div>` : ""}
+      ${manual ? `<div class="small muted" style="margin-top:3px">${esc(t(c.fixed_exit_assigned && c.balanced ? "pool.fixed_failover_active" : "cl.manual"))}</div>`
+        : c.balanced && !pool ? `<div class="small muted" style="margin-top:3px">⚖️ ${esc(t("cl.balanced"))}</div>` : ""}</td>
   </tr>`];
 }
 /* Скорость клиентов сейчас (1.23.0): S.speeds приходит с каждым ответом опроса, и короткий ответ «ничего не
@@ -182,21 +185,19 @@ function exitQuota(u) {
   return `${esc(t("share.of", { used: fmtBytes(used), limit: fmtBytes(u.quota) }))}
     <div class="meter ${pct >= 90 ? "hot" : ""}"><span style="width:${pct}%"></span></div>`;
 }
-/** Трафик клиента в «Управлении»: за месяц и за всё время, а если был трафик через выходы — рядом, своей колонкой,
- *  «За месяц по выходам», выход на строку. Раньше разбивка шла под ними во всю ширину, и с балансировкой (много выходов)
- *  растягивала окно; колонка рядом с двумя суммами занимает место, что там и так пустует (решение владельца 2026-11-20). */
 function trafficHtml(c) {
   const tr = c.traffic || {}, bo = tr.by_out || {};
-  const sums = `<div><span>${esc(t("cl.this_month"))}</span><b>↓ ${esc(fmtBytes(tr.month_tx))} ↑ ${esc(fmtBytes(tr.month_rx))}</b></div>
-        <div><span>${esc(t("cl.all_time"))}</span><b>↓ ${esc(fmtBytes(tr.total_tx))} ↑ ${esc(fmtBytes(tr.total_rx))}</b></div>`;
-  const keys = ["direct", ...S.upstreams.map((u) => u.id)].filter((k) => bo[k]);
-  if (!keys.length) return `<div class="kv" style="margin-bottom:16px">${sums}</div>`;
-  const rows = keys.map((k) => {
-    const name = k === "direct" ? esc(t("out.direct")) : `<bdi>${esc(upstreamById(k).name)}</bdi>`;
-    return `<div><span>${name}</span><b>↓ ${esc(fmtBytes(bo[k][1]))} ↑ ${esc(fmtBytes(bo[k][0]))}</b></div>`;
-  }).join("");
-  return `<div class="c-traffic"><div class="kv">${sums}</div>
-        <div class="by-exit"><span>${esc(t("cl.by_exit"))}</span>${rows}</div></div>`;
+  const exits = c.exit_traffic || [{ id: "direct", direct: true }, ...S.upstreams].filter((u) => bo[u.id]).map((u) => ({
+    name: u.name, direct: u.direct, month_rx: bo[u.id][0], month_tx: bo[u.id][1],
+  }));
+  const rows = exits.map((u) => `<div><dt><bdi>${esc(u.direct ? t("out.direct") : u.name)}</bdi></dt><dd>${arrows(u)}</dd></div>`).join("");
+  return `
+    <dl class="client-stat-list">
+      <div><dt>${esc(t("cl.this_month"))}</dt><dd>${arrows(tr)}</dd></div>
+      <div><dt>${esc(t("cl.all_time"))}</dt><dd>${arrows(tr, "total")}</dd></div>
+    </dl>
+    <h3>${esc(t("cl.by_exit"))}</h3>
+    ${rows ? `<dl class="client-stat-list">${rows}</dl>` : `<p class="muted small">${esc(t("cl.no_exit_traffic"))}</p>`}`;
 }
 function filterClients() {
   const q = ($("#client-search").value || "").toLowerCase().trim();
@@ -393,13 +394,28 @@ function editClient(pk, section = null) {
   let view = section || (c.has_config ? "connect" : group ? "manage" : "route");
   const L = c.limits || {};
   const fixed = c.fixed_exit || (c.fixed_exit_assigned ? "_" : "");
+  const fixedFallback = c.fixed_fallback || (fixed ? "block" : "auto");
   const exits = S.upstreams.filter((u) => (c.fixed_choices || []).includes(u.id));
   const fixedField = fixed || exits.length ? `<label class="field"><span>${esc(t("pool.fixed"))}</span>
     <select id="c-fixed" data-field="fixed_exit"><option value="">${esc(t("pool.fixed_auto"))}</option>
       ${fixed && !exits.some((u) => u.id === fixed) ? `<option value="${esc(fixed)}" selected>${esc(t("pool.fixed_unavailable"))}</option>` : ""}
       ${exits.map((u) => `<option value="${esc(u.id)}" ${u.id === fixed ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>
-    <span class="hint">${esc(t("pool.fixed_hint"))}</span></label>` : "";
-  const defaultRate = (key) => c.default_rates?.[key] ? t("acc.rate_default", { n: c.default_rates[key] }) : t("cl.no_limit");
+    <span class="hint">${esc(t("pool.fixed_hint"))}</span></label>
+    <label class="field" id="c-fixed-fallback-field" ${fixed ? "" : "hidden"}>
+      <span>${esc(t("pool.fixed_failover"))}</span>
+      <select id="c-fixed-fallback" data-field="fixed_fallback">
+        <option value="auto" ${fixedFallback === "auto" ? "selected" : ""}>${esc(t("pool.fixed_failover_auto"))}</option>
+        <option value="block" ${fixedFallback === "block" ? "selected" : ""}>${esc(t("pool.fixed_failover_block"))}</option>
+      </select>
+      <span class="hint">${esc(t("pool.fixed_failover_hint"))}</span>
+    </label>` : "";
+  const rateField = (key, id) => {
+    const cap = c.default_rates?.[key];
+    return `<label class="field"><span>${esc(t("cl." + key))}</span>
+      <input type="number" id="${id}" data-field="${key}" min="0" ${cap ? `max="${esc(cap)}"` : ""} step="any"
+        inputmode="decimal" placeholder="${esc(cap ? t("acc.rate_default", { n: cap }) : t("cl.no_limit"))}" value="${esc(L[key] || "")}">
+      ${cap ? `<span class="hint">${esc(t("acc.rate_max", { n: cap }))}</span>` : ""}</label>`;
+  };
   const note = `<label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}" placeholder="${esc(t("cl.note_ph"))}"></label>`;
   openModal(c.name || c.ip, `
     <p class="muted small" style="margin-top:0"><bdi>${esc(c.ip || "")}</bdi> · ${esc(t("cl.key"))} <span class="mono">${esc(pk.slice(0, 10))}…</span>${c.enabled ? "" : ` · <span class="err">${esc(t("cl.disabled_tag"))}</span>`}</p>
@@ -407,6 +423,7 @@ function editClient(pk, section = null) {
       <button type="button" data-v="connect">${esc(t("cl.v_connect"))}</button>
       ${group ? "" : `<button type="button" data-v="route">${esc(t("cl.v_route"))}</button>`}
       <button type="button" data-v="manage">${esc(t("cl.v_manage"))}</button>
+      <button type="button" data-v="stats">${esc(t("cl.v_stats"))}</button>
     </div>
     <div id="c-pane-connect" class="c-pane">${hostSelect("c-host", c.host || "")}<div id="c-cps-box"></div>${c.has_config ? configHostSelect() : ""}<div id="c-conn"></div><div id="c-client-links" data-pk="${esc(pk)}"></div></div>
     <div id="c-pane-route" class="c-pane">
@@ -420,12 +437,12 @@ function editClient(pk, section = null) {
       <div id="c-rules"></div>
       ${group ? "" : note}
     </div>
+    <div id="c-pane-stats" class="c-pane">${trafficHtml(c)}</div>
     <div id="c-pane-manage" class="c-pane">
       <label class="field"><span>${esc(t("cl.name"))}</span><input type="text" id="c-name" maxlength="60" value="${esc(c.name)}"></label>
       ${fixedField}
       <label class="field"><span>${esc(t("acc.client_dns"))}</span><input type="text" data-field="dns" id="c-dns" dir="ltr" value="${esc((c.dns || []).join(", "))}" placeholder="${esc(t("acc.dns_default"))}"></label>
       ${group ? note : ""}
-      ${trafficHtml(c)}
       <div class="row2">
         <label class="field"><span>${esc(t("cl.expires"))}</span>
           <input type="date" id="c-exp" value="${esc(L.expires ? isoDay(L.expires) : "")}">
@@ -436,10 +453,8 @@ function editClient(pk, section = null) {
           <span class="hint">${esc(t("cl.quota_hint", { time: monthResetLocal() }))}</span></div>
       </div>
       <div class="row2">
-        <label class="field"><span>${esc(t("cl.rate_down"))}</span>
-          <input type="number" id="c-rd" min="0" step="any" inputmode="decimal" placeholder="${esc(defaultRate("rate_down"))}" value="${L.rate_down || ""}"></label>
-        <label class="field"><span>${esc(t("cl.rate_up"))}</span>
-          <input type="number" id="c-ru" min="0" step="any" inputmode="decimal" placeholder="${esc(defaultRate("rate_up"))}" value="${L.rate_up || ""}"></label>
+        ${rateField("rate_down", "c-rd")}
+        ${rateField("rate_up", "c-ru")}
       </div>
       <p class="small muted" style="margin:-6px 0 14px">${esc(t(c.default_rates ? "acc.rate_hint" : "cl.rate_hint"))}</p>
       <div class="manage-row">
@@ -451,6 +466,12 @@ function editClient(pk, section = null) {
   // телефоне подпись переносится внутри кнопки, кнопки остаются в одной строке
   `<button class="btn danger left" id="c-delete">${esc(t("cl.delete"))}</button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`);
 
+  const pin = $("#c-fixed");
+  const fallback = $("#c-fixed-fallback");
+  if (pin) pin.onchange = () => {
+    $("#c-fixed-fallback-field").hidden = !pin.value;
+    fallback.value = pin.value === fixed ? fixedFallback : "auto";
+  };
   const hostSel = $("#c-host");
   if (hostSel) hostSel.onchange = async () => {
     hostSel.disabled = true;
@@ -540,7 +561,8 @@ function editClient(pk, section = null) {
   const showView = () => {
     $$("#c-view button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === view));
     $$(".c-pane").forEach((el) => el.hidden = el.id !== "c-pane-" + view);
-    $("#c-save").hidden = view === "connect";
+    $("#c-save").hidden = view === "connect" || view === "stats";
+    $("#c-delete").hidden = view === "stats";
     if (view === "connect" && !$("#c-pane-connect").dataset.loaded) {
       $("#c-pane-connect").dataset.loaded = 1;
       if (c.has_config) loadCps();
@@ -601,30 +623,43 @@ function editClient(pk, section = null) {
   $("#c-save").onclick = async () => {
     if (badNumber(["c-quota", "c-rd", "c-ru"])) return;
     try {
-      const name = $("#c-name").value.trim();
-      if (name && name !== c.name) await api("PUT", "users/" + encodeURIComponent(pk), { name });
-      const dns = $("#c-dns").value.trim();
-      if (dns !== (c.dns || []).join(", ")) await api("PUT", "client-dns/" + encodeURIComponent(pk), { dns });
       const exp = $("#c-exp").value ? Math.floor(new Date($("#c-exp").value + "T23:59:59").getTime() / 1000) : null;
       const q = $("#c-quota").value.trim();
       const per = $("#c-period").value;
       const oldQ = L.quota ? String(+(L.quota / 1024 ** 3).toFixed(3)) : "";
-      const rd = $("#c-rd").value.trim(), ru = $("#c-ru").value.trim();
+      const rates = {};
+      for (const [key, id] of [["rate_down", "c-rd"], ["rate_up", "c-ru"]]) {
+        const field = $("#" + id);
+        const value = field.value.trim();
+        if (value === String(L[key] || "")) continue;
+        if (field.validity.rangeOverflow) {
+          const error = { field: key, message: t("err.group_rate_max", { max: field.max }) };
+          view = "manage"; showView(); toast(error.message, true); markField(error, $("#modal")); return;
+        }
+        rates[key] = value || null;
+      }
       if (exp !== (L.expires || null) || q !== oldQ || per !== (L.period || "month")
-          || rd !== String(L.rate_down || "") || ru !== String(L.rate_up || "")) {
+          || Object.keys(rates).length) {
         const r = await api("PUT", "limits/" + encodeURIComponent(pk), { expires: exp, quota_gb: q === "" ? null : +q, period: per,
-          rate_down: rd || null, rate_up: ru || null });
+          ...rates });
         if (r.enabled) toast(t("toast.client_enabled"));
       }
+      const name = $("#c-name").value.trim();
+      if (name && name !== c.name) await api("PUT", "users/" + encodeURIComponent(pk), { name });
+      const dns = $("#c-dns").value.trim();
+      if (dns !== (c.dns || []).join(", ")) await api("PUT", "client-dns/" + encodeURIComponent(pk), { dns });
       const note = $("#c-note").value.trim();
       const policy = group ? { note } : { outbound: $("#c-out").value, rules_mode: draft.rules_mode,
         rules: draft.rules_mode === "custom" ? draft.rules : [], note };
-      const pin = $("#c-fixed");
       if (pin && pin.value !== fixed) policy.fixed_exit = pin.value || null;
+      if (pin?.value && (pin.value !== fixed || fallback.value !== fixedFallback)) policy.fixed_fallback = fallback.value;
       await api("PUT", "clients/" + encodeURIComponent(pk), policy);
       newLists.length = 0;                       // сохранены вместе с правилами клиента
       closeModal(); toast(t("toast.saved_applying")); refresh();
-    } catch (e) { toast(e.message, true); markField(e, document.querySelector("dialog[open]")); }
+    } catch (e) {
+      if (["rate_down", "rate_up"].includes(e.field)) { view = "manage"; showView(); }
+      toast(e.message, true); markField(e, document.querySelector("dialog[open]"));
+    }
   };
   syncClientLinks(S, c);
   $("#c-toggle").onclick = async () => {

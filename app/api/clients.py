@@ -8,6 +8,7 @@ import time
 
 from .. import (awgconf, checks, config, cps, limits)
 from ..checks import bad
+from ..i18n import Msg
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
 from ..store import Store
 from ..users import check_client_dns
@@ -36,6 +37,11 @@ def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates
 
     def fn(st):
         nonlocal enable
+        if rates and (owner := st.get("client_owners", {}).get(pk)):
+            caps = Store.group_default_rates(st).get(owner, {})
+            for key, value in rates.items():
+                if value and (cap := caps.get(key)) and value > cap:
+                    bad(Msg("err.group_rate_max", max=cap), field=key)
         L = st.setdefault("limits", {}).get(pk) or {}
         if quota != L.get("quota") or period != L.get("period", "month"):
             L["quota_done"] = L["quota_warned"] = None
@@ -195,7 +201,7 @@ def put_client(req, pk):
         bad("err.bad_client_key")
     body = req.json()
     account = auth.request_account(req)
-    if account and body.keys() - {"note", "fixed_exit"}:
+    if account and body.keys() - {"note", "fixed_exit", "fixed_fallback"}:
         bad("err.forbidden", 403)
 
     def fn(st):
@@ -206,26 +212,35 @@ def put_client(req, pk):
         if pk not in st["clients"] and engine.clients and not any(x["public_key"] == pk for x in engine.clients):
             bad("err.client_gone", 404)
         old = st["clients"].get(pk) or {}
-        fixed = old.get("fixed_exit")
-        if "fixed_exit" in body and body["fixed_exit"] != fixed:
-            fixed = body["fixed_exit"]
-            if fixed is not None:
-                u = Store.upstream(st, fixed) if isinstance(fixed, str) else None
-                if not u or u.get("owner") != account or not Store.pool_allows(
-                        u, pk, st.get("client_owners", {}).get(pk)):
-                    bad("err.bad_value", field="fixed_exit")
+        previous = old.get("fixed_exit")
+        fixed = body.get("fixed_exit", previous)
+        if fixed is not None and fixed != previous:
+            u = Store.upstream(st, fixed) if isinstance(fixed, str) else None
+            if not u or u.get("owner") != account or not Store.pool_allows(
+                    u, pk, st.get("client_owners", {}).get(pk)):
+                bad("err.bad_value", field="fixed_exit")
+        # У закреплений из старого состояния отсутствие настройки означает блокировку.
+        pin = {}
+        if fixed:
+            pin["fixed_exit"] = fixed
+            if "fixed_fallback" in body:
+                pin["fixed_fallback"] = checks.fixed_fallback(body["fixed_fallback"])
+            elif fixed != previous:
+                pin["fixed_fallback"] = "auto"
+            elif "fixed_fallback" in old:
+                pin["fixed_fallback"] = old["fixed_fallback"]
+        elif "fixed_fallback" in body:
+            bad("err.bad_value", field="fixed_fallback")
         if account:
             c = {**old, "note": str(body.get("note", old.get("note")) or "")[:120]}
             c.pop("fixed_exit", None)
-            if fixed:
-                c["fixed_exit"] = fixed
+            c.pop("fixed_fallback", None)
+            c.update(pin)
             st["clients"][pk] = c
             return []
         before = routing.rule_lists(old.get("rules") if old.get("rules_mode") == "custom" else [])
-        c = {**checks.client_policy(st, {**old, **body}, engine.dns_listen()),
+        c = {**checks.client_policy(st, {**old, **body}, engine.dns_listen()), **pin,
              "name": next((x.get("name") for x in engine.clients if x["public_key"] == pk), "")}
-        if fixed:
-            c["fixed_exit"] = fixed
         # отметки лимита правил: только у своего правила клиента с тем же лимитом (копия общего — заново)
         routing.keep_quota_marks(old.get("rules") if old.get("rules_mode") == "custom" else [], c["rules"])
         if c["outbound"] == "inherit" and c["rules_mode"] == "inherit" and not c["note"] and not fixed:

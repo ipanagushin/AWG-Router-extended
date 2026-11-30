@@ -66,7 +66,8 @@ class RoutesMixin:
         g = st["routing"]
         cp = st["clients"].get(pk or "", {})
         if fixed := cp.get("fixed_exit"):
-            return {"rules": [], "group": None, "default": "up:" + fixed, "custom": True,
+            automatic = cp.get("fixed_fallback") == "auto" and not self._fixed_exit_available(st, fixed, pk)
+            return {"rules": [], "group": True if automatic else None, "default": "up:" + fixed, "custom": True,
                     "balanced": False, "rbal": False, "own": False, "fixed_exit": fixed}
         rules = g["rules"]
         if cp.get("rules_mode") == "custom":
@@ -236,8 +237,9 @@ class RoutesMixin:
 
     def _assign_groups(self, st: dict) -> None:
         options = st["routing"].get("balance") or {}
-        owners = {c["public_key"]: owner for c in self.clients if c.get("ip") and c.get("enabled", True)
-                  and (owner := self.policy_for(st, c["public_key"])["group"])}
+        owners = {c["public_key"]: st.get("client_owners", {}).get(c["public_key"])
+                  for c in self.clients if c.get("ip") and c.get("enabled", True)
+                  and self.policy_for(st, c["public_key"])["group"]}
         skip = set(options.get("skip") or [])
         members = []
         for u in st["upstreams"] if owners else ():
@@ -257,17 +259,17 @@ class RoutesMixin:
                 and self.health.get(uid, {}).get("group_quality", "stable") in ("stable", "slow")
                 and self.resolve("up:" + uid, st) == u["num"])
 
+    def _fixed_exit_available(self, st: dict, uid: str, pk: str | None) -> bool:
+        u = Store.upstream(st, uid)
+        quality = self.health.get(uid, {}).get("group_quality", "stable")
+        return (u is not None and uid in self.rt and quality in ("stable", "slow")
+                and self.resolve_client("up:" + uid, st, pk) == u["num"])
+
     def default_out(self, st: dict, pk: str | None, pol: dict | None = None) -> str:
         """Выход по умолчанию клиента в терминах настроек: при балансировке — выход, который она
         назначила ('up:<id>'), иначе — из политики (а если все выходы балансировки лежат —
         выход по умолчанию: он же запасной)."""
         pol = pol or self.policy_for(st, pk)
-        if uid := pol.get("fixed_exit"):
-            u = Store.upstream(st, uid)
-            quality = self.health.get(uid, {}).get("group_quality", "stable")
-            if u and uid in self.rt and quality in ("stable", "slow") and self.resolve_client("up:" + uid, st, pk) == u["num"]:
-                return "up:" + uid
-            return "block"
         if pol.get("group"):
             uid = getattr(self, "group_bal", {}).get(pk)
             u = Store.upstream(st, uid) if uid else None
@@ -275,6 +277,8 @@ class RoutesMixin:
             if u and self._pool_allows(st, u, pk) and self._group_exit_available(st, u, skip):
                 return "up:" + uid
             return "block"
+        if uid := pol.get("fixed_exit"):
+            return "up:" + uid if self._fixed_exit_available(st, uid, pk) else "block"
         if pol.get("balanced"):
             uid = self.bal.get(pk) if pk else self.bal_new
             if uid and (u := Store.upstream(st, uid)) and self._pool_allows(st, u, pk):

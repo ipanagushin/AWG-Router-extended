@@ -350,8 +350,8 @@ class RuleListsTest(unittest.TestCase):
         # «Сервер»: опрос перерисовывает блок «Движок AmneziaWG», когда он изменился (после смены движка)
         self.assertIn('if (auto && tab === "server" && !anyModal()) drawEngine();', js)
         self.assertIn("if (!fresh || fresh.outerHTML === el.outerHTML) return;", js)
-        # окно клиента → «Управление»: «За месяц по выходам» — колонкой рядом с суммами
-        self.assertIn('<div class="c-traffic"><div class="kv">${sums}</div>', js)
+        # Отдельная вкладка статистики клиента содержит суммы и разбивку по выходам.
+        self.assertIn('<div id="c-pane-stats" class="c-pane">${trafficHtml(c)}</div>', js)
         # в «+ Добавить список» окна правила нет группы «Страны — готовые правила»
         self.assertNotIn("re.countries", js)
         self.assertNotIn('value="cc:', js)

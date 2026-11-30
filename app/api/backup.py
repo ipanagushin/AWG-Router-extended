@@ -317,6 +317,9 @@ def clean_backup_state(new: dict) -> dict:
             if not isinstance(uid, str) or not checks.ID_RE.fullmatch(uid):
                 fail(f + ".fixed_exit")
             st["clients"][pk]["fixed_exit"] = uid
+            if "fixed_fallback" in c:
+                st["clients"][pk]["fixed_fallback"] = at(f + ".fixed_fallback",
+                                                         lambda: checks.fixed_fallback(c["fixed_fallback"]))
 
     # закрытые ключи клиентов
     for pk, priv in obj("keys").items():

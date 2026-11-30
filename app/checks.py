@@ -425,6 +425,12 @@ def list_id(st: dict, lid, fields: dict) -> str:
 
 
 # ------------------------------------------------------------------ клиент
+def fixed_fallback(value) -> str:
+    if value not in ("auto", "block"):
+        bad("err.bad_value", field="fixed_fallback")
+    return value
+
+
 def client_policy(st: dict, body: dict, self_dns: str | None = None) -> dict:
     """Куда идёт клиент: выход («как у всех» — inherit), свои правила или общие, заметка."""
     mode = body.get("rules_mode", "inherit")

@@ -1,5 +1,4 @@
-"""1.17.2: в названии подключения в AmneziaVPN (vpn://) нет адреса сервера (#7); с 1.22.0 нет и имени клиента —
-8 цифр из его ключа (users.conf_label), как и в имени файла.
+"""Название подключения в AmneziaVPN (vpn://) совпадает с именем файла и не содержит адрес сервера (#7).
 
 python3 -m unittest discover tests
 """
@@ -20,10 +19,12 @@ def description(link: str) -> str:
 
 
 class ConnectionNameTest(unittest.TestCase):
-    def config(self, client_name):
+    def config(self, client_name, other_name=None):
         sc = awgserver.parse(AMNEZIA_SERVER)
         peer = sc.peers[0]
         rows = [{"clientId": peer.public_key, "userData": {"clientName": client_name}}] if client_name else []
+        if other_name:
+            rows.append({"clientId": sc.peers[1].public_key, "userData": {"clientName": other_name}})
         m = ServerManager.__new__(ServerManager)
         m.e = mock.Mock(lock=threading.Lock())
         m.e.store.snapshot.return_value = {"keys": {peer.public_key: PRIV}, "cps": {}}
@@ -33,14 +34,23 @@ class ConnectionNameTest(unittest.TestCase):
         m.client_host = lambda st, pk=None: "203.0.113.5"
         return m.client_config(peer.public_key)
 
-    def test_digits_not_name_nor_address(self):
-        from app import users
-        for name in ("Phone", "Мой телефон", None):
+    def test_transliterated_name_without_address(self):
+        for name, label in (("Phone", "Phone"), ("Мой телефон", "Moy-telefon"), ("COM1", "vpn-COM1")):
             cfg = self.config(name)
-            pk = awgserver.parse(AMNEZIA_SERVER).peers[0].public_key
-            self.assertEqual(description(cfg["link"]), users.conf_label(pk), name)
-            self.assertEqual(cfg["filename"], users.conf_filename(pk))
-            self.assertNotIn("203.0.113.5", description(cfg["link"]))
+            self.assertEqual(description(cfg["link"]), label)
+            self.assertEqual(cfg["filename"], label + ".conf")
+
+    def test_colliding_transliterated_names_have_a_stable_suffix(self):
+        for other in ("Moy telefon", "moy telefon"):
+            cfg = self.config("Мой телефон", other)
+            self.assertRegex(cfg["filename"], r"^Moy-tele-[a-f0-9]{6}\.conf$")
+            self.assertEqual(cfg["filename"], description(cfg["link"]) + ".conf")
+            self.assertEqual(cfg["filename"], self.config("Мой телефон", other)["filename"])
+
+    def test_numeric_name_in_legacy_table_does_not_prevent_export(self):
+        cfg = self.config(123)
+        self.assertRegex(cfg["filename"], r"^\d{8}\.conf$")
+        self.assertEqual(self.config("Phone", 456)["filename"], "Phone.conf")
 
 if __name__ == "__main__":
     unittest.main()

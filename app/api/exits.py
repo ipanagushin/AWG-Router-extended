@@ -338,6 +338,7 @@ def del_upstream(req, uid):
         for pk in pins:
             if fixed is None:
                 st["clients"][pk].pop("fixed_exit")
+                st["clients"][pk].pop("fixed_fallback", None)
             else:
                 st["clients"][pk]["fixed_exit"] = fixed
         st["upstreams"] = [x for x in st["upstreams"] if x["id"] != uid]

@@ -43,8 +43,7 @@ class Req:
 
 # ------------------------------------------------------------------ имя файла конфига
 class ConfFilenameTest(unittest.TestCase):
-    """Название подключения у клиента — 8 цифр из ключа (1.22.0): без имени клиента, одно и то же при каждом
-    скачивании; приложения AmneziaWG и WireGuard берут имя туннеля из имени файла: [A-Za-z0-9_=+.-]{1,15}."""
+    """Если имя клиента пустое, сохраняется стабильное имя из восьми цифр для AmneziaWG и WireGuard."""
 
     def test_8_digits_valid_tunnel_name(self):
         name = users.conf_filename(PK)
@@ -54,6 +53,12 @@ class ConfFilenameTest(unittest.TestCase):
     def test_digits_stable_per_client(self):
         self.assertEqual(users.conf_filename(PK), users.conf_filename(PK))
         self.assertNotEqual(users.conf_filename(PK), users.conf_filename("A" * 43 + "="))
+
+    def test_long_or_invalid_name_fits_tunnel_limit(self):
+        self.assertEqual(users.conf_label(PK, "../Élite Примерное имя\n"), "Elite-Primernoe")
+        for name in ("💻", " ".join(["Ж"] * 30), "a" * 60, "микро"):
+            for host in (None, "203.0.113.5"):
+                self.assertTrue(users.TUNNEL_NAME.fullmatch(users.conf_label(PK, name, host=host)))
 
 
 # ------------------------------------------------------------------ QUIC через SOCKS5

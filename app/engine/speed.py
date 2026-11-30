@@ -25,7 +25,12 @@ class SpeedMixin:
                 pk = c["public_key"]
                 L = lim.get(pk) or {}
                 default = defaults.get(owners.get(pk), {})
-                clients[c["ip"]] = {d: L.get("rate_" + d) or default.get("rate_" + d) for d in ("down", "up")}
+                rates = {}
+                for direction in ("down", "up"):
+                    requested = L.get("rate_" + direction)
+                    cap = default.get("rate_" + direction)
+                    rates[direction] = min(requested, cap) if requested and cap else requested or cap
+                clients[c["ip"]] = rates
         exits = [{"num": r.num, "iface": r.iface, "down": u.get("rate_down"), "up": u.get("rate_up")}
                  for u in st["upstreams"] if (r := self.rt.get(u["id"])) and r.target_key == t.key]
         return shaping.plan(t.iface, st["settings"].get("shaping") or {}, clients, exits)

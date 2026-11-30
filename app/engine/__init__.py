@@ -56,6 +56,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.rt: dict[str, UpRT] = {}
         self.health: dict[str, dict] = {}
         self.clients: list[dict] = []
+        self.recent_client_exits: dict[str, list[str]] = {}
         self.applied_hash: str | None = None
         self._hold_key: tuple | None = None      # с чем записан файл правил «до панели» (_save_hold)
         self._hold_ok: dict[str, bool] = {}      # контейнер сервера сам ставит эти правила при запуске
@@ -496,7 +497,14 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._monthly_report(st)
             except Exception:  # noqa: BLE001
                 log.exception("exit traffic")
-            self.balancer.feed(self.traffic.take_recent(), time.time())
+            recent = self.traffic.take_recent()
+            client_exits: dict[str, list[str]] = {}
+            group_clients = st.get("client_owners", {})
+            for (uid, pk), delta in recent.items():
+                if pk in group_clients and any(delta):
+                    client_exits.setdefault(pk, []).append(uid)
+            self.recent_client_exits = client_exits
+            self.balancer.feed(recent, time.time())
 
             self._sync_upstreams(t, st)
             # ip rule запущенных выходов — сразу, до DNS на сервере и правил nftables с их метками
