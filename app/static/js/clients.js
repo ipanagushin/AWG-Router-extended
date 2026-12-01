@@ -146,6 +146,9 @@ function fillSpeeds() {
 }
 function monthBytes(c) { const x = c.traffic || {}; return (x.month_rx || 0) + (x.month_tx || 0); }
 function totalBytes(c) { const x = c.traffic || {}; return (x.total_rx || 0) + (x.total_tx || 0); }
+function clientSpeedHtml(speed) {
+  return speed ? mbpsHtml([`↓ ${fmtMbps(speed[0])}`, `↑ ${fmtMbps(speed[1])}`]) : "—";
+}
 function isoDay(ts) {
   const d = new Date(ts * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -205,9 +208,38 @@ function trafficHtml(c) {
     <dl class="client-stat-list">
       <div><dt>${esc(t("cl.this_month"))}</dt><dd>${arrows(tr)}</dd></div>
       <div><dt>${esc(t("cl.all_time"))}</dt><dd>${arrows(tr, "total")}</dd></div>
+      <div><dt>${esc(t("speed.month_peak"))}</dt><dd>${clientSpeedHtml(tr.speed_peak)}</dd></div>
     </dl>
+    <section class="speed-daily">
+      <div class="speed-head"><h3>${esc(t("speed.daily"))}</h3>${speedLegendHtml()}</div>
+      <div id="c-speed-days-data" data-speed-plot></div>
+    </section>
     <h3>${esc(t("cl.by_exit"))}</h3>
     ${rows ? `<dl class="client-stat-list">${rows}</dl>` : `<p class="muted small">${esc(t("cl.no_exit_traffic"))}</p>`}`;
+}
+async function loadClientSpeedDays(pk) {
+  const output = $("#c-speed-days-data");
+  if (output.dataset.status) {
+    const chart = speedCharts.get(output);
+    if (chart) renderSpeedPlot(chart);
+    return;
+  }
+  output.dataset.status = "loading";
+  output.innerHTML = `<div class="speed-empty muted">${esc(t("ls.loading"))}</div>`;
+  try {
+    const { days } = await api("GET", "client-speed/" + encodeURIComponent(pk));
+    if (!output.isConnected) return;
+    const step = 86400;
+    const points = days.map(([day, down, up]) => [Date.parse(day) / 1000, down, up]).reverse();
+    const end = Math.max(Math.floor(S.now / step) * step, points.at(-1)?.[0] ?? 0);
+    const format = (ts) => dateFmt({ day: "numeric", month: "short", timeZone: "UTC" }).format(new Date(ts * 1000));
+    drawSpeedChart(output, { start: end - 13 * step, end, points, maxGap: step, formatTick: format, formatPoint: format,
+      label: t("speed.daily"), empty: "speed.no_peaks" });
+    output.dataset.status = "loaded";
+  } catch (e) {
+    delete output.dataset.status;
+    if (!(e instanceof AuthError)) output.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+  }
 }
 function filterClients() {
   const q = ($("#client-search").value || "").toLowerCase().trim();
@@ -423,7 +455,7 @@ function editClient(pk, section = null) {
   const note = `<label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}" placeholder="${esc(t("cl.note_ph"))}"></label>`;
   openModal(c.name || c.ip, `
     <p class="muted small" style="margin-top:0"><bdi>${esc(c.ip || "")}</bdi> · ${esc(t("cl.key"))} <span class="mono">${esc(pk.slice(0, 10))}…</span>${c.enabled ? "" : ` · <span class="err">${esc(t("cl.disabled_tag"))}</span>`}</p>
-    <div class="seg seg-wide" id="c-view">
+    <div class="seg seg-wide${group ? " client-tabs-group" : ""}" id="c-view">
       <button type="button" data-v="connect">${esc(t("cl.v_connect"))}</button>
       ${group ? "" : `<button type="button" data-v="route">${esc(t("cl.v_route"))}</button>`}
       <button type="button" data-v="manage">${esc(t("cl.v_manage"))}</button>
@@ -572,6 +604,7 @@ function editClient(pk, section = null) {
       if (c.has_config) loadCps();
       loadConnect();
     }
+    if (view === "stats") loadClientSpeedDays(pk);
   };
   $$("#c-view button").forEach((b) => b.onclick = () => { view = b.dataset.v; showView(); });
 

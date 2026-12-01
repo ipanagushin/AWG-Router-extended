@@ -487,6 +487,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     limits.first_seen(self)
                 except Exception:  # noqa: BLE001
                     log.exception("traffic/limits")
+                try:
+                    self.traffic.sample_speed(self.clients, t.key, st.get("client_owners", {}))
+                except Exception:  # noqa: BLE001
+                    log.exception("speed sample")
             try:
                 self._account(t, st)
                 self._account_rules(t, st)

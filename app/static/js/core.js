@@ -507,6 +507,7 @@ async function refresh(auto = false) {
     if (data.same && S && data.tag === S.tag) {
       same = true;
       S.now = data.now; S.system = data.system; S.speeds = data.speeds; S.engine.last_reconcile = data.last_reconcile;
+      S.speed_chart = data.speed_chart;
     } else if (data.same) {
       return;                                   // отпечаток уже не тот (другой ответ успел раньше) — ждём следующий
     } else if (auto && S && anyModal()) {
@@ -534,7 +535,11 @@ async function refresh(auto = false) {
   }
   if (!groupAdmin() && followUpdate()) return;
   renderStatus();
-  if (same) { if (tab === "clients") fillSpeeds(); return; }
+  if (same) {
+    if (tab === "clients") fillSpeeds();
+    if (tab === "overview" && !anyModal()) fillSpeedChart();
+    return;
+  }
   // на вкладке «Маршрутизация» опрос обновляет только строки правил: список скачивается (их предупреждения) или правила
   // поменяли в другой вкладке — иначе нажатие на старой строке сохранило бы прежний набор (проверка 1.23.0). Пока
   // строки сохраняются (inert), не трогаем: ответ опроса мог уйти до сохранения
@@ -555,7 +560,7 @@ async function refresh(auto = false) {
   const a = document.activeElement;
   if (auto && a && $("#main").contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)
       && Date.now() - lastTyping < 15000) return;
-  const focusId = auto && tab === "accounts" && $("#main").contains(a) ? a.id : "";
+  const focusId = auto && ["accounts", "overview"].includes(tab) && $("#main").contains(a) ? a.id : "";
   const t0 = performance.now();
   render();
   if (focusId) document.getElementById(focusId)?.focus();
@@ -693,7 +698,7 @@ function render(force = false) {
                          ["system", viewSystem], ["security", viewSecurity]]);
   if (!views.has(tab)) tab = "overview";
   if (groupAdmin()) {
-    for (const name of views.keys()) if (!["clients", "exits", "pool", "security"].includes(name)) views.delete(name);
+    for (const name of views.keys()) if (!["overview", "clients", "exits", "pool", "security"].includes(name)) views.delete(name);
     if (!views.has(tab)) {
       tab = "clients";
       history.replaceState(null, "", "#clients");
@@ -719,7 +724,9 @@ function render(force = false) {
   if (!force && tab === "clients" && patchClients(html)) { fillSpeeds(); return; }
   if (tab === "clients" && clientParts) clientParts.banner = html.slice(0, html.length - clientParts.html.length);
   clientsShown = tab === "clients" ? clientParts : null;
+  const speedChart = tab === "overview" && $("#client-speed-chart");
   $("#main").innerHTML = html;
+  if (speedChart) $("#client-speed-chart").replaceWith(speedChart);
   watchRules($("#main"));
   const bindTab = new Map(Object.entries(bind)).get(tab);
   if (bindTab) bindTab();

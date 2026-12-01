@@ -43,6 +43,7 @@ class GroupAccountTest(unittest.TestCase):
                                {"id": "u2", "owner": "boris", "verified": True}]
         self.store.mutate(seed)
         for fn, scope in ((clients.user_config, "client"), (clients.put_client_dns, "client"),
+                          (clients.client_speed_history, "client"),
                           (exits.edit_upstream, "exit"), (state.get_state, "session"), (backup.get_backup, None)):
             self.assertEqual(auth.app.scopes.get(fn), scope)
         for scope, params in (("client", {"pk": "own"}), ("exit", {"uid": "u1"}), ("create-client", {})):
@@ -509,7 +510,8 @@ class GroupAccountTest(unittest.TestCase):
             "session": {"get_state", "logout", "totp_setup", "totp_enable", "totp_disable", "get_cps", "add_upstream"},
             "create-client": {"add_user"},
             "client": {"put_limits", "create_share", "renew_share", "delete_share", "put_client", "put_client_cps",
-                       "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns"},
+                       "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns",
+                       "client_speed_history"},
             "exit": {"get_upstream_config", "edit_upstream", "get_exit_delete_info", "del_upstream", "probe_upstream"},
         }
         actual = {}

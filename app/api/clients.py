@@ -396,6 +396,14 @@ def rule_traffic(req, pk):
     return {"state": engine.racct_state, "rules": engine.traffic.client_rules(pk), "assign": assign}
 
 
+@app.get("/api/client-speed/{pk:path}", scope="client")
+def client_speed_history(req, pk):
+    _pk(pk)
+    if not any(c["public_key"] == pk for c in engine.clients):
+        bad("err.not_found", 404)
+    return {"days": engine.traffic.speed_days(pk)}
+
+
 @app.get("/api/users/{pk:path}/config", scope="client")
 def user_config(req, pk):
     return user_errors(lambda: engine.srv.client_config(_pk(pk)))

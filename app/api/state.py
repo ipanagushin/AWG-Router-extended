@@ -122,6 +122,7 @@ def get_state(req):
            if config.DRY_RUN else hostnet.system_view(),
            # скорость клиентов сейчас (список клиентов, 1.23.0): меняется на каждом замере — вне отпечатка
            "speeds": engine.client_speeds()}
+    vol["speed_chart"] = engine.traffic.speed_chart(account, vol["now"])
     if account:
         own = {row["public_key"] for row in out["clients"]}
         vol["speeds"] = {pk: v for pk, v in vol["speeds"].items() if pk in own}

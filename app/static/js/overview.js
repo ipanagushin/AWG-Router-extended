@@ -1,8 +1,221 @@
 // Вкладка «Обзор».
 "use strict";
 
+const speedCharts = new WeakMap();
+const speedPlotInset = 4;
+const speedChartResize = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    if (!target.isConnected) {
+      speedChartResize.unobserve(target);
+      continue;
+    }
+    const chart = speedCharts.get(target);
+    if (chart) renderSpeedPlot(chart);
+  }
+});
+
+function speedLegendHtml() {
+  return `<div class="speed-legend small muted"><span>${esc(t("speed.download"))}</span><span>${esc(t("speed.upload"))}</span></div>`;
+}
+
+function renderSpeedPlot(chart) {
+  const { canvas, tooltip, data, selected } = chart;
+  const { start, end, points, maxGap, formatPoint } = data;
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!width || !height) return;
+  const ratio = window.devicePixelRatio || 1;
+  const context = canvas.getContext("2d");
+  if (!context) return;
+  const pixelWidth = Math.round(width * ratio), pixelHeight = Math.round(height * ratio);
+  if (canvas.width !== pixelWidth) canvas.width = pixelWidth;
+  if (canvas.height !== pixelHeight) canvas.height = pixelHeight;
+  context.setTransform(ratio, 0, 0, ratio, 0, 0);
+  context.clearRect(0, 0, width, height);
+  context.lineWidth = 1;
+  context.setLineDash([]);
+  const inset = speedPlotInset, bottom = height - inset;
+  const x = (ts) => inset + (ts - start) / (end - start) * (width - 2 * inset);
+  const y = (speed) => bottom - speed / chart.max * (height - 2 * inset);
+  const colors = getComputedStyle(canvas);
+  context.strokeStyle = colors.getPropertyValue("--rule-strong");
+  context.beginPath();
+  for (const speed of [0, chart.max / 2, chart.max]) {
+    context.moveTo(inset, y(speed));
+    context.lineTo(width - inset, y(speed));
+  }
+  context.stroke();
+
+  const segments = [];
+  for (const point of points) {
+    const tail = segments.at(-1)?.at(-1);
+    if (!tail || point[0] - tail[0] > maxGap) segments.push([]);
+    segments.at(-1).push(point);
+  }
+  const series = [colors.getPropertyValue("--l1"), colors.getPropertyValue("--l2")];
+  series.forEach((color, i) => {
+    context.strokeStyle = context.fillStyle = color;
+    context.lineWidth = 1.5;
+    for (const segment of segments) {
+      const first = segment[0], last = segment.at(-1);
+      context.beginPath();
+      if (segment.length === 1) {
+        context.arc(x(first[0]), y(first[i + 1]), 2.5, 0, 2 * Math.PI);
+        context.fill();
+        continue;
+      }
+      context.moveTo(x(first[0]), y(first[i + 1]));
+      for (const p of segment.slice(1)) context.lineTo(x(p[0]), y(p[i + 1]));
+      context.stroke();
+      context.lineTo(x(last[0]), bottom);
+      context.lineTo(x(first[0]), bottom);
+      context.globalAlpha = .15;
+      context.fill();
+      context.globalAlpha = 1;
+    }
+  });
+
+  const point = points.find(([ts]) => ts === selected);
+  tooltip.hidden = !point;
+  if (!point) return;
+  const px = x(point[0]);
+  context.strokeStyle = colors.getPropertyValue("--muted");
+  context.lineWidth = 1;
+  context.setLineDash([3, 3]);
+  context.beginPath();
+  context.moveTo(px, inset);
+  context.lineTo(px, bottom);
+  context.stroke();
+  series.forEach((color, i) => {
+    context.fillStyle = color;
+    context.beginPath();
+    context.arc(px, y(point[i + 1]), 4, 0, 2 * Math.PI);
+    context.fill();
+  });
+  const label = `<span>${esc(formatPoint(point[0]))}</span><b>${clientSpeedHtml(point.slice(1))}</b>`;
+  if (tooltip.innerHTML !== label) tooltip.innerHTML = label;
+  const right = px + 10;
+  const left = right + tooltip.offsetWidth <= width ? right : px - tooltip.offsetWidth - 10;
+  tooltip.style.left = `${Math.max(inset, left)}px`;
+}
+
+function drawSpeedChart(container, data) {
+  if (!data?.points.length) {
+    speedChartResize.unobserve(container);
+    speedCharts.delete(container);
+    container.innerHTML = `<div class="speed-empty muted">${esc(t(data?.empty || "speed.empty"))}</div>`;
+    return;
+  }
+  let chart = speedCharts.get(container);
+  if (!chart) {
+    container.innerHTML = `
+      <div class="speed-scale muted small" aria-hidden="true"></div>
+      <div class="speed-plot" dir="ltr">
+        <canvas id="${esc(container.id)}-plot" tabindex="0"></canvas>
+        <div class="speed-tooltip" role="status" hidden></div>
+      </div>
+      <div class="speed-times muted small" dir="ltr" aria-hidden="true"></div>`;
+    const canvas = $("canvas", container);
+    chart = { canvas, tooltip: $(".speed-tooltip", container), selected: null };
+    speedCharts.set(container, chart);
+    speedChartResize.observe(container);
+    const select = (ts) => {
+      if (ts === chart.selected) return;
+      chart.selected = ts;
+      renderSpeedPlot(chart);
+    };
+    const pointer = (event) => {
+      const { start, end, points, maxGap } = chart.data;
+      const { left, width } = canvas.getBoundingClientRect();
+      const time = start + (event.clientX - left - speedPlotInset) / (width - 2 * speedPlotInset) * (end - start);
+      const closest = points.reduce((best, [ts]) => Math.abs(ts - time) < Math.abs(best - time) ? ts : best, points[0][0]);
+      select(Math.abs(closest - time) <= maxGap / 2 ? closest : null);
+    };
+    canvas.onpointermove = (event) => { if (event.pointerType !== "touch") pointer(event); };
+    canvas.onpointerdown = pointer;
+    canvas.onpointerleave = (event) => { if (event.pointerType !== "touch") select(null); };
+    canvas.onblur = () => select(null);
+    canvas.onkeydown = (event) => {
+      if (event.key === "Escape" && chart.selected !== null) {
+        event.preventDefault();
+        select(null);
+      } else if (event.key === "ArrowLeft" || event.key === "ArrowRight") {
+        event.preventDefault();
+        const { points } = chart.data;
+        const index = points.findIndex(([ts]) => ts === chart.selected);
+        const next = index < 0 ? points.length - 1 :
+          Math.max(0, Math.min(points.length - 1, index + (event.key === "ArrowLeft" ? -1 : 1)));
+        select(points[next][0]);
+      }
+    };
+  }
+  chart.data = data;
+  chart.max = Math.max(125000, ...data.points.flatMap(([, down, up]) => [down, up]));
+  chart.canvas.setAttribute("aria-label", data.label);
+  $(".speed-scale", container).textContent = `${fmtMbps(chart.max)} ${t("u.mbps")}`;
+  $(".speed-times", container).innerHTML = `<span>${esc(data.formatTick(data.start))}</span><span>${esc(data.formatTick(data.end))}</span>`;
+  renderSpeedPlot(chart);
+}
+
+window.addEventListener("awgr-theme", () => {
+  for (const container of $$("[data-speed-plot]")) {
+    const chart = speedCharts.get(container);
+    if (chart) renderSpeedPlot(chart);
+  }
+});
+
+function fillSpeedChart() {
+  const container = $("#client-speed-chart");
+  if (!container) return;
+  const chart = S.speed_chart;
+  if (!chart?.points.length) {
+    $("#client-speed-reading").hidden = true;
+    drawSpeedChart(container);
+    return;
+  }
+  const { end, window: span, step, points } = chart;
+  const time = (ts, seconds = false) => dateFmt({ hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) })
+    .format(new Date(ts * 1000));
+  const [stamp, ...latest] = points.at(-1);
+  const reading = $("#client-speed-reading");
+  reading.hidden = false;
+  const summary = `<span class="muted small">${esc(t("speed.latest", { time: time(stamp) }))}</span><b>${clientSpeedHtml(latest)}</b>`;
+  if (reading.innerHTML !== summary) reading.innerHTML = summary;
+  drawSpeedChart(container, { start: end - span, end, points, maxGap: 2 * step,
+    formatTick: time, formatPoint: (ts) => time(ts, true), label: t("speed.recent") });
+}
+
+function speedOverview() {
+  const group = groupAdmin();
+  const ranked = S.clients.filter((c) => c.traffic?.speed_peak).sort(
+    (a, b) => Math.max(...b.traffic.speed_peak) - Math.max(...a.traffic.speed_peak)
+  ).slice(0, group ? 5 : 8);
+  return `
+  <section class="section speed-overview">
+    <div class="section-head"><h2>${esc(t("speed.title"))}</h2><button class="btn sm" data-goto="clients">${esc(t("tab.clients"))}</button></div>
+    <div class="speed-layout">
+      <div class="panel panel-pad">
+        <div class="speed-head"><h3>${esc(t("speed.recent"))}</h3>
+          ${speedLegendHtml()}</div>
+        <div class="speed-reading" id="client-speed-reading" hidden></div>
+        <div id="client-speed-chart" data-speed-plot></div>
+      </div>
+      <div class="panel panel-pad">
+        <h3>${esc(t("speed.month_peak"))}</h3>
+        ${ranked.length ? `<ul class="speed-ranked">${ranked.map((c) => `<li>
+          <button type="button" class="btn ghost sm" id="speed-client-${esc(c.public_key)}" data-speed-client="${esc(c.public_key)}">
+            <bdi>${esc(c.name || c.ip || t("cl.unnamed"))}</bdi>
+            ${!group && c.owner ? `<span class="muted"><bdi>${esc(c.owner)}</bdi></span>` : ""}</button>
+          <span>${clientSpeedHtml(c.traffic.speed_peak)}</span></li>`).join("")}</ul>`
+          : `<div class="speed-empty muted">${esc(t("speed.no_peaks"))}</div>`}
+      </div>
+    </div>
+  </section>`;
+}
+
 /* ================================================================ обзор */
 function viewOverview() {
+  const speed = speedOverview();
+  if (groupAdmin()) return speed;
   const counts = {}, assigned = {};
   for (const c of S.clients) {
     counts[c.effective] = (counts[c.effective] || 0) + 1;
@@ -56,6 +269,7 @@ function viewOverview() {
     : `<p class="muted small">${esc(t("ov.log_empty"))}</p>`;
 
   return `
+  ${speed}
   <div class="ov-grid">
     <div class="section-head ov-head ov-h1"><div><h2>${esc(t("ov.title"))}</h2><p class="muted small">${esc(t("ov.subtitle"))}</p></div>
       <button class="btn" data-goto="exits">${esc(t("ov.add_exit"))}</button></div>
@@ -103,7 +317,9 @@ async function applyCountry(cc, b) {
 }
 
 bind.overview = () => {
+  fillSpeedChart();
   $$("[data-goto]").forEach((b) => b.onclick = () => { tab = b.dataset.goto; history.replaceState(null, "", "#" + tab); render(); });
+  $$("[data-speed-client]").forEach((b) => b.onclick = () => editClient(b.dataset.speedClient, "stats"));
   $$("[data-probe]").forEach((b) => b.onclick = () => runProbe(b.dataset.probe, render));
   $$("[data-cp]").forEach((b) => b.onclick = () => applyCountry(b.dataset.cp, b));
 };

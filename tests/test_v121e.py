@@ -1074,7 +1074,7 @@ class StateTagTest(unittest.TestCase):
         r = Req({})
         r.headers = {"X-State-Tag": full["tag"]}
         short = state.get_state(r)
-        self.assertEqual(sorted(short), ["last_reconcile", "now", "same", "speeds", "system", "tag"])   # speeds — 1.23.0
+        self.assertEqual(sorted(short), ["last_reconcile", "now", "same", "speed_chart", "speeds", "system", "tag"])
         r.headers = {"X-State-Tag": "other"}
         self.assertIn("clients", state.get_state(r))
 
