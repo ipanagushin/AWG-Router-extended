@@ -74,6 +74,21 @@ class GroupAccountTest(unittest.TestCase):
             auth.auth_mw(req)
             self.assertNotIn("accounts", state.get_state(req))
 
+    def test_group_header_traffic_sums_only_its_clients(self):
+        self.store.mutate(lambda st: st.update(client_owners={"first": "anna", "second": "anna", "guest": "boris"}))
+        engine = Engine(self.store)
+        engine.clients = [{"ip": f"10.8.1.{i}", "public_key": key, "enabled": enabled}
+                          for i, (key, enabled) in enumerate(
+                              [("first", True), ("second", False), ("guest", True), ("system", True)], 2)]
+        engine.traffic.data = {key: {"total": totals}
+                               for key, totals in zip(("first", "second", "guest", "system"),
+                                                      ([500, 300], [100, 200], [4000, 1000], [3000, 7000]))}
+        with (mock.patch.object(state, "engine", engine), mock.patch.object(state, "store", self.store)):
+            group = state._state_view("anna")
+            self.assertEqual(state._state_view("boris")["group_traffic"], {"total_rx": 4000, "total_tx": 1000})
+        self.assertEqual(group["group_traffic"], {"total_rx": 600, "total_tx": 500})
+        self.assertNotIn("server_traffic", group)
+
     def test_custom_system_login_and_installer_password(self):
         password = "custom system password"
         installed = auth._password_record(password)
@@ -681,11 +696,27 @@ class GroupTotpTest(unittest.TestCase):
         self.request(auth.edit_account, data, system, params={"username": "anna"})
         self.assertIsNone(auth.session_account(old_session))
         self.assertEqual(self.store.peek(auth.account_summaries)[0],
-                         {"username": "anna", "enabled": False, "totp": False})
+                         {"username": "anna", "enabled": False, "totp": False, "last_login": self.now})
         self.request(auth.edit_account, {"enabled": True}, system, params={"username": "anna"})
         result, cookie = self.request(auth.login, {"username": "anna", "password": data["password"]})
         self.assertTrue(result["ok"])
         self.assertEqual(auth.session_account(cookie), "anna")
+
+    def test_last_login_is_persisted_after_successful_password_and_totp(self):
+        self.assertNotIn("last_login", self.store.peek(auth.account_summaries)[0])
+        secret, _ = self.enroll("anna")
+        previous = self.now
+        self.assertEqual(self.store.peek(auth.account_summaries)[0]["last_login"], previous)
+        self.now += totp.STEP
+        self.assertEqual(self.login("anna"), ({"ok": False, "need_code": True}, None))
+        with self.assertRaises(HTTPError):
+            self.login("anna", "invalid")
+        self.assertEqual(self.store.peek(auth.account_summaries)[0]["last_login"], previous)
+        _, cookie = self.login("anna", totp.code_at(secret, self.now // totp.STEP))
+        self.assertEqual(auth.session_account(cookie), "anna")
+        reloaded = Store(self.store.path)
+        self.assertEqual(reloaded.peek(auth.account_summaries)[0]["last_login"], self.now)
+        self.assertNotIn("last_login", reloaded.peek(auth.account_summaries)[1])
 
 
 class GroupRoutingTest(unittest.TestCase):

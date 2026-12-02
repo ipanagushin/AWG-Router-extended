@@ -143,12 +143,24 @@ function bindSecurity() {
 bind.security = bindSecurity;
 /* ====================================================== администраторы групп */
 function viewAccounts() {
-  const rows = S.accounts.map(({ username, enabled, totp, needs_password }) => {
+  const opened = $(".pool-status-dot[aria-expanded=true]");
+  const date = dateFmt({ day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+  const rows = S.accounts.map(({ username, enabled, totp, needs_password, last_login }, i) => {
     const name = esc(username);
     const status = needs_password ? "acc.needs_password" : enabled ? "acc.enabled" : "acc.disabled";
+    const factor = esc(t(totp ? "acc.totp_on" : "acc.totp_off"));
+    const signedIn = last_login ? new Date(last_login * 1000) : null;
     return `<li class="manage-row account-row">
-      <div><b id="account-user-${name}"><bdi>${name}</bdi></b> <span class="tag">${esc(t(totp ? "acc.totp_on" : "acc.totp_off"))}</span>
-        <div class="state small"><span class="dot ${enabled ? "ok" : ""}"></span>${esc(t(status))}</div></div>
+      <div class="account-identity">
+        ${statusDotHtml(enabled && !needs_password ? "ok" : "bad", t(status), "account-status-" + i, username, opened)}
+        <b id="account-user-${name}"><bdi>${name}</bdi></b>
+        <span class="tag account-2fa${totp ? " on" : ""}" role="img" aria-label="${factor}" title="${factor}">2FA</span>
+      </div>
+      <div class="account-login">
+        <div class="muted small">${esc(t("acc.last_login"))}</div>
+        ${signedIn ? `<time datetime="${signedIn.toISOString()}">${esc(date.format(signedIn))}</time>`
+          : `<span class="muted">${esc(t("acc.no_login"))}</span>`}
+      </div>
       <button class="btn sm" id="account-edit-${name}" data-account-edit="${name}" aria-describedby="account-user-${name}">${esc(t("btn.edit"))}</button>
     </li>`;
   }).join("");

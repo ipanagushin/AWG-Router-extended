@@ -233,6 +233,7 @@ def create_account(name: str, password: str) -> dict:
 
 def account_summaries(st: dict) -> list[dict]:
     return [{"username": name, "enabled": account["enabled"], "totp": bool(account.get("totp")),
+             **({"last_login": account["last_login"]} if account.get("last_login") is not None else {}),
              **({} if account.get("hash") else {"needs_password": True})}
             for name, account in sorted(st.get("panel_accounts", {}).items())]
 
@@ -441,6 +442,7 @@ def _use_group_code(name: str, generation: str, code: str, ip: str, *, disable: 
             account["generation"] = secrets.token_hex(16)
         else:
             factor["last_step"] = step
+            account["last_login"] = int(time.time())
         return account["generation"]
 
     wrong = False
@@ -478,6 +480,11 @@ def _login(req, ip: str):
             if not str(body.get("code") or "").strip():
                 return {"ok": False, "need_code": True}
             generation = _use_group_code(name, generation, body.get("code"), ip)
+        else:
+            try:
+                store.mutate(lambda st: _active_account(st, name, generation).update(last_login=int(time.time())))
+            except OSError:
+                log.exception("record group login")
         _fails.pop(ip, None)
         _set_session(req, account_session(name, generation))
         return {"ok": True}

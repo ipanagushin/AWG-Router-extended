@@ -622,11 +622,12 @@ $("#tabs").addEventListener("click", (e) => {
 
 // итог всего сервера за всё время — рядом с названием; разбивка по направлениям во всплывающей подсказке
 function renderBrandTraffic() {
-  const el = $("#brand-traffic"), x = S.server_traffic;
+  const group = groupAdmin();
+  const el = $("#brand-traffic"), x = group ? S.group_traffic : S.server_traffic;
   el.hidden = !x;
   if (!x) return;
   const sum = (x.total_rx || 0) + (x.total_tx || 0);
-  el.title = t("status.traffic_hint") + ": " + arrowsText(x, "total");
+  el.title = t(group ? "status.group_traffic_hint" : "status.traffic_hint") + ": " + arrowsText(x, "total");
   el.innerHTML = `${esc(t("status.traffic"))}: <b>${esc(fmtBytes(sum))}</b>`;
 }
 

@@ -374,6 +374,8 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
                 "target": {"exists": t.exists} if t else None,
                 "engine": {"last_reconcile": engine.last_reconcile}, "phase": engine.phase(),
                 "clients": rows, "bot_invites": bool(bot_name), "upstreams": upstreams,
+                "group_traffic": {key: sum(row["traffic"].get(key, 0) for row in rows)
+                                  for key in ("total_rx", "total_tx")},
                 "hosts": hosts, "pool": pool, "pool_active_clients": pool_active,
                 "balance_activity": _balance_overview(st, account, local_day),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},

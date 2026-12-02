@@ -18,20 +18,22 @@ const POOL_STATUS_DOTS = { available: "ok", slow: "warn", checking: "warn", unav
 function poolStatusHtml(status) {
   return `<span class="state"><span class="dot ${POOL_STATUS_DOTS[status]}"></span>${esc(t("pool." + status))}</span>`;
 }
-function poolExitName(u, tip, opened = null) {
-  const status = t("pool." + u.status);
-  const detail = esc(u.latency_ms == null ? status : `${status} (${t("probe.ms", { n: u.latency_ms })})`);
-  const expanded = opened?.getAttribute("aria-controls") === tip && opened.dataset.exit === u.name;
-  return `<span class="pool-exit-name">
-    <span class="pool-status">
-      <button type="button" class="pool-status-dot" data-exit="${esc(u.name)}" aria-label="${detail}"
+function statusDotHtml(kind, label, tip, key, opened) {
+  const detail = esc(label);
+  const expanded = opened?.getAttribute("aria-controls") === tip && opened.dataset.statusKey === key;
+  return `<span class="pool-status">
+      <button type="button" class="pool-status-dot" data-status-key="${esc(key)}" aria-label="${detail}"
         aria-expanded="${expanded}" aria-controls="${tip}">
-        <span class="dot ${POOL_STATUS_DOTS[u.status]}" aria-hidden="true"></span>
+        <span class="dot ${kind}" aria-hidden="true"></span>
       </button>
       <span class="pool-status-tip" id="${tip}" role="tooltip">${detail}</span>
-    </span>
-    ${exitNameHtml(u.name, u.scope)}
-  </span>`;
+    </span>`;
+}
+function poolExitName(u, tip, opened = null) {
+  const status = t("pool." + u.status);
+  const detail = u.latency_ms == null ? status : `${status} (${t("probe.ms", { n: u.latency_ms })})`;
+  return `<span class="pool-exit-name">${statusDotHtml(POOL_STATUS_DOTS[u.status], detail, tip, u.name, opened)}
+    ${exitNameHtml(u.name, u.scope)}</span>`;
 }
 function viewPool() {
   const order = Object.keys(POOL_STATUS_DOTS);
@@ -58,14 +60,13 @@ function viewPool() {
 }
 
 document.addEventListener("click", (e) => {
-  if (tab !== "pool" && tab !== "overview") return;
   const opened = $(".pool-status-dot[aria-expanded=true]");
   const clicked = e.target.closest?.(".pool-status-dot");
   if (opened) opened.setAttribute("aria-expanded", "false");
   if (clicked && clicked !== opened) clicked.setAttribute("aria-expanded", "true");
 });
 document.addEventListener("keydown", (e) => {
-  if ((tab === "pool" || tab === "overview") && e.key === "Escape") {
+  if (e.key === "Escape") {
     $(".pool-status-dot[aria-expanded=true]")?.setAttribute("aria-expanded", "false");
   }
 });
