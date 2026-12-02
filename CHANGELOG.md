@@ -3,6 +3,13 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
+## 1.25.0 - 2026-12-02
+
+- Group administrators can see how many of their own and other clients are active on their exits.
+- Group administrators can disable and re-enable their own exits. Disabling the last usable exit starts a 24-hour quiet period before the group warning.
+- On phones, the panel has a compact header and a bottom tab bar. System administration tabs are available under More.
+- The client statistics tab shows hourly and daily speed peaks. Connection details live on the Connection tab.
+
 ## 1.24.0 — 2026-11-25
 
 - **No traffic past the exits while default load balancing starts**: with no balanced exit up yet, `default_out` took

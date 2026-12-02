@@ -117,6 +117,7 @@ function viewSecurity() {
     <div class="section-head"><h2>${esc(t("sec.title"))}</h2></div>
     <div class="panel panel-pad">
       <div class="kv" style="margin-bottom:14px">
+        ${group ? `<div><span>${esc(t("acc.username"))}</span><b><bdi>${esc(S.account.username)}</bdi></b></div>` : ""}
         <div><span>${esc(t("sec.session"))}</span><b>${esc(t("sec.session_val", { n: hours }))}</b></div>
         <div><span>${esc(t("sec.totp"))}</span><b><span class="state"><span class="dot ${on ? "ok" : ""}"></span>${esc(t(on ? "sec.on" : "sec.off"))}</span></b></div>
       </div>

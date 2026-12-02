@@ -106,7 +106,7 @@ function viewExits() {
       <div class="exit-main">
         <div class="exit-head">
           <h3>${exitNameHtml(u.name, group ? "own" : null)}${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
-          ${group ? "" : `<label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled"))}"><span></span></label>`}
+          <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled") + sep("phrase") + u.name)}"><span></span></label>
         </div>
         <div>${st}${healthInfo ? ` <span class="small muted">· ${esc(healthInfo)}</span>` : ""}${!group && h.group_quality === "slow" ? ` <span class="small warn-text">${esc(t("pool.slow"))}</span>` : ""}</div>
         ${group && accounting && u.enabled && u.over_quota ? `<div class="small warn-text">${esc(t("st.quota"))}</div>` : ""}
@@ -180,8 +180,11 @@ bind.exits = () => {
     runProbe(k, () => { const el = $(`[data-probe-res="${k}"]`); if (el) el.innerHTML = probeHtml(k); });
   });
   $$("[data-toggle]").forEach((i) => i.onchange = async () => {
-    try { await api("PUT", "upstreams/" + i.dataset.toggle, { enabled: i.checked }); refresh(); }
-    catch (err) { toast(err.message, true); i.checked = !i.checked; }
+    const enabled = i.checked;
+    i.disabled = true;
+    try { await api("PUT", "upstreams/" + i.dataset.toggle, { enabled }); await refresh(); }
+    catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); i.checked = !enabled; }
+    finally { i.disabled = false; }
   });
   $$("[data-del]").forEach((b) => b.onclick = () => deleteUpstream(upstreamById(b.dataset.del)));
 };

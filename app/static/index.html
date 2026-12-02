@@ -41,7 +41,10 @@
 
 <div id="app" hidden>
   <header class="top">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>AWG Router<span id="brand-traffic" class="brand-traffic" hidden></span></div>
+    <div class="top-brand">
+      <div class="brand"><span class="brand-mark" aria-hidden="true"></span>AWG Router</div>
+      <span id="brand-traffic" class="brand-traffic" hidden></span>
+    </div>
     <div class="top-end">
       <div id="status" class="status"></div>
       <div class="top-controls">
@@ -57,15 +60,36 @@
     </div>
   </header>
   <nav class="tabs" id="tabs" role="tablist">
-    <button data-tab="overview" role="tab" data-i18n="tab.overview"></button>
-    <button data-tab="clients" role="tab" data-i18n="tab.clients"></button>
-    <button data-tab="exits" role="tab" data-i18n="tab.exits"></button>
-    <button data-tab="pool" role="tab" data-i18n="tab.pool" hidden></button>
-    <button data-tab="accounts" role="tab" data-i18n="tab.accounts"></button>
-    <button data-tab="routing" role="tab" data-i18n="tab.routing"></button>
-    <button data-tab="server" role="tab" data-i18n="tab.server"></button>
-    <button data-tab="system" role="tab" data-i18n="tab.system"></button>
-    <button data-tab="security" role="tab" data-i18n="tab.security" hidden></button>
+    <button type="button" data-tab="overview" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 10.5 12 3l9 7.5V20H3zM9 20v-6h6v6"/></svg>
+      <span data-i18n="tab.overview"></span>
+    </button>
+    <button type="button" data-tab="clients" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="4" width="13" height="10" rx="2"/><path d="M3 18h8"/><rect x="16" y="9" width="5" height="11" rx="1"/></svg>
+      <span data-i18n="tab.clients"></span>
+    </button>
+    <button type="button" data-tab="exits" role="tab">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9"/><path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z"/></svg>
+      <span data-i18n="tab.exits"></span>
+    </button>
+    <button type="button" data-tab="pool" role="tab" hidden>
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5"/></svg>
+      <span class="tab-full" data-i18n="tab.pool"></span><span class="tab-compact" data-i18n="tab.pool_short"></span>
+    </button>
+    <button type="button" data-tab="security" role="tab" hidden>
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4"/></svg>
+      <span class="tab-full" data-i18n="tab.security"></span><span class="tab-compact" data-i18n="tab.security_short"></span>
+    </button>
+    <button type="button" id="tabs-more" aria-controls="tabs-extra" aria-expanded="false">
+      <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true"><circle cx="5" cy="12" r="1"/><circle cx="12" cy="12" r="1"/><circle cx="19" cy="12" r="1"/></svg>
+      <span data-i18n="tab.more"></span>
+    </button>
+    <div id="tabs-extra" role="presentation">
+      <button type="button" data-tab="accounts" role="tab" data-i18n="tab.accounts"></button>
+      <button type="button" data-tab="routing" role="tab" data-i18n="tab.routing"></button>
+      <button type="button" data-tab="server" role="tab" data-i18n="tab.server"></button>
+      <button type="button" data-tab="system" role="tab" data-i18n="tab.system"></button>
+    </div>
   </nav>
   <main id="main"></main>
 </div>

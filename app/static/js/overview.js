@@ -219,6 +219,20 @@ function speedOverview() {
 
 let balanceExportDays = 7;
 
+function ownedExitUsage() {
+  const usage = S.balance_activity?.owned_exit_clients;
+  if (!S.upstreams.length || !usage) return "";
+  const count = (value) => value == null ? "—" : esc(fmtNum(value));
+  return `<section class="section panel panel-pad exit-usage" aria-labelledby="exit-usage-title">
+    <div><h2 id="exit-usage-title">${esc(t("gj.owned_usage"))}</h2>
+      <p class="muted small">${esc(t(usage.own == null ? "gj.owned_usage_unavailable" : "gj.owned_usage_hint"))}</p></div>
+    <dl>
+      <div><dt class="muted small">${esc(t("gj.owned_usage_own"))}</dt><dd>${count(usage.own)}</dd></div>
+      <div><dt class="muted small">${esc(t("gj.owned_usage_guest"))}</dt><dd>${count(usage.guests)}</dd></div>
+    </dl>
+  </section>`;
+}
+
 function balanceActivityOverview() {
   const data = S.balance_activity;
   if (!data) return "";
@@ -365,7 +379,7 @@ function fillGroupExitTimers() {
 function viewOverview() {
   const speed = speedOverview();
   const journal = balanceJournalOverview();
-  if (groupAdmin()) return speed + journal;
+  if (groupAdmin()) return ownedExitUsage() + speed + journal;
   const activity = balanceActivityOverview();
   const counts = {}, assigned = {};
   for (const c of S.clients) {

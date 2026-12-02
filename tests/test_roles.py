@@ -199,7 +199,8 @@ class GroupAccountTest(unittest.TestCase):
 
             for uid, body, actor in (("other", {"group_preference": "preferred"}, "anna"),
                                      ("mine", {"fallback": "direct"}, "anna"), ("mine", {"owner": "boris"}, "anna"),
-                                     ("mine", {"pool_access": None}, "anna"), ("mine", {"enabled": False}, "anna"),
+                                     ("mine", {"pool_access": None}, "anna"), ("other", {"enabled": False}, "anna"),
+                                     ("sys", {"enabled": False}, "anna"), ("mine", {"enabled": "false"}, "anna"),
                                      ("mine", {"group_preference": "unknown"}, "anna"),
                                      ("sys", {"group_preference": "standby"}, None)):
                 with self.subTest(uid=uid, body=body):

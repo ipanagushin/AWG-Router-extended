@@ -612,16 +612,36 @@ async function boot(retry = false) {
   schedulePoll();
 }
 
-// высота строки вкладок (она прилипает к верху и на телефоне бывает выше): под ней прилипает строка сохранения
+// На широком экране строка сохранения закрепляется под вкладками.
+const tabsBar = $("#tabs"), tabsMore = $("#tabs-more"), tabsExtra = $("#tabs-extra");
 if (typeof ResizeObserver === "function") {
-  new ResizeObserver(() => document.documentElement.style.setProperty("--tabs-h", $("#tabs").offsetHeight + "px"))
-    .observe($("#tabs"));
+  new ResizeObserver(() => document.documentElement.style.setProperty("--tabs-h", tabsBar.offsetHeight + "px"))
+    .observe(tabsBar);
 }
 
-$("#tabs").addEventListener("click", (e) => {
+function toggleExtraTabs(open) {
+  tabsMore.setAttribute("aria-expanded", open);
+}
+
+document.addEventListener("click", (e) => {
+  if (!tabsBar.contains(e.target) && tabsMore.getAttribute("aria-expanded") === "true") toggleExtraTabs(false);
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Escape" || tabsMore.getAttribute("aria-expanded") !== "true" || anyModal()) return;
+  toggleExtraTabs(false);
+  if (tabsBar.contains(document.activeElement)) tabsMore.focus();
+});
+
+tabsBar.addEventListener("click", (e) => {
+  if (e.target.closest("#tabs-more")) {
+    toggleExtraTabs(tabsMore.getAttribute("aria-expanded") !== "true");
+    return;
+  }
   const b = e.target.closest("button[data-tab]");
   if (!b) return;
   if (!leaveOk()) return;
+  toggleExtraTabs(false);
+  if (tabsExtra.contains(b) && tabsMore.offsetWidth) tabsMore.focus();
   if (tab === "routing") routingDraft = null;
   tab = b.dataset.tab;
   if (tab === "server") { SRV = null; srvDraft = null; }
@@ -673,8 +693,8 @@ function renderStatus() {
   const problem = kind === "bad";
   $("#status").innerHTML = `<span class="state${problem ? " state-bad" : ""}" id="state" title="${esc(hint || "")}"><span class="dot ${kind === "busy" ? "warn" : kind}"></span><b>${esc(label)}</b></span>`
     + sysmonHtml()   // порядок: статус → ресурсы сервера → клиенты
-    + (tg ? `<span>${esc(t("n.clients", { n: S.clients.length }) + sep("phrase") + t("status.online", { n: online }))}</span>` : "")
-    + (groupAdmin() ? `<bdi>${esc(S.account.username)}</bdi>` : "");
+    + (tg ? `<span><span class="status-total">${esc(t("n.clients", { n: S.clients.length }) + sep("phrase"))}</span>${esc(t("status.online", { n: online }))}</span>` : "")
+    + (groupAdmin() ? `<bdi class="status-account">${esc(S.account.username)}</bdi>` : "");
   if (problem) $("#state").onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
   // новая версия: метка в строке состояния (видна и на телефоне) и точка на вкладке «Система»
   const v = S.version || {};
@@ -683,7 +703,7 @@ function renderStatus() {
   const uc = $("#upd-chip");
   if (uc) uc.onclick = () => goTab("system");
   $("#tabs [data-tab=system]").classList.toggle("has-news", !!v.available && !updatingTo);
-  $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
 }
 
 /** Шапка: [вид, надпись, подсказка]; вид ok — зелёный, busy — жёлтый (переходное), bad — красный.
@@ -742,7 +762,9 @@ function render(force = false) {
       history.replaceState(null, "", "#system");
     }
   }
-  $$("#tabs button").forEach((b) => { b.hidden = !views.has(b.dataset.tab); });
+  tabsBar.classList.toggle("tabs-system", !groupAdmin());
+  if (groupAdmin()) toggleExtraTabs(false);
+  $$("#tabs button[data-tab]").forEach((b) => { b.hidden = !views.has(b.dataset.tab); });
   const sEl = $("#client-search");
   const keepSearch = sEl ? sEl.value : null;
   // поиск печатают, пока идёт опрос: перерисовка не должна уводить курсор из поля
@@ -764,7 +786,7 @@ function render(force = false) {
     s2.value = keepSearch; filterClients();
     if (keepCaret) { s2.focus(); try { s2.setSelectionRange(...keepCaret); } catch { /* поле без выделения */ } }
   }
-  $$("#tabs button").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
 }
 
 function banners() {

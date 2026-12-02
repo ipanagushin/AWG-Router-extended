@@ -85,6 +85,7 @@ h3 { font-size: 1rem; font-weight: 600; margin: 0; }
   display: flex; align-items: center; justify-content: space-between; gap: 16px; flex-wrap: wrap;
   padding: 14px max(16px, calc((100vw - 1180px) / 2)) 10px;
 }
+.top-brand { display: flex; align-items: center; }
 .top-end { display: flex; align-items: center; gap: 14px; flex-wrap: wrap; }
 .top-controls { display: flex; align-items: center; gap: 8px; flex: none; margin-inline-start: auto; }
 .theme-btn, .logout-btn {
@@ -149,10 +150,60 @@ h3 { font-size: 1rem; font-weight: 600; margin: 0; }
 .tabs button:hover { color: var(--ink); }
 .tabs button[aria-selected="true"] { color: var(--ink); border-bottom-color: var(--ink); }
 .tabs button.has-news::after { content: ""; display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: var(--primary); margin-inline-start: 6px; vertical-align: 2px; }
+.tabs .tab-icon, .tabs .tab-compact, #tabs-more { display: none; }
+#tabs-extra { display: contents; }
 .upd-chip { font: inherit; font-size: .85em; line-height: 1.5; padding: 0 9px; border-radius: 999px; cursor: pointer; white-space: nowrap;
   color: var(--primary); background: color-mix(in srgb, var(--primary) 10%, var(--surface)); border: 1px solid color-mix(in srgb, var(--primary) 40%, transparent); }
 .upd-chip:hover { background: color-mix(in srgb, var(--primary) 18%, var(--surface)); }
 main { max-width: 1180px; margin: 0 auto; padding: 22px 16px 80px; }
+@media (max-width: 640px) {
+  .top {
+    display: grid; grid-template-columns: minmax(0, 1fr) auto auto; gap: 8px 6px;
+    padding: calc(10px + env(safe-area-inset-top)) max(12px, env(safe-area-inset-right)) 10px max(12px, env(safe-area-inset-left));
+  }
+  .top-end, .top-brand { display: contents; }
+  .top .brand { grid-area: 1 / 1; white-space: nowrap; gap: 7px; font-size: .95rem; }
+  .top-controls { grid-area: 1 / 2 / 2 / 4; gap: 5px; }
+  .top-controls #lang-top { max-inline-size: 88px; padding-inline: 8px 19px; background-position: right 5px center; }
+  [dir="rtl"] .top-controls #lang-top { background-position: left 5px center; }
+  .logout-btn { width: 32px; padding: 0; }
+  .logout-label { display: none; }
+  .status { grid-area: 2 / 1 / 3 / 3; gap: 4px 8px; font-size: .8rem; }
+  .status .sysmon, .status-total, .status-account { display: none; }
+  .brand-traffic { grid-area: 2 / 3; justify-self: end; margin: 0; padding: 3px 8px; font-size: .72rem; }
+  .tabs {
+    position: fixed; inset: auto 0 0; z-index: 15; overflow: visible; justify-content: center;
+    padding: 4px max(5px, env(safe-area-inset-right)) calc(4px + env(safe-area-inset-bottom)) max(5px, env(safe-area-inset-left));
+    background: var(--surface); border: 0; border-top: 1px solid var(--rule);
+  }
+  .tabs > button:not([hidden]), .tabs.tabs-system #tabs-more {
+    flex: 1 1 0; position: relative; display: flex; flex-direction: column; align-items: center; justify-content: center;
+    gap: 3px; min-width: 0; min-height: 48px; margin: 0; padding: 4px 2px; border: 0; border-radius: 7px;
+    font-size: .72rem; line-height: 1.15; white-space: normal; overflow-wrap: anywhere;
+  }
+  .tabs:not(.tabs-system) #tabs-more, #tabs-extra, .tabs .tab-full { display: none; }
+  .tabs .tab-icon, .tabs .tab-compact { display: block; }
+  .tabs .tab-icon { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  .tabs > button[aria-selected="true"], #tabs-more[aria-expanded="true"],
+  .tabs:has(#tabs-extra button[aria-selected="true"]) #tabs-more {
+    color: var(--primary); background: color-mix(in srgb, var(--primary) 12%, var(--surface));
+  }
+  .tabs.tabs-system:has(#tabs-more[aria-expanded="true"]) #tabs-extra {
+    display: grid; position: absolute; inset-inline-end: 8px; bottom: calc(100% + 6px);
+    width: min(250px, calc(100% - 16px)); max-height: calc(100dvh - 80px - env(safe-area-inset-bottom)); overflow: auto;
+    padding: 5px; background: var(--surface); border: 1px solid var(--rule-strong); border-radius: 10px; box-shadow: var(--shadow);
+  }
+  #tabs-extra button {
+    min-height: 44px; margin: 0; padding: 8px 12px; border: 0; border-radius: 6px; text-align: start; white-space: normal;
+  }
+  #tabs-extra button[aria-selected="true"] { color: var(--primary); background: var(--surface-2); }
+  .tabs:has(#tabs-extra button.has-news) #tabs-more::after {
+    content: ""; position: absolute; inset-inline-start: calc(50% + 10px); top: 5px; width: 6px; height: 6px;
+    border-radius: 50%; background: var(--primary);
+  }
+  main { padding-top: 14px; padding-bottom: calc(80px + env(safe-area-inset-bottom)); }
+  #app:not([hidden]) ~ #toasts { bottom: calc(65px + env(safe-area-inset-bottom)); }
+}
 .section { margin-bottom: 30px; }
 .section-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-bottom: 12px; flex-wrap: wrap; }
 .section-head p { margin: 2px 0 0; }
@@ -277,6 +328,11 @@ textarea.short { min-height: 64px; }
   .ov-c1 { margin-bottom: 24px; }
 }
 .speed-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start; gap: 16px; }
+.exit-usage { display: flex; align-items: center; justify-content: space-between; gap: 12px 24px; flex-wrap: wrap; }
+.exit-usage p { margin: 3px 0 0; }
+.exit-usage dl { display: flex; gap: 12px 22px; margin: 0; }
+.exit-usage dl > div { min-width: 0; }
+.exit-usage dd { margin: 2px 0 0; font-size: 1.13rem; font-weight: 650; font-variant-numeric: tabular-nums; }
 .speed-head, .speed-reading, .speed-times { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .speed-legend { display: flex; gap: 12px; flex-wrap: wrap; }
 .speed-reading { margin-top: 12px; }
@@ -519,6 +575,7 @@ select.rule-pos:hover, select.rule-pos:focus { color: var(--ink); border-color: 
   position: sticky; top: calc(var(--tabs-h, 43px) + 8px); z-index: 4; margin-bottom: 14px; display: flex; justify-content: space-between; align-items: center; gap: 12px;
   padding-block: 10px; padding-inline: 16px 12px; border-radius: 10px; background: var(--ink); color: var(--bg); box-shadow: 0 8px 24px rgba(0,0,0,.2); flex-wrap: wrap;
 }
+@media (max-width: 640px) { .savebar { top: calc(8px + env(safe-area-inset-top)); } }
 .cp-box { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--rule); }
 .cp-box p { margin: 0 0 8px; }
 .cp-btns { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 8px; }

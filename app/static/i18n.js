@@ -3701,6 +3701,10 @@ Object.assign(I18N.fa, {
 Object.assign(I18N.ru, {
   "tab.accounts": "Администраторы", "acc.empty": "Администраторов групп пока нет.",
   "tab.security": "Безопасность", "acc.totp_lost": "Потеряли доступ к приложению? Попросите системного администратора сбросить 2FA.",
+  "tab.more": "Ещё", "tab.pool_short": "Пул", "tab.security_short": "Защита",
+  "gj.owned_usage": "Активные на моих выходах", "gj.owned_usage_own": "Мои клиенты", "gj.owned_usage_guest": "Другие клиенты",
+  "gj.owned_usage_hint": "По трафику за последний замер. Каждый клиент считается один раз.",
+  "gj.owned_usage_unavailable": "Данные об активности недоступны.",
   "acc.edit": "Изменить аккаунт {name}", "acc.saved": "Настройки аккаунта сохранены", "acc.password_optional": "Оставьте пустым, чтобы сохранить текущий пароль.",
   "acc.totp_on": "2FA включена", "acc.totp_off": "2FA выключена", "acc.totp_reset_hint": "Сбрасывает привязку и незавершённую настройку 2FA.",
   "acc.last_login": "Последний вход", "acc.no_login": "Нет данных", "status.group_traffic_hint": "Трафик клиентов группы за всё время",
@@ -3775,6 +3779,10 @@ Object.assign(I18N.ru, {
 Object.assign(I18N.en, {
   "tab.accounts": "Administrators", "acc.empty": "No group administrators yet.",
   "tab.security": "Security", "acc.totp_lost": "Lost access to your authenticator? Ask the system administrator to reset 2FA.",
+  "tab.more": "More", "tab.pool_short": "Pool", "tab.security_short": "Security",
+  "gj.owned_usage": "Active on my exits", "gj.owned_usage_own": "My clients", "gj.owned_usage_guest": "Other clients",
+  "gj.owned_usage_hint": "Based on the latest traffic sample. Each client is counted once.",
+  "gj.owned_usage_unavailable": "Activity data is unavailable.",
   "acc.edit": "Edit account {name}", "acc.saved": "Account settings saved", "acc.password_optional": "Leave blank to keep the current password.",
   "acc.totp_on": "2FA on", "acc.totp_off": "2FA off", "acc.totp_reset_hint": "Clears the current factor and any pending 2FA setup.",
   "acc.last_login": "Last sign-in", "acc.no_login": "No sign-in recorded", "status.group_traffic_hint": "All-time traffic of this group’s clients",
@@ -3849,6 +3857,10 @@ Object.assign(I18N.en, {
 Object.assign(I18N.zh, {
   "tab.accounts": "管理员", "acc.empty": "还没有组管理员。",
   "tab.security": "安全", "acc.totp_lost": "无法使用身份验证器？请联系系统管理员重置双重验证。",
+  "tab.more": "更多", "tab.pool_short": "出口池", "tab.security_short": "安全",
+  "gj.owned_usage": "本组出口的活跃客户端", "gj.owned_usage_own": "本组客户端", "gj.owned_usage_guest": "其他客户端",
+  "gj.owned_usage_hint": "按最近一次流量采样统计，每个客户端只计一次。",
+  "gj.owned_usage_unavailable": "暂无活跃客户端数据。",
   "acc.edit": "编辑账号 {name}", "acc.saved": "账号设置已保存", "acc.password_optional": "留空可保留当前密码。",
   "acc.totp_on": "双重验证已启用", "acc.totp_off": "双重验证已停用", "acc.totp_reset_hint": "清除当前双重验证和未完成的设置。",
   "acc.last_login": "上次登录", "acc.no_login": "暂无登录记录", "status.group_traffic_hint": "本组客户端的累计流量",
@@ -3923,6 +3935,10 @@ Object.assign(I18N.zh, {
 Object.assign(I18N.fa, {
   "tab.accounts": "مدیران", "acc.empty": "هنوز مدیر گروهی وجود ندارد.",
   "tab.security": "امنیت", "acc.totp_lost": "اگر به برنامهٔ احراز هویت دسترسی ندارید، از مدیر سیستم بخواهید تأیید دومرحله‌ای را بازنشانی کند.",
+  "tab.more": "بیشتر", "tab.pool_short": "مجموعه", "tab.security_short": "امنیت",
+  "gj.owned_usage": "فعال در خروجی‌های من", "gj.owned_usage_own": "کلاینت‌های من", "gj.owned_usage_guest": "سایر کلاینت‌ها",
+  "gj.owned_usage_hint": "بر اساس آخرین نمونهٔ ترافیک. هر کلاینت یک بار شمرده می‌شود.",
+  "gj.owned_usage_unavailable": "داده‌های فعالیت در دسترس نیست.",
   "acc.edit": "ویرایش حساب {name}", "acc.saved": "تنظیمات حساب ذخیره شد", "acc.password_optional": "برای حفظ رمز عبور فعلی، این فیلد را خالی بگذارید.",
   "acc.totp_on": "تأیید دومرحله‌ای فعال است", "acc.totp_off": "تأیید دومرحله‌ای غیرفعال است", "acc.totp_reset_hint": "تأیید دومرحله‌ای فعلی و تنظیمات ناتمام آن را پاک می‌کند.",
   "acc.last_login": "آخرین ورود", "acc.no_login": "ورودی ثبت نشده", "status.group_traffic_hint": "ترافیک کلاینت‌های این گروه در تمام مدت",

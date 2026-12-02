@@ -98,9 +98,11 @@ def _after_exit_routing(lists_changed: tuple) -> None:
         routing.refresh_now_or_bg(refresh)           # свои сайты выхода со ссылками скачиваются в фоне
 
 
-def _group_request(req, body) -> str | None:
+def _group_request(req, body, *, editing: bool = False) -> str | None:
     account = auth.request_account(req)
     allowed = {"name", "config", "quota_gb", "rate_down", "rate_up", "quic", "primary", "group_preference"}
+    if editing:
+        allowed.add("enabled")
     if account and body.keys() - allowed:
         bad("err.forbidden", 403)
     return account
@@ -203,7 +205,7 @@ def _exit_rates(body: dict) -> dict:
 @app.put("/api/upstreams/{uid}", scope="exit")
 def edit_upstream(req, uid):
     body = req.json()
-    owner = _group_request(req, body)
+    owner = _group_request(req, body, editing=True)
     quota = None
     if "quota_gb" in body:
         with field("quota_gb"):

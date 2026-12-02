@@ -161,6 +161,7 @@ def _balance_overview(st: dict, account: str | None, local_day: int | None = Non
     own_in_pool = set()
     pool_routes: dict[str, list[str]] = {}
     activity: dict[str, list[int]] = {}
+    owned_exit_users: tuple[set[str], set[str]] = (set(), set())
     summary = engine.balance_journal.summary(account, since=local_day)
     guest_by_exit, recent = engine.balance_journal.exit_activity(account, since=local_day)
     if accounting:
@@ -178,6 +179,8 @@ def _balance_overview(st: dict, account: str | None, local_day: int | None = Non
                         pool_routes.setdefault(pk, []).append(u["name"])
                 if account is None or u.get("owner") == account:
                     activity.setdefault(uid, [0, 0])[int(guest)] += 1
+                    if account is not None and u.get("enabled", True):
+                        owned_exit_users[guest].add(pk)
     rows = []
     for uid, u in exits.items():
         if account is not None and u.get("owner") != account:
@@ -192,6 +195,8 @@ def _balance_overview(st: dict, account: str | None, local_day: int | None = Non
                      "speed": [round(x) for x in engine.balancer.rate(uid)] if accounting and status in ("available", "slow") else None})
     out = {"in_pool": len(own_in_pool) if accounting else None, "exits": rows, **summary}
     if account is not None:
+        out["owned_exit_clients"] = {key: len(users) if accounting else None
+                                     for key, users in zip(("own", "guests"), owned_exit_users)}
         out["recent"] = [row for event in engine.balance_journal.recent_for(account)
                          if (row := _group_journal_row(event, account, owners, exits, skipped)) is not None]
         names = {c["public_key"]: c.get("name") or c.get("ip") for c in engine.clients if owners.get(c["public_key"]) == account}

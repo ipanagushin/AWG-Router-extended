@@ -121,6 +121,48 @@ class GroupExitAccessTest(unittest.TestCase):
         self.run_at(0)
         self.assertEqual(self.warning_at(self.day)["reason"], "disabled")
 
+    def test_owner_toggling_last_available_exit_starts_quiet_period_and_recovers(self):
+        self.add_exits(self.own, self.other)
+        with (mock.patch.object(exits, "engine", self.engine), mock.patch.object(exits, "store", self.store)):
+            def toggle(uid, enabled):
+                exits.edit_upstream(SimpleNamespace(account="anna", json=lambda: {"enabled": enabled}), uid)
+
+            toggle("ua", False)
+            self.run_at(0)
+            self.assertFalse(self.store.snapshot().get("group_exit_outages"))
+            toggle("ub", False)
+            self.run_at(0)
+            self.assertFalse(group_access.can_create(self.engine, self.store.snapshot(), "anna"))
+            self.assertIsNone(self.warning_at(self.day - 1))
+            self.assertEqual(self.warning_at(self.day)["reason"], "disabled")
+            self.run_at(self.day * 8 - 1)
+            self.assertEqual(self.enabled(), {"active", "system"})
+
+            toggle("ua", True)
+            self.run_at(self.day * 8)
+            self.assertIsNone(self.warning_at(self.day * 8))
+            self.assertEqual(self.enabled(), {"active", "system"})
+            self.switch.assert_not_called()
+
+    def test_dashboard_counts_distinct_clients_on_enabled_owned_exits(self):
+        self.add_exits(self.own, self.other,
+                       {**self.own, "id": "uc", "num": 3, "enabled": False},
+                       {**self.own, "id": "ud", "num": 4, "owner": "boris"})
+        self.engine.recent_client_exits = {
+            "active": ["ua", "ub", "ud"], "guest": ["ua", "ub", "ua"],
+            "system": ["ub"], "elsewhere": ["ud"], "only_stopped": ["uc"],
+        }
+        with (mock.patch.object(state, "engine", self.engine),
+              mock.patch.object(self.engine.balance_journal, "summary", return_value={}),
+              mock.patch.object(self.engine.balance_journal, "exit_activity", return_value=({}, []))):
+            st = self.store.snapshot()
+            st["client_owners"]["guest"] = "boris"
+            self.engine.acct_state = "ok"
+            self.assertEqual(state._balance_overview(st, "anna")["owned_exit_clients"], {"own": 1, "guests": 2})
+            self.assertNotIn("owned_exit_clients", state._balance_overview(st, None))
+            self.engine.acct_state = "off"
+            self.assertEqual(state._balance_overview(st, "anna")["owned_exit_clients"], {"own": None, "guests": None})
+
     def test_exception_restores_suspended_clients_and_strict_mode_starts_fresh(self):
         self.run_at(0)
         self.run_at(self.day * 8)
