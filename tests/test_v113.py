@@ -94,7 +94,7 @@ class PanelHeaderTest(unittest.TestCase):
         self.assertNotIn("status.applied", body)
         self.assertIn("renderBrandTraffic()", body)
         with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
-            self.assertRegex(f.read(), r'AWG Router</div>\s*<span id="brand-traffic"')
+            self.assertRegex(f.read(), r'AWG Router(?: Extended</span\s*>)?\s*</div>\s*<span id="brand-traffic"')
 
     def test_client_month_on_phone(self):
         """Трафик клиента за месяц виден и в карточке на телефоне (раньше ячейка там пряталась)."""

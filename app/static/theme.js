@@ -6,21 +6,33 @@
 const THEME_KEY = "awgr-theme";
 const themeSystem = window.matchMedia ? window.matchMedia("(prefers-color-scheme: dark)") : null;
 function themeSaved() {
-  try { const v = localStorage.getItem(THEME_KEY); return v === "dark" || v === "light" ? v : null; }
-  catch { return null; }
+  try {
+    const v = localStorage.getItem(THEME_KEY);
+    return v === "dark" || v === "light" ? v : null;
+  } catch {
+    return null;
+  }
 }
-function themeDark() { return document.documentElement.dataset.theme === "dark"; }
+function themeDark() {
+  return document.documentElement.dataset.theme === "dark";
+}
 function applyTheme() {
   const v = themeSaved() || (themeSystem && themeSystem.matches ? "dark" : "light");
   if (document.documentElement.dataset.theme === v) return;
   document.documentElement.dataset.theme = v;
   // цвет строки браузера на телефоне — по выбранной теме, а не по системной
-  for (const m of document.querySelectorAll('meta[name="theme-color"]')) m.content = v === "dark" ? "#12171d" : "#eef1f4";
+  for (const m of document.querySelectorAll('meta[name="theme-color"]'))
+    m.content = v === "dark" ? "#12171d" : "#eef1f4";
   window.dispatchEvent(new Event("awgr-theme"));
 }
 function toggleTheme() {
-  try { localStorage.setItem(THEME_KEY, themeDark() ? "light" : "dark"); }
-  catch { document.documentElement.dataset.theme = themeDark() ? "light" : "dark"; window.dispatchEvent(new Event("awgr-theme")); return; }
+  try {
+    localStorage.setItem(THEME_KEY, themeDark() ? "light" : "dark");
+  } catch {
+    document.documentElement.dataset.theme = themeDark() ? "light" : "dark";
+    window.dispatchEvent(new Event("awgr-theme"));
+    return;
+  }
   applyTheme();
 }
 applyTheme();

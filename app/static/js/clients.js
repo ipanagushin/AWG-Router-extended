@@ -8,10 +8,12 @@ function serverMissing() {
 /* Вкладка «Клиенты» при опросе: если вокруг таблицы ничего не изменилось и порядок строк тот же, меняются
    только изменившиеся строки, а не вся таблица (тысяча строк — четверть секунды на компьютере и секунды
    на телефоне). clientParts — что нарисовал viewClients(): обвязка без строк и строки по ключам. */
-let clientParts = null, clientsShown = null;
+let clientParts = null,
+  clientsShown = null;
 const ROWS_MARK = "\u0000rows\u0000";
 function patchClients(html) {
-  const now = clientParts, was = clientsShown;
+  const now = clientParts,
+    was = clientsShown;
   const table = $("#cl-rows");
   if (!now || !was || !table || now.order !== was.order) return false;
   const banner = html.slice(0, html.length - now.html.length);
@@ -35,7 +37,9 @@ function patchClients(html) {
    область patchClients (прежние строки `rows`, прежние `was`/`now`), а строка с ней — следующая замена, и так
    по цепочке. Каждая заменённая строка оставалась в памяти навсегда: на тысяче клиентов страница росла на
    ~20 МБ в минуту, на пятидесяти — ~70 МБ в час (оптимизация 2026-11-21). */
-function clientRowClick(e) { editClient(e.currentTarget.dataset.pk); }
+function clientRowClick(e) {
+  editClient(e.currentTarget.dataset.pk);
+}
 
 const CLIENT_ONLINE_WINDOW = 180;
 let clientOnline = false;
@@ -46,12 +50,17 @@ function viewClients() {
   const search = t(grouped ? "cl.search_grouped" : "cl.search");
   const nSoon = S.clients.filter(endingSoon).length;
   if (!nSoon) clientSoon = false;
-  const soon = nSoon ? `<button type="button" class="btn sm" id="client-soon" aria-pressed="false">⏳ ${esc(t("cl.soon", { n: nSoon }))}</button>` : "";
-  const filters = S.clients.length && !serverMissing() ? `
+  const soon = nSoon
+    ? `<button type="button" class="btn sm" id="client-soon" aria-pressed="false">⏳ ${esc(t("cl.soon", { n: nSoon }))}</button>`
+    : "";
+  const filters =
+    S.clients.length && !serverMissing()
+      ? `
     <div class="client-filters">
       <button type="button" class="btn sm" id="client-online" aria-controls="cl-rows" aria-pressed="false"><span class="dot ok" aria-hidden="true"></span>${esc(t("cl.online_filter"))}</button>
       ${soon}
-    </div>` : "";
+    </div>`
+      : "";
   clientParts = null;
   const head = `
     <div class="section-head client-head">
@@ -60,8 +69,10 @@ function viewClients() {
       <button class="btn primary" id="add-client" ${needsExit ? `title="${esc(t("err.own_exit_required"))}"` : ""} ${serverMissing() || !S.target || needsExit ? "disabled" : ""}>${esc(t("cl.add"))}</button>
       ${filters}
     </div>`;
-  if (serverMissing()) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p>${groupAdmin() ? "" : `<button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button>`}</div></section>`;
-  if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p><p class="small">${esc(t(needsExit ? "err.own_exit_required" : "cl.empty_hint2"))}</p></div></section>`;
+  if (serverMissing())
+    return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p>${groupAdmin() ? "" : `<button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button>`}</div></section>`;
+  if (!S.clients.length)
+    return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p><p class="small">${esc(t(needsExit ? "err.own_exit_required" : "cl.empty_hint2"))}</p></div></section>`;
   const byOwner = new Map();
   const systemGroup = t("cl.system_group");
   let nextOfflineAt = Infinity;
@@ -74,10 +85,18 @@ function viewClients() {
     byOwner.get(owner).push(clientRow(c, grouped ? owner || systemGroup : "", online));
   }
   const groups = [...byOwner].sort(([a], [b]) => a.localeCompare(b, LANG));
-  const bodies = groups.map(([owner, rows]) => `<tbody${grouped ? ` data-client-group="${esc(owner)}"` : ""}>${grouped ? `
+  const bodies = groups
+    .map(
+      ([owner, rows]) => `<tbody${grouped ? ` data-client-group="${esc(owner)}"` : ""}>${
+        grouped
+          ? `
     <tr class="client-group-head"><th scope="rowgroup" colspan="4"><bdi>${esc(owner || systemGroup)}</bdi>
-      <span class="client-group-count">${esc(fmtNum(rows.length))}</span></th></tr>` : ""}
-    ${rows.map(([, html]) => html).join("")}</tbody>`).join("");
+      <span class="client-group-count">${esc(fmtNum(rows.length))}</span></th></tr>`
+          : ""
+      }
+    ${rows.map(([, html]) => html).join("")}</tbody>`
+    )
+    .join("");
   const shell = `
   <section class="section">${head}
     <div class="panel"><table class="table responsive" id="cl-rows">
@@ -100,10 +119,15 @@ function clientRoute(c) {
   if (!c.enabled) return { name: "", note: "", blocked, preferred };
   if (blocked) {
     const explicit = wanted === "block" && !c.balanced && !c.fixed_exit_assigned;
-    const note = reserve ? t("cl.route_no_reserve") : preferred ? t("cl.route_exit_down", { name: preferred.name }) : "";
+    const note = reserve
+      ? t("cl.route_no_reserve")
+      : preferred
+        ? t("cl.route_exit_down", { name: preferred.name })
+        : "";
     return { name: t(explicit ? "out.block" : "cl.route_unavailable"), note, blocked, preferred };
   }
-  const name = c.shared_exit ? c.shared_exit_name || t("acc.shared_exit")
+  const name = c.shared_exit
+    ? c.shared_exit_name || t("acc.shared_exit")
     : upstream?.name || t(c.effective === "direct" ? "out.direct" : "out.deleted");
   const fallback = reserve || (preferred && preferred !== upstream);
   let note = "";
@@ -124,27 +148,41 @@ function clientRow(c, groupLabel, online) {
   const live = c.live || {};
   const age = live.handshake ? S.now - live.handshake : null;
   const p = c.policy;
-  const tags = group ? (p.note ? `<div class="small muted"><bdi>${esc(p.note)}</bdi></div>` : "") :
-    (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
-    (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
-    (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
-    (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") + limitTags(c);
+  const tags = group
+    ? p.note
+      ? `<div class="small muted"><bdi>${esc(p.note)}</bdi></div>`
+      : ""
+    : (!c.enabled ? `<span class="tag tag-off">${esc(t("cl.disabled_tag"))}</span>` : "") +
+      (p.rules_mode === "custom" ? `<span class="tag">${esc(t("cl.custom_tag"))}</span>` : "") +
+      (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
+      (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") +
+      limitTags(c);
   const route = clientRoute(c);
   const query = [c.name, c.ip, p.note, groupLabel, route.name, route.preferred?.name].join(" ").toLowerCase();
   const autoOff = c.limits?.auto_off || "";
-  const stopped = autoOff === "group_exit" ? "group_exit.client_paused"
-    : autoOff === "exp" ? "cl.tag_expired" : autoOff.startsWith("quota:") ? "cl.tag_quota" : "cl.disabled_tag";
+  const stopped =
+    autoOff === "group_exit"
+      ? "group_exit.client_paused"
+      : autoOff === "exp"
+        ? "cl.tag_expired"
+        : autoOff.startsWith("quota:")
+          ? "cl.tag_quota"
+          : "cl.disabled_tag";
   // Скорость сейчас заполняет fillSpeeds: строка не меняется на каждом опросе.
-  const activity = !c.enabled ? `<span class="muted">${group || autoOff === "group_exit" ? esc(t(stopped)) : "—"}</span>`
+  const activity = !c.enabled
+    ? `<span class="muted">${group || autoOff === "group_exit" ? esc(t(stopped)) : "—"}</span>`
     : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`;
   const speed = online ? ` data-speed="${esc(c.public_key)}"` : "";
-  return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${online ? "data-online" : ""} ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc(query)}">
+  return [
+    c.public_key,
+    `<tr class="click ${c.enabled ? "" : "row-off"}" ${online ? "data-online" : ""} ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc(query)}">
     <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
     <td data-m="sub" class="client-activity">${activity}<span class="cl-speed small muted"${speed}>—</span></td>
     <td data-m="right" class="client-route"><span class="client-route-name ${route.blocked ? "err" : ""}">${exitNameHtml(route.name || "—", group ? route.scope : null)}</span>
       ${route.note ? `<div class="small muted">${esc(route.note)}</div>` : ""}</td>
     <td data-m="month" class="client-traffic muted"><div class="client-traffic-value">${group ? esc(fmtBytes(monthBytes(c))) : trafficCell(c)}</div><span class="m-label">${esc(t("ex.month"))}</span></td>
-  </tr>`];
+  </tr>`
+  ];
 }
 /* Скорость клиентов сейчас (1.23.0): S.speeds приходит с каждым ответом опроса, и короткий ответ «ничего не
    изменилось» её тоже несёт — обновляются только эти места, не строки таблицы. «↓ к клиенту ↑ от клиента». */
@@ -152,7 +190,8 @@ function fillSpeeds() {
   const sp = (S && S.speeds) || {};
   $$("#main [data-speed]").forEach((el) => {
     const v = sp[el.dataset.speed];
-    const d = v ? fmtMbps(v[0], false) : "0", u = v ? fmtMbps(v[1], false) : "0";
+    const d = v ? fmtMbps(v[0], false) : "0",
+      u = v ? fmtMbps(v[1], false) : "0";
     const active = v && (d !== "0" || u !== "0");
     const html = active ? mbpsHtml(d, u) : "—";
     if (el.innerHTML !== html) {
@@ -161,8 +200,14 @@ function fillSpeeds() {
     }
   });
 }
-function monthBytes(c) { const x = c.traffic || {}; return (x.month_rx || 0) + (x.month_tx || 0); }
-function totalBytes(c) { const x = c.traffic || {}; return (x.total_rx || 0) + (x.total_tx || 0); }
+function monthBytes(c) {
+  const x = c.traffic || {};
+  return (x.month_rx || 0) + (x.month_tx || 0);
+}
+function totalBytes(c) {
+  const x = c.traffic || {};
+  return (x.total_rx || 0) + (x.total_tx || 0);
+}
 function clientSpeedHtml(speed) {
   return speed ? mbpsHtml(fmtMbps(speed[0]), fmtMbps(speed[1])) : "—";
 }
@@ -170,7 +215,9 @@ function isoDay(ts) {
   const d = new Date(ts * 1000);
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
 }
-function fmtDay(ts) { return dateFmt({ day: "numeric", month: "short", year: "numeric" }).format(new Date(ts * 1000)); }
+function fmtDay(ts) {
+  return dateFmt({ day: "numeric", month: "short", year: "numeric" }).format(new Date(ts * 1000));
+}
 function limitTags(c) {
   const L = c.limits || {};
   const defaults = c.default_rates || {};
@@ -178,21 +225,26 @@ function limitTags(c) {
   if (L.auto_off === "exp") h += `<span class="tag tag-off">${esc(t("cl.tag_expired"))}</span>`;
   else if ((L.auto_off || "").startsWith("quota:")) h += `<span class="tag tag-off">${esc(t("cl.tag_quota"))}</span>`;
   else if (L.expires && L.expires <= S.now) h += `<span class="tag tag-warn">${esc(t("cl.tag_expired"))}</span>`;
-  else if (L.expires) h += `<span class="tag ${L.expires - S.now < 3 * 86400 ? "tag-warn" : ""}">${esc(t("cl.tag_until", { date: fmtDay(L.expires) }))}</span>`;
-  const down = L.rate_down || defaults.rate_down, up = L.rate_up || defaults.rate_up;
-  if (down || up) h += `<span class="tag" title="${esc(t(L.rate_down || L.rate_up ? "cl.rate" : "acc.default_limit"))}">${rateHtml(down, up)}</span>`;
+  else if (L.expires)
+    h += `<span class="tag ${L.expires - S.now < 3 * 86400 ? "tag-warn" : ""}">${esc(t("cl.tag_until", { date: fmtDay(L.expires) }))}</span>`;
+  const down = L.rate_down || defaults.rate_down,
+    up = L.rate_up || defaults.rate_up;
+  if (down || up)
+    h += `<span class="tag" title="${esc(t(L.rate_down || L.rate_up ? "cl.rate" : "acc.default_limit"))}">${rateHtml(down, up)}</span>`;
   return h;
 }
 function trafficCell(c) {
   const L = c.limits || {};
   const used = L.period === "total" ? totalBytes(c) : monthBytes(c);
   if (!L.quota) return esc(fmtBytes(monthBytes(c)));
-  const pct = Math.min(100, Math.round(used / L.quota * 100));
+  const pct = Math.min(100, Math.round((used / L.quota) * 100));
   return `${esc(t("share.of", { used: fmtBytes(used), limit: fmtBytes(L.quota) }))}
     <div class="meter ${pct >= 90 ? "hot" : ""}" title="${esc(t(L.period === "total" ? "cl.quota_total" : "cl.quota_month"))}"><span style="width:${pct}%"></span></div>`;
 }
 /* трафик по выходам: месячные итоги, квоты выходов */
-function acctOn() { return !!(S.acct && S.acct.state === "ok"); }
+function acctOn() {
+  return !!(S.acct && S.acct.state === "ok");
+}
 function arrowsText(x, period = "month") {
   x = x || {};
   return `↓ ${fmtBytes(x[period + "_tx"])} ↑ ${fmtBytes(x[period + "_rx"])}`;
@@ -201,29 +253,44 @@ function arrows(x, period = "month") {
   x = x || {};
   return transferHtml(fmtBytes(x[period + "_tx"]), fmtBytes(x[period + "_rx"]));
 }
-function quotaSwitched(u) { return !!(u.enabled && u.over_quota && u.quota_action !== "notify"); }
+function quotaSwitched(u) {
+  return !!(u.enabled && u.over_quota && u.quota_action !== "notify");
+}
 // варианты «Когда лимит исчерпан»: уведомить, блокировать, напрямую, другие выходы (не сам)
 function quotaOptions(u) {
   const sel = u ? u.quota_action : "notify";
-  const opts = [["notify", t("ex.qa_notify")], ["block", t("out.block")], ["direct", t("out.direct")]];
+  const opts = [
+    ["notify", t("ex.qa_notify")],
+    ["block", t("out.block")],
+    ["direct", t("out.direct")]
+  ];
   for (const x of S.upstreams) if (!u || x.id !== u.id) opts.push(["up:" + x.id, x.name]);
   return opts.map(([v, l]) => `<option value="${esc(v)}" ${v === sel ? "selected" : ""}>${esc(l)}</option>`).join("");
 }
 function exitQuota(u) {
-  const x = u.traffic || {}, used = (x.month_rx || 0) + (x.month_tx || 0);
-  const pct = Math.min(100, Math.round(used / u.quota * 100));
+  const x = u.traffic || {},
+    used = (x.month_rx || 0) + (x.month_tx || 0);
+  const pct = Math.min(100, Math.round((used / u.quota) * 100));
   return `${esc(t("share.of", { used: fmtBytes(used), limit: fmtBytes(u.quota) }))}
     <div class="meter ${pct >= 90 ? "hot" : ""}"><span style="width:${pct}%"></span></div>`;
 }
 function clientStatsHtml(c) {
-  const tr = c.traffic || {}, bo = tr.by_out || {};
+  const tr = c.traffic || {},
+    bo = tr.by_out || {};
   const group = groupAdmin();
   const route = group ? clientRoute(c) : null;
   const active = c.active_exits || [];
   const showActive = group && active.some((u) => u.name !== route.name || u.scope !== route.scope);
-  const exits = c.exit_traffic || [{ id: "direct", direct: true }, ...S.upstreams].filter((u) => bo[u.id]).map((u) => ({
-    name: u.name, direct: u.direct, month_rx: bo[u.id][0], month_tx: bo[u.id][1],
-  }));
+  const exits =
+    c.exit_traffic ||
+    [{ id: "direct", direct: true }, ...S.upstreams]
+      .filter((u) => bo[u.id])
+      .map((u) => ({
+        name: u.name,
+        direct: u.direct,
+        month_rx: bo[u.id][0],
+        month_tx: bo[u.id][1]
+      }));
   const trafficRow = (label, x, period = "month") => `<tr><th scope="row">${label}</th>
     <td><bdi>${esc(fmtBytes(x[period + "_tx"]))}</bdi></td><td><bdi>${esc(fmtBytes(x[period + "_rx"]))}</bdi></td></tr>`;
   const rows = exits.map((u) => trafficRow(exitNameHtml(u.direct ? t("out.direct") : u.name, u.scope), u)).join("");
@@ -251,34 +318,54 @@ function clientStatsHtml(c) {
           ${rows || `<tr><td class="muted small" colspan="3">${esc(t("cl.no_exit_traffic"))}</td></tr>`}</tbody>
       </table>
     </section>
-    ${group && (route.name || showActive) ? `<dl class="client-stat-block client-stat-routes">
+    ${
+      group && (route.name || showActive)
+        ? `<dl class="client-stat-block client-stat-routes">
       ${route.name ? `<div><dt>${esc(t("cl.default_exit"))}</dt><dd>${exitNameHtml(route.name, route.scope)}</dd></div>` : ""}
       ${showActive ? `<div><dt>${esc(t("cl.sample_exits"))}</dt><dd>${active.map((u) => exitNameHtml(u.name, u.scope)).join("")}</dd></div>` : ""}
-    </dl>` : ""}
+    </dl>`
+        : ""
+    }
     ${group ? "" : `<div class="actions"><button type="button" class="btn sm" id="c-balance-diagnostic">${esc(t("gj.diagnostic"))}</button></div>`}`;
 }
 
 function bindClientSpeed(pk) {
-  const output = $("#c-speed-data"), windowLabel = $("#c-speed-window");
+  const output = $("#c-speed-data"),
+    windowLabel = $("#c-speed-window");
   const buttons = $$("#c-speed-period button");
-  let period = "hours", history = null, loading = false;
+  let period = "hours",
+    history = null,
+    loading = false;
   const render = () => {
     const hourly = period === "hours";
     const step = hourly ? history.hours.step : 86400;
-    const points = hourly ? history.hours.points : history.days.map(([day, ...rates]) => [Date.parse(day) / 1000, ...rates]).reverse();
+    const points = hourly
+      ? history.hours.points
+      : history.days.map(([day, ...rates]) => [Date.parse(day) / 1000, ...rates]).reverse();
     const end = hourly ? history.hours.end : Math.max(Math.floor(S.now / step) * step, points.at(-1)?.[0] ?? 0);
     const start = hourly ? history.hours.start : end - 13 * step;
-    const date = { day: "numeric", month: "short" }, time = { hour: "2-digit", minute: "2-digit" };
+    const date = { day: "numeric", month: "short" },
+      time = { hour: "2-digit", minute: "2-digit" };
     const tick = dateFmt(hourly ? time : date);
     const dateTime = dateFmt({ ...date, ...time });
-    drawSpeedChart(output, { start, end, points, maxGap: step, minScale: 12500,
+    drawSpeedChart(output, {
+      start,
+      end,
+      points,
+      maxGap: step,
+      minScale: 12500,
       ticks: [start, end - Math.floor((end - start) / step / 2) * step, end],
       formatTick: (ts) => tick.format(new Date(ts * 1000)),
       formatPoint: (ts) => dateTime.formatRange(new Date(ts * 1000), new Date((ts + step) * 1000)),
-      label: windowLabel.textContent, empty: "speed.no_peaks" });
+      label: windowLabel.textContent,
+      empty: "speed.no_peaks"
+    });
   };
   const load = async () => {
-    if (history) { render(); return; }
+    if (history) {
+      render();
+      return;
+    }
     if (loading) return;
     loading = true;
     output.innerHTML = `<div class="speed-empty muted" role="status">${esc(t("ls.loading"))}</div>`;
@@ -286,15 +373,19 @@ function bindClientSpeed(pk) {
       history = await api("GET", "client-speed/" + encodeURIComponent(pk));
       if (output.isConnected) render();
     } catch (e) {
-      if (output.isConnected && !(e instanceof AuthError)) output.innerHTML = `<p class="err" role="status">${esc(e.message)}</p>`;
-    } finally { loading = false; }
+      if (output.isConnected && !(e instanceof AuthError))
+        output.innerHTML = `<p class="err" role="status">${esc(e.message)}</p>`;
+    } finally {
+      loading = false;
+    }
   };
-  for (const button of buttons) button.onclick = () => {
-    period = button.dataset.period;
-    for (const other of buttons) other.setAttribute("aria-pressed", other === button);
-    windowLabel.textContent = t(period === "hours" ? "speed.last_hours" : "speed.last_days");
-    load();
-  };
+  for (const button of buttons)
+    button.onclick = () => {
+      period = button.dataset.period;
+      for (const other of buttons) other.setAttribute("aria-pressed", other === button);
+      windowLabel.textContent = t(period === "hours" ? "speed.last_hours" : "speed.last_days");
+      load();
+    };
   return load;
 }
 function filterClients() {
@@ -307,8 +398,10 @@ function filterClients() {
   for (const group of table.tBodies) {
     let visible = 0;
     for (const row of $$("tr[data-q]", group)) {
-      row.hidden = !row.dataset.q.includes(q) || (clientSoon && !row.dataset.soon)
-        || (clientOnline && !row.hasAttribute("data-online"));
+      row.hidden =
+        !row.dataset.q.includes(q) ||
+        (clientSoon && !row.dataset.soon) ||
+        (clientOnline && !row.hasAttribute("data-online"));
       if (!row.hidden) visible++;
     }
     group.hidden = visible === 0;
@@ -339,20 +432,34 @@ bind.clients = () => {
   const s = $("#client-search");
   if (s) s.oninput = filterClients;
   const online = $("#client-online");
-  if (online) online.onclick = () => { clientOnline = !clientOnline; filterClients(); };
+  if (online)
+    online.onclick = () => {
+      clientOnline = !clientOnline;
+      filterClients();
+    };
   const soon = $("#client-soon");
-  if (soon) soon.onclick = () => { clientSoon = !clientSoon; filterClients(); };
+  if (soon)
+    soon.onclick = () => {
+      clientSoon = !clientSoon;
+      filterClients();
+    };
   if ((clientOnline || clientSoon) && s) filterClients();
   const add = $("#add-client");
   if (add) add.onclick = addClient;
-  $$("[data-goto]").forEach((b) => b.onclick = () => goTab(b.dataset.goto));
-  $$("tr[data-pk]").forEach((tr) => tr.onclick = clientRowClick);
+  $$("[data-goto]").forEach((b) => (b.onclick = () => goTab(b.dataset.goto)));
+  $$("tr[data-pk]").forEach((tr) => (tr.onclick = clientRowClick));
 };
 
 function goTab(name) {
   if (!leaveOk()) return;
-  if (tab === "server" && name !== "server") { SRV = null; srvDraft = null; }
-  tab = name; history.replaceState(null, "", "#" + tab); render(); window.scrollTo(0, 0);
+  if (tab === "server" && name !== "server") {
+    SRV = null;
+    srvDraft = null;
+  }
+  tab = name;
+  history.replaceState(null, "", "#" + tab);
+  render();
+  window.scrollTo(0, 0);
 }
 /** Уход с вкладки с несохранёнными правками: правила маршрутизации и настройки сервера — спросить. */
 function leaveOk() {
@@ -364,7 +471,8 @@ function leaveOk() {
 /** Свой адрес сервера в конфиге клиента (#37): «как у всех» и адреса с вкладки «Сервер».
  *  Выбора нет, пока у сервера один адрес. */
 function hostSelect(id, cur, hint = "cl.host_hint") {
-  const H = S.hosts || {}, choices = (H.choices || []).filter((h) => h !== H.default);
+  const H = S.hosts || {},
+    choices = (H.choices || []).filter((h) => h !== H.default);
   if (H.domain || (!choices.length && !cur)) return "";
   const opts = [["", t("cl.host_default", { v: H.default || "—" })], ...choices.map((h) => [h, h])];
   if (cur && !opts.some(([v]) => v === cur)) opts.push([cur, cur]);
@@ -374,7 +482,8 @@ function hostSelect(id, cur, hint = "cl.host_hint") {
 }
 
 function configHostSelect() {
-  const H = S.hosts || {}, hosts = H.choices || [];
+  const H = S.hosts || {},
+    hosts = H.choices || [];
   if (H.domain || hosts.length < 2) return "";
   return `<label class="field"><span>${esc(t("cl.config_host"))}</span>
     <select id="c-config-host" dir="auto"><option value="">${esc(t("cl.config_host_saved"))}</option>
@@ -382,16 +491,22 @@ function configHostSelect() {
 }
 
 function addClient() {
-  openModal(t("cl.add_title"), `
+  openModal(
+    t("cl.add_title"),
+    `
     <label class="field"><span>${esc(t("cl.name"))}</span>
       <input type="text" id="n-name" maxlength="60" placeholder="${esc(t("cl.name_ph"))}" autofocus>
       <span class="hint">${esc(t("cl.add_hint"))}</span>
     </label>${hostSelect("n-host", "", "cl.host_new_hint")}`,
-  `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="n-save">${esc(t("cl.create"))}</button>`);
+    `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="n-save">${esc(t("cl.create"))}</button>`
+  );
   const go = async () => {
     const name = $("#n-name").value.trim();
-    if (!name) { $("#n-name").focus(); return; }
-    if ($("#n-save").disabled) return;          // второй Enter, пока первый запрос идёт, — не второй клиент
+    if (!name) {
+      $("#n-name").focus();
+      return;
+    }
+    if ($("#n-save").disabled) return; // второй Enter, пока первый запрос идёт, — не второй клиент
     $("#n-save").disabled = true;
     try {
       const body = { name };
@@ -400,10 +515,15 @@ function addClient() {
       await refresh();
       toast(t("toast.client_added", { name }));
       editClient(r.public_key, "connect");
-    } catch (e) { toast(e.message, true); $("#n-save").disabled = false; }
+    } catch (e) {
+      toast(e.message, true);
+      $("#n-save").disabled = false;
+    }
   };
   $("#n-save").onclick = go;
-  $("#n-name").onkeydown = (e) => { if (e.key === "Enter") go(); };
+  $("#n-name").onkeydown = (e) => {
+    if (e.key === "Enter") go();
+  };
 }
 
 /** Растровая картинка, где каждый модуль — целое число физических пикселей (не меньше 3):
@@ -413,36 +533,54 @@ function addClient() {
  *  На тёмном фоне камера пересвечивает тонкое белое поле, и сканер теряет «тихую зону», поэтому
  *  в тёмной теме тихая зона внутри картинки шире (QR_QUIET_MODULES_DARK, растёт вместе с кодом),
  *  а рамка .qr-box добирает до QR_DARK_PAD_CSS_PX, если хватает места. */
-const QR_TARGET_CSS_PX = 300, QR_MIN_MODULE_PX = 3, QR_QUIET_MODULES = 4, QR_QUIET_MODULES_DARK = 6,
+const QR_TARGET_CSS_PX = 300,
+  QR_MIN_MODULE_PX = 3,
+  QR_QUIET_MODULES = 4,
+  QR_QUIET_MODULES_DARK = 6,
   QR_DARK_PAD_CSS_PX = 64;
 const qrCodes = new WeakMap();
-let qrSeq = 0, qrLayoutWidth = 0;
+let qrSeq = 0,
+  qrLayoutWidth = 0;
 function qrImage(text) {
   qrcode.stringToBytes = qrcode.stringToBytesFuncs["UTF-8"];
   let qr = null;
   for (const lvl of ["M", "L"]) {
-    try { qr = qrcode(0, lvl); qr.addData(text, "Byte"); qr.make(); break; } catch { qr = null; }
+    try {
+      qr = qrcode(0, lvl);
+      qr.addData(text, "Byte");
+      qr.make();
+      break;
+    } catch {
+      qr = null;
+    }
   }
   if (!qr) return `<p class="muted small">${esc(t("cl.qr_too_big"))}</p>`;
   const id = `qr-${++qrSeq}`;
   requestAnimationFrame(() => {
     const img = document.getElementById(id);
-    if (img) { qrCodes.set(img, qr); drawQr(img); }
+    if (img) {
+      qrCodes.set(img, qr);
+      drawQr(img);
+    }
   });
   return `<img class="qr" id="${id}" alt="QR">`;
 }
 function drawQr(img) {
-  const qr = qrCodes.get(img), box = img.parentElement;
+  const qr = qrCodes.get(img),
+    box = img.parentElement;
   const dark = themeDark();
-  const n = qr.getModuleCount(), m = dark ? QR_QUIET_MODULES_DARK : QR_QUIET_MODULES, size = n + 2 * m;
+  const n = qr.getModuleCount(),
+    m = dark ? QR_QUIET_MODULES_DARK : QR_QUIET_MODULES,
+    size = n + 2 * m;
   const dpr = window.devicePixelRatio || 1;
   box.style.padding = "";
   const style = getComputedStyle(box);
-  const pad = parseFloat(style.paddingLeft), border = 2 * parseFloat(style.borderLeftWidth);
+  const pad = parseFloat(style.paddingLeft),
+    border = 2 * parseFloat(style.borderLeftWidth);
   const room = box.parentElement.clientWidth - border;
-  const fitPx = Math.floor(Math.min(QR_TARGET_CSS_PX, room - 2 * pad) * dpr / size);
+  const fitPx = Math.floor((Math.min(QR_TARGET_CSS_PX, room - 2 * pad) * dpr) / size);
   const modulePx = Math.max(QR_MIN_MODULE_PX, fitPx);
-  const cssPx = size * modulePx / dpr;
+  const cssPx = (size * modulePx) / dpr;
   if (dark) box.style.padding = `${Math.max(pad, Math.min(QR_DARK_PAD_CSS_PX, Math.floor((room - cssPx) / 2)))}px`;
   const canvas = document.createElement("canvas");
   canvas.width = canvas.height = size * modulePx;
@@ -450,12 +588,16 @@ function drawQr(img) {
   ctx.fillStyle = "#fff";
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = "#000";
-  for (let r = 0; r < n; r++) for (let c = 0; c < n; c++) if (qr.isDark(r, c)) ctx.fillRect((c + m) * modulePx, (r + m) * modulePx, modulePx, modulePx);
+  for (let r = 0; r < n; r++)
+    for (let c = 0; c < n; c++)
+      if (qr.isDark(r, c)) ctx.fillRect((c + m) * modulePx, (r + m) * modulePx, modulePx, modulePx);
   img.src = canvas.toDataURL("image/png");
   img.style.width = `${cssPx}px`;
 }
 function redrawQrs() {
-  document.querySelectorAll("img.qr").forEach((img) => { if (qrCodes.has(img)) drawQr(img); });
+  document.querySelectorAll("img.qr").forEach((img) => {
+    if (qrCodes.has(img)) drawQr(img);
+  });
 }
 window.addEventListener("resize", () => {
   const w = document.documentElement.clientWidth;
@@ -463,7 +605,7 @@ window.addEventListener("resize", () => {
   qrLayoutWidth = w;
   redrawQrs();
 });
-window.addEventListener("awgr-theme", redrawQrs);     // кнопка «день/ночь» или смена темы системы
+window.addEventListener("awgr-theme", redrawQrs); // кнопка «день/ночь» или смена темы системы
 
 // application/octet-stream: с text/plain Chrome на Android дописывает к имени «.txt»,
 // и приложение AmneziaVPN не принимает файл «client.conf.txt»
@@ -471,15 +613,21 @@ function download(name, text) {
   const a = document.createElement("a");
   a.href = URL.createObjectURL(new Blob([text], { type: "application/octet-stream" }));
   a.download = name;
-  document.body.append(a); a.click(); a.remove();
+  document.body.append(a);
+  a.click();
+  a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 2000);
 }
 async function copyText(text) {
-  try { await navigator.clipboard.writeText(text); }
-  catch {
+  try {
+    await navigator.clipboard.writeText(text);
+  } catch {
     const ta = document.createElement("textarea");
-    ta.value = text; document.body.append(ta); ta.select();
-    document.execCommand("copy"); ta.remove();
+    ta.value = text;
+    document.body.append(ta);
+    ta.select();
+    document.execCommand("copy");
+    ta.remove();
   }
   toast(t("toast.copied"));
 }
@@ -487,8 +635,12 @@ async function copyText(text) {
 function editClient(pk, section = null) {
   const c = S.clients.find((x) => x.public_key === pk);
   if (!c) return;
-  const draft = { outbound: c.policy.outbound, rules_mode: c.policy.rules_mode, note: c.policy.note,
-    rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules) };
+  const draft = {
+    outbound: c.policy.outbound,
+    rules_mode: c.policy.rules_mode,
+    note: c.policy.note,
+    rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules)
+  };
   const group = groupAdmin();
   let view = section || (c.has_config ? "connect" : group ? "manage" : "route");
   const L = c.limits || {};
@@ -496,7 +648,9 @@ function editClient(pk, section = null) {
   const fixed = c.fixed_exit || (c.fixed_exit_assigned ? "_" : "");
   const fixedFallback = c.fixed_fallback || (fixed ? "block" : "auto");
   const exits = S.upstreams.filter((u) => (c.fixed_choices || []).includes(u.id));
-  const fixedField = fixed || exits.length ? `<label class="field"><span>${esc(t("pool.fixed"))}</span>
+  const fixedField =
+    fixed || exits.length
+      ? `<label class="field"><span>${esc(t("pool.fixed"))}</span>
     <select id="c-fixed" data-field="fixed_exit"><option value="">${esc(t("pool.fixed_auto"))}</option>
       ${fixed && !exits.some((u) => u.id === fixed) ? `<option value="${esc(fixed)}" selected>${esc(t("pool.fixed_unavailable"))}</option>` : ""}
       ${exits.map((u) => `<option value="${esc(u.id)}" ${u.id === fixed ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>
@@ -508,7 +662,8 @@ function editClient(pk, section = null) {
         <option value="block" ${fixedFallback === "block" ? "selected" : ""}>${esc(t("pool.fixed_failover_block"))}</option>
       </select>
       <span class="hint">${esc(t("pool.fixed_failover_hint"))}</span>
-    </label>` : "";
+    </label>`
+      : "";
   const rateField = (key, id) => {
     const cap = c.default_rates?.[key];
     return `<label class="field"><span>${esc(t("cl." + key))}</span>
@@ -517,7 +672,9 @@ function editClient(pk, section = null) {
       ${cap ? `<span class="hint">${esc(t("acc.rate_max", { n: cap }))}</span>` : ""}</label>`;
   };
   const note = `<label class="field" style="margin-top:14px"><span>${esc(t("cl.note"))}</span><input type="text" id="c-note" maxlength="120" value="${esc(draft.note)}" placeholder="${esc(t("cl.note_ph"))}"></label>`;
-  openModal(c.name || t("cl.unnamed"), `
+  openModal(
+    c.name || t("cl.unnamed"),
+    `
     <div class="seg seg-wide${group ? " client-tabs-group" : ""}" id="c-view">
       <button type="button" data-v="connect">${esc(t("cl.v_connect"))}</button>
       ${group ? "" : `<button type="button" data-v="route">${esc(t("cl.v_route"))}</button>`}
@@ -572,28 +729,41 @@ function editClient(pk, section = null) {
       </div>
     </div>
   `, // «Удалить клиента» — внизу окна слева, как «Удалить правило» в окне правила (владелец, 2026-11-20); на узком
-  // телефоне подпись переносится внутри кнопки, кнопки остаются в одной строке
-  `<button class="btn danger left" id="c-delete">${esc(t("cl.delete"))}</button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`);
+    // телефоне подпись переносится внутри кнопки, кнопки остаются в одной строке
+    `<button class="btn danger left" id="c-delete">${esc(t("cl.delete"))}</button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`
+  );
 
   const pin = $("#c-fixed");
   const fallback = $("#c-fixed-fallback");
-  if (pin) pin.onchange = () => {
-    $("#c-fixed-fallback-field").hidden = !pin.value;
-    fallback.value = pin.value === fixed ? fixedFallback : "auto";
-  };
+  if (pin)
+    pin.onchange = () => {
+      $("#c-fixed-fallback-field").hidden = !pin.value;
+      fallback.value = pin.value === fixed ? fixedFallback : "auto";
+    };
   const hostSel = $("#c-host");
-  if (hostSel) hostSel.onchange = async () => {
-    hostSel.disabled = true;
-    try {
-      const r = await api("PUT", "hosts/" + encodeURIComponent(pk), { host: hostSel.value });
-      c.host = r.host; toast(t("cl.host_saved")); loadConnect(); refresh();
-    } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); hostSel.value = c.host || ""; }
-    hostSel.disabled = false;
-  };
+  if (hostSel)
+    hostSel.onchange = async () => {
+      hostSel.disabled = true;
+      try {
+        const r = await api("PUT", "hosts/" + encodeURIComponent(pk), { host: hostSel.value });
+        c.host = r.host;
+        toast(t("cl.host_saved"));
+        loadConnect();
+        refresh();
+      } catch (e) {
+        if (!(e instanceof AuthError)) toast(e.message, true);
+        hostSel.value = c.host || "";
+      }
+      hostSel.disabled = false;
+    };
   const loadCps = async () => {
     const box = $("#c-cps-box");
     let info;
-    try { info = await api("GET", "cps"); } catch { return; }
+    try {
+      info = await api("GET", "cps");
+    } catch {
+      return;
+    }
     const cur = c.cps ? c.cps.preset : "server";
     // шаблон сервера — это и есть пункт «по умолчанию»: отдельно его не показываем
     // (кроме клиента, за которым он закреплён раньше, чтобы его выбор было видно)
@@ -607,30 +777,47 @@ function editClient(pk, section = null) {
           <option value="custom" ${cur === "custom" ? "selected" : ""}>${esc(t("cps.custom"))}</option></select>
         <span class="hint">${esc(t("cl.cps_hint"))}</span></label>
       <div id="c-cps-custom" hidden></div>`;
-    const sel = $("#c-cps"), custom = $("#c-cps-custom");
+    const sel = $("#c-cps"),
+      custom = $("#c-cps-custom");
     const save = async (body) => {
       sel.disabled = true;
       try {
         const r = await api("PUT", "cps/" + encodeURIComponent(pk), body);
-        c.cps = r.cps; toast(t("cl.cps_saved")); loadConnect(); refresh();
-      } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); }
+        c.cps = r.cps;
+        toast(t("cl.cps_saved"));
+        loadConnect();
+        refresh();
+      } catch (e) {
+        if (!(e instanceof AuthError)) toast(e.message, true);
+      }
       sel.disabled = false;
     };
     const showCustom = () => {
-      const start = c.cps && c.cps.preset === "custom" ? c.cps.values
-        : c.cps ? (info.presets.find((p) => p.id === c.cps.preset) || {}).values || {} : info.server;
+      const start =
+        c.cps && c.cps.preset === "custom"
+          ? c.cps.values
+          : c.cps
+            ? (info.presets.find((p) => p.id === c.cps.preset) || {}).values || {}
+            : info.server;
       custom.hidden = false;
-      custom.innerHTML = cpsFields("cc", start) + `<div class="actions" style="margin:-4px 0 14px"><button class="btn sm primary" id="c-cps-apply">${esc(t("cl.cps_apply"))}</button></div>`;
+      custom.innerHTML =
+        cpsFields("cc", start) +
+        `<div class="actions" style="margin:-4px 0 14px"><button class="btn sm primary" id="c-cps-apply">${esc(t("cl.cps_apply"))}</button></div>`;
       bindCpsSizes("cc");
       $("#c-cps-apply").onclick = () => {
         const values = {};
-        CPS_KEYS.forEach((k) => { values[k] = $("#cc-" + k).value.trim(); });
+        CPS_KEYS.forEach((k) => {
+          values[k] = $("#cc-" + k).value.trim();
+        });
         save({ preset: "custom", values });
       };
     };
     if (cur === "custom") showCustom();
     sel.onchange = () => {
-      if (sel.value === "custom") { showCustom(); return; }
+      if (sel.value === "custom") {
+        showCustom();
+        return;
+      }
       custom.hidden = true;
       save({ preset: sel.value });
     };
@@ -664,13 +851,15 @@ function editClient(pk, section = null) {
       $("#c-dl").onclick = () => download(cfg.filename, cfg.conf);
       $("#c-link").onclick = () => copyText(cfg.link);
       $("#c-copy").onclick = () => copyText(cfg.conf);
-    } catch (e) { if (id === connectRequest) box.innerHTML = `<p class="err">${esc(e.message)}</p>`; }
+    } catch (e) {
+      if (id === connectRequest) box.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+    }
   };
   if ($("#c-config-host")) $("#c-config-host").onchange = loadConnect;
   const loadSpeed = bindClientSpeed(pk);
   const showView = () => {
     $$("#c-view button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === view));
-    $$(".c-pane").forEach((el) => el.hidden = el.id !== "c-pane-" + view);
+    $$(".c-pane").forEach((el) => (el.hidden = el.id !== "c-pane-" + view));
     $("#c-save").hidden = view === "connect" || view === "stats";
     $("#c-delete").hidden = view === "stats";
     if (view === "connect" && !$("#c-pane-connect").dataset.loaded) {
@@ -680,17 +869,26 @@ function editClient(pk, section = null) {
     }
     if (view === "stats") loadSpeed();
   };
-  $$("#c-view button").forEach((b) => b.onclick = () => { view = b.dataset.v; showView(); });
+  $$("#c-view button").forEach(
+    (b) =>
+      (b.onclick = () => {
+        view = b.dataset.v;
+        showView();
+      })
+  );
   const diagnostic = $("#c-balance-diagnostic");
-  if (diagnostic) diagnostic.onclick = async () => {
-    diagnostic.disabled = true;
-    try {
-      const report = await api("GET", "balance-diagnostic/" + encodeURIComponent(pk));
-      download("balance-diagnostic.json", JSON.stringify(report, null, 2));
-    } catch (e) {
-      if (!(e instanceof AuthError)) toast(e.message, true);
-    } finally { diagnostic.disabled = false; }
-  };
+  if (diagnostic)
+    diagnostic.onclick = async () => {
+      diagnostic.disabled = true;
+      try {
+        const report = await api("GET", "balance-diagnostic/" + encodeURIComponent(pk));
+        download("balance-diagnostic.json", JSON.stringify(report, null, 2));
+      } catch (e) {
+        if (!(e instanceof AuthError)) toast(e.message, true);
+      } finally {
+        diagnostic.disabled = false;
+      }
+    };
 
   // свои правила клиента — то же окно правила, что на «Маршрутизации» (1.23.0); «Готово» кладёт правило в черновик,
   // сохраняется всё кнопкой окна клиента. Списки, созданные в окне правила, — сразу на сервере: окно клиента закрыли
@@ -698,13 +896,31 @@ function editClient(pk, section = null) {
   const newLists = [];
   $("#modal").addEventListener("close", () => dropNewLists(newLists.splice(0)), { once: true });
   const setRules = (next) => draft.rules.splice(0, draft.rules.length, ...next);
-  const openOwn = (i) => ruleWindow(i === null ? { lists: [], outbound: "block", enabled: true, comment: "" } : draft.rules[i], {
-    title: i === null ? t("rw.new") : t("rw.title"), okLabel: t("rw.done"), at: i === null ? draft.rules.length : i, pk,
-    ok: (nr, made) => { setRules(withRule(draft.rules, i, nr)); newLists.push(...made); drawMode(); },
-    del: i === null ? null : { i, fn: () => { draft.rules.splice(i, 1); drawMode(); } },
-  });
+  const openOwn = (i) =>
+    ruleWindow(i === null ? { lists: [], outbound: "block", enabled: true, comment: "" } : draft.rules[i], {
+      title: i === null ? t("rw.new") : t("rw.title"),
+      okLabel: t("rw.done"),
+      at: i === null ? draft.rules.length : i,
+      pk,
+      ok: (nr, made) => {
+        setRules(withRule(draft.rules, i, nr));
+        newLists.push(...made);
+        drawMode();
+      },
+      del:
+        i === null
+          ? null
+          : {
+              i,
+              fn: () => {
+                draft.rules.splice(i, 1);
+                drawMode();
+              }
+            }
+    });
   /* трафик клиента по правилам за месяц (1.24.0) — отдельным запросом при открытии окна: в опросе его нет */
-  let ruleTr = null, ruleAt = {};
+  let ruleTr = null,
+    ruleAt = {};
   const fillOwn = () => {
     $$("#modal [data-rbal-c]").forEach((el) => {
       // правило с балансировкой (1.24.0): на каком выходе клиент сейчас
@@ -717,27 +933,48 @@ function editClient(pk, section = null) {
       if (el.innerHTML !== html) el.innerHTML = html;
     });
   };
-  if (!group) api("GET", "rule-traffic/" + encodeURIComponent(pk)).then((r) => {
-    ruleAt = r.assign || {};
-    if (r.state === "ok") ruleTr = r.rules || {};
-    fillOwn();
-  }).catch(() => {});
+  if (!group)
+    api("GET", "rule-traffic/" + encodeURIComponent(pk))
+      .then((r) => {
+        ruleAt = r.assign || {};
+        if (r.state === "ok") ruleTr = r.rules || {};
+        fillOwn();
+      })
+      .catch(() => {});
   const elseLine = `<div class="small muted rule-else"><span aria-hidden="true">∗</span> ${esc(t("rt.else"))} · <span class="rule-tr" data-rtr-c="_d"></span></div>`;
   const drawMode = () => {
     $$("#c-mode button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === draft.rules_mode));
     const box = $("#c-rules");
     if (draft.rules_mode === "inherit") {
-      box.innerHTML = S.routing.rules.length ? rulesSummary(S.routing.rules, "c") + elseLine
+      box.innerHTML = S.routing.rules.length
+        ? rulesSummary(S.routing.rules, "c") + elseLine
         : `<p class="muted small">${esc(t("cl.no_global"))}</p>`;
       watchRules(box);
     } else {
-      box.innerHTML = ruleRowsHtml(draft.rules, "c") + elseLine + `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
-      bindRuleRows(box, draft.rules, (next) => { setRules(next); drawMode(); }, openOwn);
+      box.innerHTML =
+        ruleRowsHtml(draft.rules, "c") +
+        elseLine +
+        `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
+      bindRuleRows(
+        box,
+        draft.rules,
+        (next) => {
+          setRules(next);
+          drawMode();
+        },
+        openOwn
+      );
       $("#c-rule-add").onclick = () => openOwn(null);
     }
     fillOwn();
   };
-  $$("#c-mode button").forEach((b) => b.onclick = () => { draft.rules_mode = b.dataset.v; drawMode(); });
+  $$("#c-mode button").forEach(
+    (b) =>
+      (b.onclick = () => {
+        draft.rules_mode = b.dataset.v;
+        drawMode();
+      })
+  );
   if (!group) drawMode();
   showView();
 
@@ -749,20 +986,30 @@ function editClient(pk, section = null) {
       const per = $("#c-period").value;
       const oldQ = L.quota ? String(+(L.quota / 1024 ** 3).toFixed(3)) : "";
       const rates = {};
-      for (const [key, id] of [["rate_down", "c-rd"], ["rate_up", "c-ru"]]) {
+      for (const [key, id] of [
+        ["rate_down", "c-rd"],
+        ["rate_up", "c-ru"]
+      ]) {
         const field = $("#" + id);
         const value = field.value.trim();
         if (value === String(L[key] || "")) continue;
         if (field.validity.rangeOverflow) {
           const error = { field: key, message: t("err.group_rate_max", { max: field.max }) };
-          view = "manage"; showView(); toast(error.message, true); markField(error, $("#modal")); return;
+          view = "manage";
+          showView();
+          toast(error.message, true);
+          markField(error, $("#modal"));
+          return;
         }
         rates[key] = value || null;
       }
-      if (exp !== (L.expires || null) || q !== oldQ || per !== (L.period || "month")
-          || Object.keys(rates).length) {
-        const r = await api("PUT", "limits/" + encodeURIComponent(pk), { expires: exp, quota_gb: q === "" ? null : +q, period: per,
-          ...rates });
+      if (exp !== (L.expires || null) || q !== oldQ || per !== (L.period || "month") || Object.keys(rates).length) {
+        const r = await api("PUT", "limits/" + encodeURIComponent(pk), {
+          expires: exp,
+          quota_gb: q === "" ? null : +q,
+          period: per,
+          ...rates
+        });
         if (r.enabled) toast(t("toast.client_enabled"));
       }
       const name = $("#c-name").value.trim();
@@ -770,16 +1017,29 @@ function editClient(pk, section = null) {
       const dns = $("#c-dns").value.trim();
       if (dns !== (c.dns || []).join(", ")) await api("PUT", "client-dns/" + encodeURIComponent(pk), { dns });
       const note = $("#c-note").value.trim();
-      const policy = group ? { note } : { outbound: $("#c-out").value, rules_mode: draft.rules_mode,
-        rules: draft.rules_mode === "custom" ? draft.rules : [], note };
+      const policy = group
+        ? { note }
+        : {
+            outbound: $("#c-out").value,
+            rules_mode: draft.rules_mode,
+            rules: draft.rules_mode === "custom" ? draft.rules : [],
+            note
+          };
       if (pin && pin.value !== fixed) policy.fixed_exit = pin.value || null;
-      if (pin?.value && (pin.value !== fixed || fallback.value !== fixedFallback)) policy.fixed_fallback = fallback.value;
+      if (pin?.value && (pin.value !== fixed || fallback.value !== fixedFallback))
+        policy.fixed_fallback = fallback.value;
       await api("PUT", "clients/" + encodeURIComponent(pk), policy);
-      newLists.length = 0;                       // сохранены вместе с правилами клиента
-      closeModal(); toast(t("toast.saved_applying")); refresh();
+      newLists.length = 0; // сохранены вместе с правилами клиента
+      closeModal();
+      toast(t("toast.saved_applying"));
+      refresh();
     } catch (e) {
-      if (["rate_down", "rate_up"].includes(e.field)) { view = "manage"; showView(); }
-      toast(e.message, true); markField(e, document.querySelector("dialog[open]"));
+      if (["rate_down", "rate_up"].includes(e.field)) {
+        view = "manage";
+        showView();
+      }
+      toast(e.message, true);
+      markField(e, document.querySelector("dialog[open]"));
     }
   };
   syncClientLinks(S, c);
@@ -787,15 +1047,23 @@ function editClient(pk, section = null) {
     try {
       const enabled = !c.enabled && !heldByGroup;
       await api("PUT", "users/" + encodeURIComponent(pk), { enabled });
-      closeModal(); toast(t(enabled ? "toast.client_enabled" : "toast.client_disabled")); refresh();
-    } catch (e) { toast(e.message, true); }
+      closeModal();
+      toast(t(enabled ? "toast.client_enabled" : "toast.client_disabled"));
+      refresh();
+    } catch (e) {
+      toast(e.message, true);
+    }
   };
   $("#c-delete").onclick = async () => {
     if (!confirm(t("cl.delete_confirm", { name: c.name || c.ip }))) return;
     try {
       await api("DELETE", "users/" + encodeURIComponent(pk));
-      closeModal(); toast(t("toast.client_deleted")); refresh();
-    } catch (e) { toast(e.message, true); }
+      closeModal();
+      toast(t("toast.client_deleted"));
+      refresh();
+    } catch (e) {
+      toast(e.message, true);
+    }
   };
 }
 
@@ -823,26 +1091,47 @@ function clientLinks(c, web, invites) {
   return `<div class="client-links">
     ${web ? row(t("cl.share"), t("cl.share_hint"), c.share_url, "c-share-copy") : ""}
     ${invites ? row(t("cl.bot_invite"), t("cl.bot_hint"), c.bot_url, "c-bot-copy") : ""}
-    <div class="actions"><button class="btn sm" id="c-links-renew">${esc(t(c.share_url
-      ? web && invites ? "cl.links_renew" : "cl.link_renew"
-      : web && invites ? "cl.links_create" : web ? "cl.share_create" : "cl.invite_create"))}</button></div>
+    <div class="actions"><button class="btn sm" id="c-links-renew">${esc(
+      t(
+        c.share_url
+          ? web && invites
+            ? "cl.links_renew"
+            : "cl.link_renew"
+          : web && invites
+            ? "cl.links_create"
+            : web
+              ? "cl.share_create"
+              : "cl.invite_create"
+      )
+    )}</button></div>
   </div>`;
 }
 function bindClientLinks(c, both, invites) {
   const pk = c.public_key;
-  const share = $("#c-share-copy"), bot = $("#c-bot-copy"), renew = $("#c-links-renew");
+  const share = $("#c-share-copy"),
+    bot = $("#c-bot-copy"),
+    renew = $("#c-links-renew");
   if (share) share.onclick = () => copyText(c.share_url);
   if (bot) bot.onclick = () => copyText(c.bot_url);
   if (!renew) return;
   renew.onclick = async () => {
-    if (c.share_url && !confirm(t(both ? "cl.links_renew_confirm" : invites ? "cl.invite_renew_confirm" : "cl.link_renew_confirm"))) return;
+    if (
+      c.share_url &&
+      !confirm(t(both ? "cl.links_renew_confirm" : invites ? "cl.invite_renew_confirm" : "cl.link_renew_confirm"))
+    )
+      return;
     renew.disabled = true;
     try {
       await api("POST", (c.share_url ? "shares-renew/" : "shares/") + encodeURIComponent(pk));
-      toast(t(c.share_url ? (both ? "cl.links_renewed" : "cl.link_renewed") : (both ? "cl.links_created" : "cl.link_created")));
+      toast(
+        t(c.share_url ? (both ? "cl.links_renewed" : "cl.link_renewed") : both ? "cl.links_created" : "cl.link_created")
+      );
       await refresh();
       syncClientLinks(S);
-    } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); }
-    finally { renew.disabled = false; }
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message, true);
+    } finally {
+      renew.disabled = false;
+    }
   };
 }

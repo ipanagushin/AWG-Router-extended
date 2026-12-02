@@ -8,12 +8,17 @@
 const $ = (s, el = document) => el.querySelector(s);
 const $$ = (s, el = document) => [...el.querySelectorAll(s)];
 function esc(v) {
-  return String(v ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
+  return String(v ?? "").replace(
+    /[&<>"']/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[c]
+  );
 }
 
 const BYTE_UNITS = {
-  ru: ["Б", "КБ", "МБ", "ГБ", "ТБ"], en: ["B", "KB", "MB", "GB", "TB"],
-  zh: ["B", "KB", "MB", "GB", "TB"], fa: ["بایت", "کیلوبایت", "مگابایت", "گیگابایت", "ترابایت"],
+  ru: ["Б", "КБ", "МБ", "ГБ", "ТБ"],
+  en: ["B", "KB", "MB", "GB", "TB"],
+  zh: ["B", "KB", "MB", "GB", "TB"],
+  fa: ["بایت", "کیلوبایت", "مگابایت", "گیگابایت", "ترابایت"]
 };
 /* Форматировщики Intl — один на язык и набор настроек: новый на каждое число и дату стоил вкладке «Клиенты» с
    тысячей строк ~100 мс на слабом телефоне при каждой перерисовке */
@@ -21,7 +26,7 @@ const _intl = new Map();
 function intlFmt(kind, opts) {
   const k = kind + LANG + JSON.stringify(opts);
   let f = _intl.get(k);
-  if (!f) _intl.set(k, f = new Intl[kind](LANG, opts));
+  if (!f) _intl.set(k, (f = new Intl[kind](LANG, opts)));
   return f;
 }
 const numFmt = (opts) => intlFmt("NumberFormat", opts);
@@ -42,30 +47,42 @@ function fmtAge(sec) {
   return rtf.format(-Math.floor(sec / 86400), "day");
 }
 /** между датой и временем: в персидском — своя запятая, в китайском — пробел */
-function dtSep() { return LANG === "fa" ? "، " : LANG === "zh" ? " " : ", "; }
+function dtSep() {
+  return LANG === "fa" ? "، " : LANG === "zh" ? " " : ", ";
+}
 /** когда начнётся следующий месяц учёта (1-е число, 00:00 UTC) по часам браузера — для подсказок */
 function monthResetLocal() {
-  const n = new Date(), d = new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1));
-  return dateFmt({ day: "numeric", month: "short" }).format(d) + dtSep()
-    + dateFmt({ hour: "2-digit", minute: "2-digit" }).format(d);
+  const n = new Date(),
+    d = new Date(Date.UTC(n.getUTCFullYear(), n.getUTCMonth() + 1, 1));
+  return (
+    dateFmt({ day: "numeric", month: "short" }).format(d) +
+    dtSep() +
+    dateFmt({ hour: "2-digit", minute: "2-digit" }).format(d)
+  );
 }
 function fmtTime(ts) {
   if (!ts) return "—";
-  const d = new Date(ts * 1000), now = new Date();
+  const d = new Date(ts * 1000),
+    now = new Date();
   const time = dateFmt({ hour: "2-digit", minute: "2-digit" }).format(d);
-  return d.toDateString() === now.toDateString() ? time
+  return d.toDateString() === now.toDateString()
+    ? time
     : dateFmt({ day: "numeric", month: "short" }).format(d) + dtSep() + time;
 }
 function fmtDeadline(ts) {
-  return dateFmt({ day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
-    .format(new Date(ts * 1000));
+  return dateFmt({ day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" }).format(
+    new Date(ts * 1000)
+  );
 }
 let _regions = null;
 function countryName(cc) {
   try {
-    if (!_regions || _regions.lang !== LANG) _regions = { lang: LANG, dn: new Intl.DisplayNames([LANG], { type: "region" }) };
+    if (!_regions || _regions.lang !== LANG)
+      _regions = { lang: LANG, dn: new Intl.DisplayNames([LANG], { type: "region" }) };
     return _regions.dn.of(cc.toUpperCase()) || cc.toUpperCase();
-  } catch { return cc.toUpperCase(); }
+  } catch {
+    return cc.toUpperCase();
+  }
 }
 /** Сообщение сервера {$t, p} → текст на текущем языке */
 function tm(x) {
@@ -86,7 +103,8 @@ function toast(msg, bad = false) {
   el.textContent = msg;
   // открытое окно (dialog) лежит в верхнем слое поверх всей страницы: сообщения — в нём, иначе их не видно
   // окно над окном (окно правила в окне клиента) — в верхнем
-  const box = $("#toasts"), host = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
+  const box = $("#toasts"),
+    host = [...document.querySelectorAll("dialog[open]")].pop() || document.body;
   if (box.parentNode !== host) host.append(box);
   box.append(el);
   setTimeout(() => el.remove(), bad ? 6000 : 3000);
@@ -97,7 +115,7 @@ function toast(msg, bad = false) {
 function flashBar(el) {
   if (!el) return;
   el.classList.remove("flash");
-  void el.offsetWidth;            // заново запустить анимацию
+  void el.offsetWidth; // заново запустить анимацию
   el.classList.add("flash");
 }
 
@@ -105,26 +123,35 @@ class AuthError extends Error {}
 async function api(method, path, body, timeoutMs = 0, headers = null) {
   const opt = { method, headers: { ...(headers || {}) }, credentials: "same-origin" };
   // опрос состояния не ждёт вечно: зависшая панель — это «Нет связи», а не застывшая страница
-  if (timeoutMs && typeof AbortSignal !== "undefined" && AbortSignal.timeout) opt.signal = AbortSignal.timeout(timeoutMs);
+  if (timeoutMs && typeof AbortSignal !== "undefined" && AbortSignal.timeout)
+    opt.signal = AbortSignal.timeout(timeoutMs);
   if (body !== undefined) {
     opt.headers["Content-Type"] = "application/json";
     opt.body = JSON.stringify(body);
   }
   let r;
-  try { r = await fetch("api/" + path, opt); }
-  catch {
+  try {
+    r = await fetch("api/" + path, opt);
+  } catch {
     // связь оборвалась или запрос не дождался ответа: вместо «Failed to fetch» / «signal timed out» браузера
     const err = new Error(t("status.offline"));
     err.offline = true;
     throw err;
   }
-  if (r.status === 401 && path !== "login") { showLogin(); throw new AuthError(t("auth.required")); }
+  if (r.status === 401 && path !== "login") {
+    showLogin();
+    throw new AuthError(t("auth.required"));
+  }
   let data = null;
-  try { data = await r.json(); } catch { /* пусто */ }
+  try {
+    data = await r.json();
+  } catch {
+    /* пусто */
+  }
   if (!r.ok) {
     const err = new Error(data && data.detail ? tm(data.detail) : `HTTP ${r.status}`);
     err.field = data && typeof data.field === "string" ? data.field : null;
-    err.key = data && data.detail && typeof data.detail.$t === "string" ? data.detail.$t : null;   // какая ошибка
+    err.key = data && data.detail && typeof data.detail.$t === "string" ? data.detail.$t : null; // какая ошибка
     throw err;
   }
   return data;
@@ -145,13 +172,17 @@ function badNumber(ids) {
 }
 function markField(err, root = document) {
   if (!err || !err.field || !root) return;
-  const els = [...root.querySelectorAll("[data-field]")]
-    .filter((el) => el.dataset.field.split(" ").includes(err.field) && el.getClientRects().length);
+  const els = [...root.querySelectorAll("[data-field]")].filter(
+    (el) => el.dataset.field.split(" ").includes(err.field) && el.getClientRects().length
+  );
   if (!els.length) return;
   for (const el of els) {
     el.classList.add("invalid");
     el.setAttribute("aria-invalid", "true");
-    const off = () => { el.classList.remove("invalid"); el.removeAttribute("aria-invalid"); };
+    const off = () => {
+      el.classList.remove("invalid");
+      el.removeAttribute("aria-invalid");
+    };
     el.addEventListener("input", off, { once: true });
     el.addEventListener("change", off, { once: true });
   }
@@ -162,8 +193,11 @@ function markField(err, root = document) {
 /* ================================================================ состояние */
 let S = null;
 let tab = (location.hash || "#overview").slice(1);
-let scrollToLists = tab === "lists";             // закладка на старую вкладку «Списки» (до 1.12.1)
-if (tab === "lists") { tab = "routing"; history.replaceState(null, "", "#routing"); }
+let scrollToLists = tab === "lists"; // закладка на старую вкладку «Списки» (до 1.12.1)
+if (tab === "lists") {
+  tab = "routing";
+  history.replaceState(null, "", "#routing");
+}
 let routingDraft = null;
 const probes = {};
 let pollTimer = null;
@@ -171,27 +205,40 @@ let pollOn = false;
 // Опрос состояния: раз в POLL_MS, но перерисовка занимает не больше 1/POLL_BUSY времени. На тысяче клиентов
 // перерисовка вкладки «Клиенты» — четверть секунды на компьютере и секунда-две на телефоне: опрос раз в 5 с
 // держал бы телефон занятым. Пауза растёт до POLL_MAX_MS; считается только перерисовка, не ожидание сети.
-const POLL_MS = 5000, POLL_MAX_MS = 30000, POLL_BUSY = 20;
+const POLL_MS = 5000,
+  POLL_MAX_MS = 30000,
+  POLL_BUSY = 20;
 let renderCost = 0;
 function schedulePoll() {
   clearTimeout(pollTimer);
   if (!pollOn) return;
-  pollTimer = setTimeout(async () => {
-    if (!document.hidden) await refresh(true);
-    schedulePoll();
-  }, Math.min(POLL_MAX_MS, Math.max(POLL_MS, renderCost * POLL_BUSY)));
+  pollTimer = setTimeout(
+    async () => {
+      if (!document.hidden) await refresh(true);
+      schedulePoll();
+    },
+    Math.min(POLL_MAX_MS, Math.max(POLL_MS, renderCost * POLL_BUSY))
+  );
 }
 
 const LINE_COLORS = 8;
-function upstreamById(id) { return S.upstreams.find((u) => u.id === id); }
-function upstreamByNum(n) { return S.upstreams.find((u) => u.num === n); }
-function lineVar(u) { return `var(--l${((u.num - 1) % LINE_COLORS) + 1})`; }
-function listObj(id) { return S && S.lists.find((x) => x.id === id); }
+function upstreamById(id) {
+  return S.upstreams.find((u) => u.id === id);
+}
+function upstreamByNum(n) {
+  return S.upstreams.find((u) => u.num === n);
+}
+function lineVar(u) {
+  return `var(--l${((u.num - 1) % LINE_COLORS) + 1})`;
+}
+function listObj(id) {
+  return S && S.lists.find((x) => x.id === id);
+}
 function listName(id) {
   const l = listObj(id);
   if (!l) return id;
   if (l.name) return l.name;
-  return l.kind === "country" ? countryName(l.source) : (l.source || l.id);
+  return l.kind === "country" ? countryName(l.source) : l.source || l.id;
 }
 function exitName(v) {
   if (v === "direct") return t("out.direct");
@@ -204,7 +251,8 @@ function exitName(v) {
     правила они на всех его клиентов вместе, а у копии были бы свои, отдельные — клиент выпал бы из общего предела */
 function copyRules(rules) {
   return structuredClone(rules).map((r) => {
-    for (const k of ["quota", "quota_gb", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up"]) delete r[k];
+    for (const k of ["quota", "quota_gb", "quota_action", "quota_hit", "quota_warned", "rate_down", "rate_up"])
+      delete r[k];
     return r;
   });
 }
@@ -213,14 +261,21 @@ function copyRules(rules) {
 function ruleOutChip(r) {
   const ids = (r && r.balance) || [];
   if (!ids.length) return outChip(r.outbound);
-  const names = ids.map((id) => { const u = upstreamById(id); return u ? `<bdi>${esc(u.name)}</bdi>` : ""; }).filter(Boolean);
+  const names = ids
+    .map((id) => {
+      const u = upstreamById(id);
+      return u ? `<bdi>${esc(u.name)}</bdi>` : "";
+    })
+    .filter(Boolean);
   return `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
 }
 function exitNameHtml(name, scope) {
   if (!scope) return `<bdi>${esc(name)}</bdi>`;
   const label = esc(t("out.scope_" + scope));
-  const shape = scope === "own" ? `<path d="m3 11 9-7 9 7M5 10v10h14V10M10 20v-6h4v6"/>`
-    : `<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>`;
+  const shape =
+    scope === "own"
+      ? `<path d="m3 11 9-7 9 7M5 10v10h14V10M10 20v-6h4v6"/>`
+      : `<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>`;
   return `<span class="exit-name"><svg class="exit-scope ${scope}" viewBox="0 0 24 24" role="img" aria-label="${label}"
     fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><title>${label}</title>${shape}</svg><bdi>${esc(name)}</bdi></span>`;
 }
@@ -239,7 +294,10 @@ function effChip(eff, wanted) {
   const val = eff === "direct" || eff === "block" ? eff : "up:" + (upstreamByNum(eff) || {}).id;
   if (wanted && wanted !== val) {
     const w = wanted.startsWith("up:") ? (upstreamById(wanted.slice(3)) || {}).name : null;
-    const html = outChip(val, w ? ` <span class="sub">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : "");
+    const html = outChip(
+      val,
+      w ? ` <span class="sub">${th("out.instead", { name: `<bdi>${esc(w)}</bdi>` })}</span>` : ""
+    );
     return html.replace('class="line', 'class="line fallback');
   }
   return outChip(val);
@@ -248,25 +306,33 @@ function outOptions(selected, { inherit = null, exclude = null } = {}) {
   const opts = [];
   if (inherit !== null) opts.push(["inherit", inherit]);
   opts.push(["direct", t("out.direct")]);
-  for (const u of S.upstreams) if ("up:" + u.id !== exclude) opts.push(["up:" + u.id, u.name]);   // просто имя выхода: «Выход: Германия»
+  for (const u of S.upstreams) if ("up:" + u.id !== exclude) opts.push(["up:" + u.id, u.name]); // просто имя выхода: «Выход: Германия»
   opts.push(["block", t("out.block")]);
-  return opts.map(([v, l]) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(l)}</option>`).join("");
+  return opts
+    .map(([v, l]) => `<option value="${esc(v)}" ${v === selected ? "selected" : ""}>${esc(l)}</option>`)
+    .join("");
 }
 /* балансировка и ограничение скорости */
-function balOn() { return !!(S.routing.balance && S.routing.balance.on); }
-function balMembers() { return (S.balance && S.balance.members) || []; }
+function balOn() {
+  return !!(S.routing.balance && S.routing.balance.on);
+}
+function balMembers() {
+  return (S.balance && S.balance.members) || [];
+}
 /** байт/с → Мбит/с для показа */
 function fmtMbps(bps, useGrouping) {
-  const m = (bps || 0) * 8 / 1e6;
+  const m = ((bps || 0) * 8) / 1e6;
   return numFmt({ maximumSignificantDigits: m < 10 ? 2 : 3, useGrouping }).format(m < 0.01 ? 0 : m);
 }
 function transferHtml(down, up) {
-  const metric = (value, dir, arrow) => value == null ? "" :
-    `<bdi dir="ltr" class="nowrap"><span class="transfer-${dir}">${arrow}</span> ${esc(value)}</bdi>`;
+  const metric = (value, dir, arrow) =>
+    value == null
+      ? ""
+      : `<bdi dir="ltr" class="nowrap"><span class="transfer-${dir}">${arrow}</span> ${esc(value)}</bdi>`;
   return [metric(down, "down", "↓"), metric(up, "up", "↑")].filter(Boolean).join(" ");
 }
-const mbpsHtml = (down, up, withUnit = true) => transferHtml(down, up) +
-  (withUnit ? ` <span class="nowrap">${esc(t("u.mbps"))}</span>` : "");
+const mbpsHtml = (down, up, withUnit = true) =>
+  transferHtml(down, up) + (withUnit ? ` <span class="nowrap">${esc(t("u.mbps"))}</span>` : "");
 /** ограничение скорости (Мбит/с) «↓ 80 ↑ 20 Мбит/с» (HTML); пусто — ничего не задано */
 function rateHtml(down, up, withUnit = true) {
   if (!down && !up) return "";
@@ -281,7 +347,9 @@ function speedHtml(u, withLimit = true) {
 }
 function shapingNotice() {
   const s = S.shaping;
-  return s && s.state === "error" ? `<div class="notice warn">${esc(t("sh.error", { error: tm(s.error) || "?" }))}</div>` : "";
+  return s && s.state === "error"
+    ? `<div class="notice warn">${esc(t("sh.error", { error: tm(s.error) || "?" }))}</div>`
+    : "";
 }
 /** что ловит список — подпись в строке правила (HTML): «Домены work (20)»; свои сайты выхода — их первый
  *  домен и сколько ещё («Домены youtube.com +19»): имя такого списка — имя выхода, а он и так справа;
@@ -291,52 +359,74 @@ function listLabel(id) {
   if (!l) return `<bdi>${esc(id)}</bdi>`;
   if (l.kind === "domains") {
     const own = S.upstreams.some((u) => u.own_list === id);
-    const name = own && l.first
-      ? `<bdi>${esc(l.first)}</bdi>${l.count > 1 ? ` <bdi dir="ltr" class="nowrap">+${esc(fmtNum(l.count - 1))}</bdi>` : ""}`
-      : `<bdi>${esc(listName(id))}</bdi>${l.count ? ` (${esc(fmtNum(l.count))})` : ""}`;
+    const name =
+      own && l.first
+        ? `<bdi>${esc(l.first)}</bdi>${l.count > 1 ? ` <bdi dir="ltr" class="nowrap">+${esc(fmtNum(l.count - 1))}</bdi>` : ""}`
+        : `<bdi>${esc(listName(id))}</bdi>${l.count ? ` (${esc(fmtNum(l.count))})` : ""}`;
     return th("rl.domains", { name });
   }
-  if (l.kind === "manual" && l.count) return `<bdi>${esc(listName(id))}</bdi> (${esc(t("n.networks", { n: l.count }))})`;
+  if (l.kind === "manual" && l.count)
+    return `<bdi>${esc(listName(id))}</bdi> (${esc(t("n.networks", { n: l.count }))})`;
   return `<bdi>${esc(listName(id))}</bdi>`;
 }
 /** то же текстом — для подсказки */
-const listLabelText = (id) => { const d = document.createElement("div"); d.innerHTML = listLabel(id); return d.textContent; };
+const listLabelText = (id) => {
+  const d = document.createElement("div");
+  d.innerHTML = listLabel(id);
+  return d.textContent;
+};
 /** своё название правила: не пустое и не повторяет то, что строка и так показывает, — имя выхода (так окно
  *  выхода подписывало правила до 1.21.0) или имя его списка */
-const ruleOwnName = (r) => (r.comment && r.comment !== exitName(r.outbound)
-  && !r.lists.some((l) => listName(l) === r.comment) ? r.comment : "");
-const openRules = new Set();     // правила, у которых по нажатию на «+N» показан весь состав
+const ruleOwnName = (r) =>
+  r.comment && r.comment !== exitName(r.outbound) && !r.lists.some((l) => listName(l) === r.comment) ? r.comment : "";
+const openRules = new Set(); // правила, у которых по нажатию на «+N» показан весь состав
 /** что ловит правило (HTML): больше двух списков — первые два и «+N»; нажатие показывает остальные на месте (и в окне
  *  клиента). На телефоне, если выход не влез в строку, — один список и «+N» (fitRules, класс compact): какой «+N»
  *  видно, решает CSS по классам строки */
 function ruleWhat(r) {
-  const labels = r.lists.map(listLabel), n = labels.length, s = esc(sep("list"));
+  const labels = r.lists.map(listLabel),
+    n = labels.length,
+    s = esc(sep("list"));
   if (n < 2) return labels.join("");
-  return `<span class="rule-l1">${labels[0]}</span><span class="rule-l2">${s}${labels[1]}</span>`
-    + (n > 2 ? `<span class="rule-rest">${s}${labels.slice(2).join(s)}</span>` : "")
-    + ` <button type="button" class="more-chip" dir="ltr" data-rule-more="${esc(r.id)}" aria-expanded="${openRules.has(r.id)}" title="${esc(r.lists.map(listLabelText).join(sep("list")))}" aria-label="${esc(t("rl.show_all"))}">`
-    + `<span class="mc-more">+${esc(fmtNum(n - 2))}</span><span class="mc-one">+${esc(fmtNum(n - 1))}</span><span class="mc-open">−</span></button>`;
+  return (
+    `<span class="rule-l1">${labels[0]}</span><span class="rule-l2">${s}${labels[1]}</span>` +
+    (n > 2 ? `<span class="rule-rest">${s}${labels.slice(2).join(s)}</span>` : "") +
+    ` <button type="button" class="more-chip" dir="ltr" data-rule-more="${esc(r.id)}" aria-expanded="${openRules.has(r.id)}" title="${esc(r.lists.map(listLabelText).join(sep("list")))}" aria-label="${esc(t("rl.show_all"))}">` +
+    `<span class="mc-more">+${esc(fmtNum(n - 2))}</span><span class="mc-one">+${esc(fmtNum(n - 1))}</span><span class="mc-open">−</span></button>`
+  );
 }
 /** строки правил политики: слева — что ловит правило (его списки), справа — выход. Выключенное правило —
  *  серое и зачёркнутое, со своим номером */
 /** Список правил словами. tr = "c" — с местами для трафика клиента по правилам (окно клиента, 1.24.0) */
 function rulesSummary(rules, tr = "") {
   if (!rules.length) return `<p class="muted small" style="margin:0">${esc(t("ov.no_rules"))}</p>`;
-  return `<ol class="summary rule-sum">${rules.map((r, i) => {
-    const n = r.lists.length;
-    const cls = [r.enabled === false ? "off" : "", n > 1 ? "many" : "", n > 2 ? "three" : "", openRules.has(r.id) ? "open" : ""]
-      .filter(Boolean).join(" ");
-    const name = ruleOwnName(r);
-    // список без записей (не скачался, пустой) правило тихо выключает — говорим об этом в самой строке
-    const empty = r.enabled === false ? [] : r.lists.map(listObj).filter((l) => l && !l.busy && !l.count);
-    const names = (ls) => ls.map((l) => `<bdi>${esc(listName(l.id))}</bdi>`).join(esc(sep("list")));
-    const warn = [["rl.lists_failed", empty.filter((l) => l.error)], ["rl.lists_empty", empty.filter((l) => !l.error)]]
-      .filter(([, ls]) => ls.length)
-      .map(([k, ls]) => `<div class="small warn-text rule-warn">⚠ ${th(k, { lists: names(ls) })}</div>`).join("");
-    return `<li class="${cls}"${r.enabled === false ? ` title="${esc(t("rl.off"))}"` : ""}>
+  return `<ol class="summary rule-sum">${rules
+    .map((r, i) => {
+      const n = r.lists.length;
+      const cls = [
+        r.enabled === false ? "off" : "",
+        n > 1 ? "many" : "",
+        n > 2 ? "three" : "",
+        openRules.has(r.id) ? "open" : ""
+      ]
+        .filter(Boolean)
+        .join(" ");
+      const name = ruleOwnName(r);
+      // список без записей (не скачался, пустой) правило тихо выключает — говорим об этом в самой строке
+      const empty = r.enabled === false ? [] : r.lists.map(listObj).filter((l) => l && !l.busy && !l.count);
+      const names = (ls) => ls.map((l) => `<bdi>${esc(listName(l.id))}</bdi>`).join(esc(sep("list")));
+      const warn = [
+        ["rl.lists_failed", empty.filter((l) => l.error)],
+        ["rl.lists_empty", empty.filter((l) => !l.error)]
+      ]
+        .filter(([, ls]) => ls.length)
+        .map(([k, ls]) => `<div class="small warn-text rule-warn">⚠ ${th(k, { lists: names(ls) })}</div>`)
+        .join("");
+      return `<li class="${cls}"${r.enabled === false ? ` title="${esc(t("rl.off"))}"` : ""}>
       <span class="rule-n">${esc(fmtNum(i + 1))}.</span>${name ? `<div class="rule-name"><bdi>${esc(name)}</bdi></div>` : ""}
       <div class="rule-row"><span class="rule-what">${ruleWhat(r)}</span><span class="rule-dash" aria-hidden="true">—</span>${ruleOutChip(r)}${r.balance && r.balance.length && tr === "c" ? `<span class="small muted nowrap" data-rbal-c="${esc(r.id)}"></span>` : ""}${tr === "c" ? `<span class="small muted rule-tr" data-rtr-c="${esc(r.id)}"></span>` : ""}</div>${warn}</li>`;
-  }).join("")}</ol>`;
+    })
+    .join("")}</ol>`;
 }
 /* Телефон: выход правила не влез в строку рядом со списками — показываем один список и «+N» (не влез и тогда —
    выход под строкой, у правого края). Ширину строк смотрит ResizeObserver: он же видит окно клиента, когда оно
@@ -347,28 +437,40 @@ function fitRules(list) {
   for (const li of list.querySelectorAll(":scope > li.many")) {
     li.classList.remove("compact");
     if (!narrowRules.matches || li.classList.contains("open")) continue;
-    const w = li.querySelector(".rule-what"), c = li.querySelector(".rule-row > .line");
+    const w = li.querySelector(".rule-what"),
+      c = li.querySelector(".rule-row > .line");
     if (w && c && c.getBoundingClientRect().top >= w.getBoundingClientRect().bottom - 2) li.classList.add("compact");
   }
 }
 const ruleWidths = new WeakMap();
-const ruleRO = typeof ResizeObserver === "function" ? new ResizeObserver((entries) => requestAnimationFrame(() => {
-  for (const e of entries) {
-    if (!e.target.isConnected) { ruleRO.unobserve(e.target); continue; }  // перерисовали — старый блок не держим
-    const w = Math.round(e.contentRect.width);
-    if (ruleWidths.get(e.target) === w) continue;
-    ruleWidths.set(e.target, w);
-    fitRules(e.target);
-  }
-})) : null;
+const ruleRO =
+  typeof ResizeObserver === "function"
+    ? new ResizeObserver((entries) =>
+        requestAnimationFrame(() => {
+          for (const e of entries) {
+            if (!e.target.isConnected) {
+              ruleRO.unobserve(e.target);
+              continue;
+            } // перерисовали — старый блок не держим
+            const w = Math.round(e.contentRect.width);
+            if (ruleWidths.get(e.target) === w) continue;
+            ruleWidths.set(e.target, w);
+            fitRules(e.target);
+          }
+        })
+      )
+    : null;
 function watchRules(root) {
   if (ruleRO) root.querySelectorAll(".rule-sum").forEach((el) => ruleRO.observe(el));
 }
 document.addEventListener("click", (e) => {
   const b = e.target.closest && e.target.closest("[data-rule-more]");
   if (!b) return;
-  const id = b.dataset.ruleMore, open = !openRules.has(id), li = b.closest("li");
-  if (open) openRules.add(id); else openRules.delete(id);
+  const id = b.dataset.ruleMore,
+    open = !openRules.has(id),
+    li = b.closest("li");
+  if (open) openRules.add(id);
+  else openRules.delete(id);
   li.classList.toggle("open", open);
   b.setAttribute("aria-expanded", open);
   if (!open) fitRules(li.parentElement);
@@ -377,11 +479,20 @@ document.addEventListener("click", (e) => {
 /* ================================================================ язык */
 function langSelect(id) {
   return `<select id="${id}" class="lang-select" aria-label="${esc(t("lang"))}">${Object.entries(LANGS)
-    .map(([k, v]) => `<option value="${k}" ${k === LANG ? "selected" : ""}>${v.name}</option>`).join("")}</select>`;
+    .map(([k, v]) => `<option value="${k}" ${k === LANG ? "selected" : ""}>${v.name}</option>`)
+    .join("")}</select>`;
 }
 function bindLang(id) {
   const el = $("#" + id);
-  if (el) el.onchange = () => { setLang(el.value, true); applyStaticTexts(); if (S) { renderStatus(); render(); } };
+  if (el)
+    el.onchange = () => {
+      setLang(el.value, true);
+      applyStaticTexts();
+      if (S) {
+        renderStatus();
+        render();
+      }
+    };
 }
 /* кнопка «день/ночь» в шапке: солнце — включить светлую тему, луна — тёмную */
 /* значки рисуются сами, а не символами шрифта: «☀» и «☾» в шрифтах Android стоят ниже середины строки */
@@ -402,7 +513,9 @@ function drawThemeBtn() {
 }
 window.addEventListener("awgr-theme", drawThemeBtn);
 function applyStaticTexts() {
-  $$("[data-i18n]").forEach((el) => { el.textContent = t(el.dataset.i18n); });
+  $$("[data-i18n]").forEach((el) => {
+    el.textContent = t(el.dataset.i18n);
+  });
   drawThemeBtn();
   const logout = $("#top-logout");
   logout.title = t("sy.logout");
@@ -416,20 +529,23 @@ function applyStaticTexts() {
 /** код 2FA: цифры любой записи (персидские ۱۲۳, арабские, полноширинные) — в ASCII, остальное прочь. Раньше
     `\D` выбрасывал персидские цифры, и вход с кодом с персидской клавиатуры молча не проходил */
 function codeDigits(v) {
-  return String(v || "").replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, (c) => String(c.charCodeAt(0) & 0xf))
+  return String(v || "")
+    .replace(/[\u0660-\u0669\u06f0-\u06f9\uff10-\uff19]/g, (c) => String(c.charCodeAt(0) & 0xf))
     .replace(/\D/g, "");
 }
 
 /* ================================================================ вход */
 function showLogin() {
-  document.title = "AWG Router";       // адрес и название сервера — только после входа
+  document.title = "AWG Router"; // адрес и название сервера — только после входа
   pollOn = false;
   clearTimeout(pollTimer);
   closeModal();
   S = pendingS = routingDraft = SRV = srvDraft = null;
   clientOnline = false;
   stateShown = ++stateSeq;
-  Object.keys(probes).forEach((key) => { delete probes[key]; });
+  Object.keys(probes).forEach((key) => {
+    delete probes[key];
+  });
   $("#main").replaceChildren();
   $("#modal-body").replaceChildren();
   $("#modal2-body").replaceChildren();
@@ -461,39 +577,69 @@ $("#login-form").addEventListener("submit", async (e) => {
   } catch (err) {
     $("#login-err").textContent = err.message;
     $("#login-err").hidden = false;
-    if (!codeWrap.hidden) { $("#login-code").value = ""; $("#login-code").focus(); }
+    if (!codeWrap.hidden) {
+      $("#login-code").value = "";
+      $("#login-code").focus();
+    }
   }
 });
 async function signOut(e) {
   const button = e.currentTarget;
   button.disabled = true;
-  try { await api("POST", "logout", {}); showLogin(); }
-  catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); }
-  finally { button.disabled = false; }
+  try {
+    await api("POST", "logout", {});
+    showLogin();
+  } catch (err) {
+    if (!(err instanceof AuthError)) toast(err.message, true);
+  } finally {
+    button.disabled = false;
+  }
 }
 $("#top-logout").onclick = signOut;
 
-function groupAdmin() { return S?.account?.role === "group"; }
+function groupAdmin() {
+  return S?.account?.role === "group";
+}
 
 /* ================================================================ каркас */
 let lastTyping = 0;
-document.addEventListener("input", () => { lastTyping = Date.now(); }, true);
-document.addEventListener("focusin", (e) => { if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) lastTyping = Date.now(); }, true);
+document.addEventListener(
+  "input",
+  () => {
+    lastTyping = Date.now();
+  },
+  true
+);
+document.addEventListener(
+  "focusin",
+  (e) => {
+    if (["INPUT", "SELECT", "TEXTAREA"].includes(e.target.tagName)) lastTyping = Date.now();
+  },
+  true
+);
 // «Нет связи с панелью» — только после OFFLINE_AFTER неудачных опросов подряд: один пропуск на мобильной сети
 // не должен красить шапку в красный
-const OFFLINE_AFTER = 2, STATE_TIMEOUT_MS = 15000;
+const OFFLINE_AFTER = 2,
+  STATE_TIMEOUT_MS = 15000;
 let pollFails = 0;
 // Опрос, начатый до действия, может прийти позже refresh() после него: старый ответ вернул бы на экран
 // уже удалённого клиента. Ответ старше применённого отбрасывается.
-let stateSeq = 0, stateShown = 0;
-let pendingS = null;                              // состояние из опроса, пока открыто окно (см. refresh)
+let stateSeq = 0,
+  stateShown = 0;
+let pendingS = null; // состояние из опроса, пока открыто окно (см. refresh)
 let listsBusy = false;
 /** набранное, но не сохранённое в полях вкладки (значение не то, с каким поле нарисовано), кроме полей блока skip */
 function typedFields(skip) {
-  return $$("#main input[id], #main select[id], #main textarea[id]").filter((el) => !(skip && skip.contains(el)) && (
-    el.type === "checkbox" || el.type === "radio" ? el.checked !== el.defaultChecked
-      : el.tagName === "SELECT" ? el.value !== ([...el.options].find((o) => o.defaultSelected) || el.options[0] || {}).value
-        : el.type !== "file" && el.value !== el.defaultValue))
+  return $$("#main input[id], #main select[id], #main textarea[id]")
+    .filter(
+      (el) =>
+        !(skip && skip.contains(el)) &&
+        (el.type === "checkbox" || el.type === "radio"
+          ? el.checked !== el.defaultChecked
+          : el.tagName === "SELECT"
+            ? el.value !== ([...el.options].find((o) => o.defaultSelected) || el.options[0] || {}).value
+            : el.type !== "file" && el.value !== el.defaultValue)
+    )
     .map((el) => [el.id, el.type === "checkbox" || el.type === "radio" ? el.checked : el.value]);
 }
 /** сохранили один блок вкладки — перерисовать её, вернув набранное в других блоках: на «Системе» «Сохранить» в
@@ -503,7 +649,10 @@ async function refreshKeep(btn) {
   await refresh();
   for (const [id, v] of keep) {
     const el = $("#" + id);
-    if (el) { if (typeof v === "boolean") el.checked = v; else el.value = v; }
+    if (el) {
+      if (typeof v === "boolean") el.checked = v;
+      else el.value = v;
+    }
   }
 }
 async function refresh(auto = false) {
@@ -517,17 +666,23 @@ async function refresh(auto = false) {
     const tagged = auto && S && S.tag;
     const dayStart = new Date();
     dayStart.setHours(0, 0, 0, 0);
-    const headers = { "X-AWGR-Day-Start": String(dayStart.getTime() / 1000), ...(tagged ? { "X-State-Tag": S.tag } : {}) };
+    const headers = {
+      "X-AWGR-Day-Start": String(dayStart.getTime() / 1000),
+      ...(tagged ? { "X-State-Tag": S.tag } : {})
+    };
     const data = await api("GET", "state", undefined, STATE_TIMEOUT_MS, headers);
     if (seq < stateShown) return;
     stateShown = seq;
     pollFails = 0;
     if (data.same && S && data.tag === S.tag) {
       same = true;
-      S.now = data.now; S.system = data.system; S.speeds = data.speeds; S.engine.last_reconcile = data.last_reconcile;
+      S.now = data.now;
+      S.system = data.system;
+      S.speeds = data.speeds;
+      S.engine.last_reconcile = data.last_reconcile;
       S.speed_chart = data.speed_chart;
     } else if (data.same) {
-      return;                                   // отпечаток уже не тот (другой ответ успел раньше) — ждём следующий
+      return; // отпечаток уже не тот (другой ответ успел раньше) — ждём следующий
     } else if (auto && S && anyModal()) {
       // Окно открыто: его списки выбора и обработчики живут на состоянии, с которым оно открылось (иначе
       // список в окне — старый, а обработчик ищет по новому). Новое состояние — после закрытия окна.
@@ -540,14 +695,22 @@ async function refresh(auto = false) {
     if (e instanceof AuthError) return;
     pollFails++;
     if (S) renderStatus();
-    if (updatingTo) { setUpdLine(t("sy.updating_restart")); return; }   // панель перезапускается
-    if (!auto) toast(e.offline ? e.message : t("panel.offline", { e: e.message }), true);   // при опросе — шапка
+    if (updatingTo) {
+      setUpdLine(t("sy.updating_restart"));
+      return;
+    } // панель перезапускается
+    if (!auto) toast(e.offline ? e.message : t("panel.offline", { e: e.message }), true); // при опросе — шапка
     return;
   }
-  if (pendingS && anyModal()) {                 // шапка — по новому состоянию, окно — по своему
+  if (pendingS && anyModal()) {
+    // шапка — по новому состоянию, окно — по своему
     const keep = S;
     S = pendingS;
-    try { renderStatus(); } finally { S = keep; }
+    try {
+      renderStatus();
+    } finally {
+      S = keep;
+    }
     syncClientLinks(pendingS);
     return;
   }
@@ -569,23 +732,34 @@ async function refresh(auto = false) {
   // строки сохраняются (inert), не трогаем: ответ опроса мог уйти до сохранения
   const busy = S.lists.some((l) => l.busy);
   const g = tab === "routing" && $("#g-rules");
-  if (auto && g && !g.inert && !anyModal() && (busy || listsBusy || JSON.stringify(S.routing.rules) !== rulesDrawn)) drawRoutingRules();
+  if (auto && g && !g.inert && !anyModal() && (busy || listsBusy || JSON.stringify(S.routing.rules) !== rulesDrawn))
+    drawRoutingRules();
   // «Сервер» опрос тоже не перерисовывает, кроме блока «Движок AmneziaWG» (после смены движка он менялся только с
   // перезагрузкой страницы)
   if (auto && tab === "server" && !anyModal()) drawEngine();
   // трафик по правилам (1.24.0) — только цифры в готовых местах строк
-  if (auto && tab === "routing" && !anyModal()) { fillRuleTraffic(); drawClientRules(); drawPoolStatus(); }
+  if (auto && tab === "routing" && !anyModal()) {
+    fillRuleTraffic();
+    drawClientRules();
+    drawPoolStatus();
+  }
   listsBusy = busy;
   // при фоновом опросе не трогаем вкладки с формами и результатами проверок
-  const securityWarningChanged = tab === "security" && groupAdmin() &&
-    JSON.stringify(previousExitWarning) !== JSON.stringify(S.group_exit_warning);
+  const securityWarningChanged =
+    tab === "security" && groupAdmin() && JSON.stringify(previousExitWarning) !== JSON.stringify(S.group_exit_warning);
   if (auto && !securityWarningChanged && !["overview", "clients", "exits", "pool", "accounts"].includes(tab)) return;
   if (auto && anyModal()) return;
   if (auto && tab === "accounts" && JSON.stringify(previousAccounts) === JSON.stringify(S.accounts)) return;
   // не перерисовываем, пока человек печатает в поиске или выбирает сортировку
   const a = document.activeElement;
-  if (auto && a && $("#main").contains(a) && ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName)
-      && Date.now() - lastTyping < 15000) return;
+  if (
+    auto &&
+    a &&
+    $("#main").contains(a) &&
+    ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName) &&
+    Date.now() - lastTyping < 15000
+  )
+    return;
   const focusId = auto && ["accounts", "overview"].includes(tab) && $("#main").contains(a) ? a.id : "";
   const t0 = performance.now();
   render();
@@ -602,21 +776,32 @@ async function boot(retry = false) {
     if ($("#login").hidden) setTimeout(() => boot(true), 3000);
     return;
   }
-  if (((S.awg_engine || {}).install || {}).state === "running") { engWatching = true; engWatch(); }
+  if (((S.awg_engine || {}).install || {}).state === "running") {
+    engWatching = true;
+    engWatch();
+  }
   try {
     const done = sessionStorage.getItem("awgr.updated");
-    if (done) { sessionStorage.removeItem("awgr.updated"); toast(t("sy.update_done", { version: done })); }
-  } catch { /* нет хранилища */ }
+    if (done) {
+      sessionStorage.removeItem("awgr.updated");
+      toast(t("sy.update_done", { version: done }));
+    }
+  } catch {
+    /* нет хранилища */
+  }
   $("#app").hidden = false;
   pollOn = true;
   schedulePoll();
 }
 
 // На широком экране строка сохранения закрепляется под вкладками.
-const tabsBar = $("#tabs"), tabsMore = $("#tabs-more"), tabsExtra = $("#tabs-extra");
+const tabsBar = $("#tabs"),
+  tabsMore = $("#tabs-more"),
+  tabsExtra = $("#tabs-extra");
 if (typeof ResizeObserver === "function") {
-  new ResizeObserver(() => document.documentElement.style.setProperty("--tabs-h", tabsBar.offsetHeight + "px"))
-    .observe(tabsBar);
+  new ResizeObserver(() => document.documentElement.style.setProperty("--tabs-h", tabsBar.offsetHeight + "px")).observe(
+    tabsBar
+  );
 }
 
 function toggleExtraTabs(open) {
@@ -644,7 +829,10 @@ tabsBar.addEventListener("click", (e) => {
   if (tabsExtra.contains(b) && tabsMore.offsetWidth) tabsMore.focus();
   if (tab === "routing") routingDraft = null;
   tab = b.dataset.tab;
-  if (tab === "server") { SRV = null; srvDraft = null; }
+  if (tab === "server") {
+    SRV = null;
+    srvDraft = null;
+  }
   history.replaceState(null, "", "#" + tab);
   render();
   window.scrollTo(0, 0);
@@ -653,7 +841,8 @@ tabsBar.addEventListener("click", (e) => {
 // итог всего сервера за всё время — рядом с названием; разбивка по направлениям во всплывающей подсказке
 function renderBrandTraffic() {
   const group = groupAdmin();
-  const el = $("#brand-traffic"), x = group ? S.group_traffic : S.server_traffic;
+  const el = $("#brand-traffic"),
+    x = group ? S.group_traffic : S.server_traffic;
   el.hidden = !x;
   if (!x) return;
   const sum = (x.total_rx || 0) + (x.total_tx || 0);
@@ -668,11 +857,17 @@ function sysmonHtml() {
   const pct = (v) => `<b class="${v >= 90 ? "hot" : ""}"><bdi>${esc(fmtNum(Math.round(v)))}%</bdi></b>`;
   const out = [];
   if (m.cpu != null) {
-    const load = (m.load || []).map((x) => numFmt({ minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(x)).join(" · ");
-    out.push(`<span title="${esc(t("status.cpu_hint", { cores: m.cores ? fmtNum(m.cores) : "?", load: load || "—" }))}">${esc(t("status.cpu"))} ${pct(m.cpu)}</span>`);
+    const load = (m.load || [])
+      .map((x) => numFmt({ minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(x))
+      .join(" · ");
+    out.push(
+      `<span title="${esc(t("status.cpu_hint", { cores: m.cores ? fmtNum(m.cores) : "?", load: load || "—" }))}">${esc(t("status.cpu"))} ${pct(m.cpu)}</span>`
+    );
   }
   if (m.mem && m.mem[1]) {
-    out.push(`<span title="${esc(t("status.ram_hint", { used: fmtBytes(m.mem[0]), total: fmtBytes(m.mem[1]) }))}">${esc(t("status.ram"))} ${pct(100 * m.mem[0] / m.mem[1])}</span>`);
+    out.push(
+      `<span title="${esc(t("status.ram_hint", { used: fmtBytes(m.mem[0]), total: fmtBytes(m.mem[1]) }))}">${esc(t("status.ram"))} ${pct((100 * m.mem[0]) / m.mem[1])}</span>`
+    );
   }
   return `<span class="sysmon">${out.join("")}</span>`;
 }
@@ -691,15 +886,22 @@ function renderStatus() {
   // состояние: причина ошибки — во всплывающей подсказке, подробности — в полосах под шапкой (по нажатию)
   const [kind, label, hint] = headerState();
   const problem = kind === "bad";
-  $("#status").innerHTML = `<span class="state${problem ? " state-bad" : ""}" id="state" title="${esc(hint || "")}"><span class="dot ${kind === "busy" ? "warn" : kind}"></span><b>${esc(label)}</b></span>`
-    + sysmonHtml()   // порядок: статус → ресурсы сервера → клиенты
-    + (tg ? `<span><span class="status-total">${esc(t("n.clients", { n: S.clients.length }) + sep("phrase"))}</span>${esc(t("status.online", { n: online }))}</span>` : "")
-    + (groupAdmin() ? `<bdi class="status-account">${esc(S.account.username)}</bdi>` : "");
+  $("#status").innerHTML =
+    `<span class="state${problem ? " state-bad" : ""}" id="state" title="${esc(hint || "")}"><span class="dot ${kind === "busy" ? "warn" : kind}"></span><b>${esc(label)}</b></span>` +
+    sysmonHtml() + // порядок: статус → ресурсы сервера → клиенты
+    (tg
+      ? `<span><span class="status-total">${esc(t("n.clients", { n: S.clients.length }) + sep("phrase"))}</span>${esc(t("status.online", { n: online }))}</span>`
+      : "") +
+    (groupAdmin() ? `<bdi class="status-account">${esc(S.account.username)}</bdi>` : "");
   if (problem) $("#state").onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
   // новая версия: метка в строке состояния (видна и на телефоне) и точка на вкладке «Система»
   const v = S.version || {};
-  const chip = !updatingTo && v.available ? t("status.update", { version: v.latest }) : "";   // во время обновления говорит сам статус
-  if (chip) $("#status").insertAdjacentHTML("beforeend", `<button type="button" class="upd-chip" id="upd-chip">${esc(chip)}</button>`);
+  const chip = !updatingTo && v.available ? t("status.update", { version: v.latest }) : ""; // во время обновления говорит сам статус
+  if (chip)
+    $("#status").insertAdjacentHTML(
+      "beforeend",
+      `<button type="button" class="upd-chip" id="upd-chip">${esc(chip)}</button>`
+    );
   const uc = $("#upd-chip");
   if (uc) uc.onclick = () => goTab("system");
   $("#tabs [data-tab=system]").classList.toggle("has-news", !!v.available && !updatingTo);
@@ -713,7 +915,8 @@ function headerState() {
   if (pollFails >= OFFLINE_AFTER) {
     return updatingTo ? ["busy", t("status.updating_s")] : ["bad", t("status.offline"), t("status.offline_hint")];
   }
-  const u = updState(), ae = S.awg_engine || {};
+  const u = updState(),
+    ae = S.awg_engine || {};
   if (updatingTo || u.state === "running") return ["busy", t("status.updating_s")];
   if (S.phase === "engine" || (ae.install || {}).state === "running") return ["busy", t("status.engine")];
   if (S.phase === "server_restart") return ["busy", t("status.server_restart")];
@@ -726,7 +929,7 @@ function headerState() {
 /** Почему в шапке «Ошибка» (null — всё работает): нет сервера, его не создали, не применились правила. */
 function statusProblem() {
   if (S.phase === "server_down") return t("status.server_down");
-  if (S.phase === "starting" && !S.target_error && !(S.engine && S.engine.last_error)) return null;  // ещё ищет сервер
+  if (S.phase === "starting" && !S.target_error && !(S.engine && S.engine.last_error)) return null; // ещё ищет сервер
   const tg = S.target;
   if (!tg) return tm(S.target_error) || t("status.no_target");
   if (tg.exists === false) return t("srv.missing");
@@ -740,12 +943,21 @@ function render(force = false) {
   if (!S) return;
   // вкладка приходит из адреса (#…): Map вместо объекта, чтобы #toString или #__proto__ не доставали
   // свойства Object.prototype
-  const views = new Map([["overview", viewOverview], ["clients", viewClients], ["exits", viewExits], ["pool", viewPool],
-                         ["accounts", viewAccounts], ["routing", viewRouting], ["server", viewServer],
-                         ["system", viewSystem], ["security", viewSecurity]]);
+  const views = new Map([
+    ["overview", viewOverview],
+    ["clients", viewClients],
+    ["exits", viewExits],
+    ["pool", viewPool],
+    ["accounts", viewAccounts],
+    ["routing", viewRouting],
+    ["server", viewServer],
+    ["system", viewSystem],
+    ["security", viewSecurity]
+  ]);
   if (!views.has(tab)) tab = "overview";
   if (groupAdmin()) {
-    for (const name of views.keys()) if (!["overview", "clients", "exits", "pool", "security"].includes(name)) views.delete(name);
+    for (const name of views.keys())
+      if (!["overview", "clients", "exits", "pool", "security"].includes(name)) views.delete(name);
     if (!views.has(tab)) {
       tab = "clients";
       history.replaceState(null, "", "#clients");
@@ -764,13 +976,18 @@ function render(force = false) {
   }
   tabsBar.classList.toggle("tabs-system", !groupAdmin());
   if (groupAdmin()) toggleExtraTabs(false);
-  $$("#tabs button[data-tab]").forEach((b) => { b.hidden = !views.has(b.dataset.tab); });
+  $$("#tabs button[data-tab]").forEach((b) => {
+    b.hidden = !views.has(b.dataset.tab);
+  });
   const sEl = $("#client-search");
   const keepSearch = sEl ? sEl.value : null;
   // поиск печатают, пока идёт опрос: перерисовка не должна уводить курсор из поля
   const keepCaret = sEl && document.activeElement === sEl ? [sEl.selectionStart, sEl.selectionEnd] : null;
   const html = banners() + views.get(tab)();
-  if (!force && tab === "clients" && patchClients(html)) { fillSpeeds(); return; }
+  if (!force && tab === "clients" && patchClients(html)) {
+    fillSpeeds();
+    return;
+  }
   if (tab === "clients" && clientParts) clientParts.banner = html.slice(0, html.length - clientParts.html.length);
   clientsShown = tab === "clients" ? clientParts : null;
   const speedChart = tab === "overview" && $("#client-speed-chart");
@@ -779,12 +996,20 @@ function render(force = false) {
   watchRules($("#main"));
   const bindTab = new Map(Object.entries(bind)).get(tab);
   if (bindTab) bindTab();
-  $$(".banner [data-goto]").forEach((b) => b.onclick = () => goTab(b.dataset.goto));
-  $$("[data-eng]").forEach((b) => b.onclick = () => engAction(b.dataset.eng, b));
+  $$(".banner [data-goto]").forEach((b) => (b.onclick = () => goTab(b.dataset.goto)));
+  $$("[data-eng]").forEach((b) => (b.onclick = () => engAction(b.dataset.eng, b)));
   const s2 = $("#client-search");
   if (keepSearch !== null && s2) {
-    s2.value = keepSearch; filterClients();
-    if (keepCaret) { s2.focus(); try { s2.setSelectionRange(...keepCaret); } catch { /* поле без выделения */ } }
+    s2.value = keepSearch;
+    filterClients();
+    if (keepCaret) {
+      s2.focus();
+      try {
+        s2.setSelectionRange(...keepCaret);
+      } catch {
+        /* поле без выделения */
+      }
+    }
   }
   $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
 }
@@ -792,14 +1017,19 @@ function render(force = false) {
 function banners() {
   let h = "";
   const code = (s) => `<span class="mono">${esc(s)}</span>`;
-  if (updatingTo) h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || t("sy.updating_wait"))}</span></div>`;
-  if (S.demo) h += `<div class="banner info"><b>${esc(t("banner.demo_title"))}</b> ${th("banner.demo", { flag: code("DRY_RUN=1") })}</div>`;
-  if (!S.target) h += `<div class="banner bad"><b>${esc(t("banner.no_target_title"))}</b> ${esc(tm(S.target_error))}<br><span class="small">${th("banner.no_target_hint", { a: code("pid: host"), b: code("privileged: true") })}</span></div>`;
+  if (updatingTo)
+    h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || t("sy.updating_wait"))}</span></div>`;
+  if (S.demo)
+    h += `<div class="banner info"><b>${esc(t("banner.demo_title"))}</b> ${th("banner.demo", { flag: code("DRY_RUN=1") })}</div>`;
+  if (!S.target)
+    h += `<div class="banner bad"><b>${esc(t("banner.no_target_title"))}</b> ${esc(tm(S.target_error))}<br><span class="small">${th("banner.no_target_hint", { a: code("pid: host"), b: code("privileged: true") })}</span></div>`;
   if (groupAdmin()) {
     const warning = S.group_exit_warning;
     if (warning) {
       const title = warning.suspended ? "group_exit.suspended" : "group_exit." + warning.reason;
-      const detail = warning.suspended ? t("group_exit.resume") : t("group_exit.deadline", { date: fmtDeadline(warning.deadline) });
+      const detail = warning.suspended
+        ? t("group_exit.resume")
+        : t("group_exit.deadline", { date: fmtDeadline(warning.deadline) });
       h += `<div class="banner ${warning.suspended ? "bad" : "warn"} group-exit-banner">
         <div><b>${esc(t(title))}</b><div>${esc(detail)}</div></div>
         ${tab === "exits" ? "" : `<button type="button" class="btn sm" data-goto="exits">${esc(t("tab.exits"))}</button>`}
@@ -807,20 +1037,25 @@ function banners() {
     }
     return h;
   }
-  if (serverMissing() && tab !== "server") h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn sm" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;
-  if (S.engine.last_error) h += `<div class="banner bad"><b>${esc(t("banner.apply_error"))}</b> ${esc(tm(S.engine.last_error))}</div>`;
+  if (serverMissing() && tab !== "server")
+    h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn sm" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;
+  if (S.engine.last_error)
+    h += `<div class="banner bad"><b>${esc(t("banner.apply_error"))}</b> ${esc(tm(S.engine.last_error))}</div>`;
   h += engineBanner();
   const goSys = `<button class="btn sm" data-goto="system">${esc(t("tab.system"))}</button>`;
   // Сертификат и обновление подробно показаны первыми на вкладке «Система» — там полоса не нужна
   if (tab !== "system") {
     const tls = tlsProblem();
-    if (tls) h += `<div class="banner bad"><b>${esc(t(tls.key, tls.p))}</b> <bdi>${esc(tm(tls.error))}</bdi> ${goSys}</div>`;
-    const u = updState(), v = S.version || {};
+    if (tls)
+      h += `<div class="banner bad"><b>${esc(t(tls.key, tls.p))}</b> <bdi>${esc(tm(tls.error))}</bdi> ${goSys}</div>`;
+    const u = updState(),
+      v = S.version || {};
     if (!updatingTo && u.state === "failed" && v.available)
       h += `<div class="banner bad"><b>${esc(t("sy.update_failed", { version: u.to || v.latest }))}</b> ${goSys}</div>`;
   }
   const tg = S.settings.telegram || {};
-  if (tg.enabled && S.notify_error) h += `<div class="banner bad"><b>${esc(t("banner.tg_failed"))}</b> <bdi>${esc(tm(S.notify_error))}</bdi>${S.notify_pending ? `<br><span class="small">${esc(t("banner.tg_pending", { n: S.notify_pending }))}</span>` : ""} ${goSys}</div>`;
+  if (tg.enabled && S.notify_error)
+    h += `<div class="banner bad"><b>${esc(t("banner.tg_failed"))}</b> <bdi>${esc(tm(S.notify_error))}</bdi>${S.notify_pending ? `<br><span class="small">${esc(t("banner.tg_pending", { n: S.notify_pending }))}</span>` : ""} ${goSys}</div>`;
   return h;
 }
 
@@ -830,7 +1065,8 @@ function banners() {
 // действующий сертификат ещё долго годен, а повтор впереди, — полосы не даёт.
 const TLS_WARN_BEFORE = 2 * 86400;
 function tlsProblem() {
-  const P = S.panel || {}, T = P.tls || {};
+  const P = S.panel || {},
+    T = P.tls || {};
   if (P.access === "ssh" || !(T.mode === "letsencrypt" || T.mode === "selfsigned") || !T.error || T.busy) return null;
   if (T.source && T.active !== T.source) return { key: "banner.tls_fallback", p: {}, error: T.error };
   if (T.expires && T.expires - Date.now() / 1000 < TLS_WARN_BEFORE)
@@ -845,7 +1081,8 @@ function stateBadge(u) {
   if (quotaSwitched(u)) return `<span class="state"><span class="dot warn"></span>${esc(t("st.quota"))}</span>`;
   if (h.healthy) return `<span class="state"><span class="dot ok"></span>${esc(t("st.working"))}</span>`;
   if (h.state === "error") return `<span class="state"><span class="dot bad"></span>${esc(t("st.error"))}</span>`;
-  if (h.state === "connecting") return `<span class="state"><span class="dot warn"></span>${esc(t("st.connecting"))}</span>`;
+  if (h.state === "connecting")
+    return `<span class="state"><span class="dot warn"></span>${esc(t("st.connecting"))}</span>`;
   return `<span class="state"><span class="dot bad"></span>${esc(t("st.no_link"))}</span>`;
 }
 function probeHtml(k) {
@@ -853,8 +1090,8 @@ function probeHtml(k) {
   if (!p) return "";
   if (p.pending) return `<span class="muted">${esc(t("probe.checking"))}</span>`;
   const requested = k.startsWith("up:") ? upstreamById(k.slice(3)) : null;
-  const via = requested && p.via !== requested.num
-    ? (p.via === "direct" ? t("out.direct") : upstreamByNum(p.via)?.name) : "";
+  const via =
+    requested && p.via !== requested.num ? (p.via === "direct" ? t("out.direct") : upstreamByNum(p.via)?.name) : "";
   const route = via ? esc(t("probe.via", { name: via })) : "";
   if (!p.ok) return `<span class="err">${esc(tm(p.error))}</span>${route ? " · " + route : ""}`;
   const parts = [p.ip ? `<bdi>${esc(p.ip)}</bdi>` : esc(tm(p.warn) || "?")];
@@ -871,10 +1108,12 @@ async function runProbe(k, after) {
   after();
   let result;
   try {
-    result = groupAdmin() ? await api("POST", `upstreams/${encodeURIComponent(k.slice(3))}/probe`) :
-      await api("POST", "probe", { outbound: k });
+    result = groupAdmin()
+      ? await api("POST", `upstreams/${encodeURIComponent(k.slice(3))}/probe`)
+      : await api("POST", "probe", { outbound: k });
+  } catch (e) {
+    result = { ok: false, error: e.message };
   }
-  catch (e) { result = { ok: false, error: e.message }; }
   if (probes[k] !== pending) return;
   probes[k] = result;
   after();
@@ -885,37 +1124,56 @@ function openModal(title, body, foot, tag) {
   const m = $("#modal");
   // tag — короткая метка рядом с заголовком (интерфейс выхода awgrN)
   const tg = tag ? ` <span class="tag mono" dir="ltr">${esc(tag)}</span>` : "";
-  $("#modal-body").innerHTML = `<div class="modal-head"><h2><bdi>${esc(title)}</bdi>${tg}</h2><button class="icon-btn" data-close aria-label="${esc(t("btn.close"))}">✕</button></div>
+  $("#modal-body").innerHTML =
+    `<div class="modal-head"><h2><bdi>${esc(title)}</bdi>${tg}</h2><button class="icon-btn" data-close aria-label="${esc(t("btn.close"))}">✕</button></div>
     <div class="modal-body">${body}</div><div class="modal-foot">${foot}</div>`;
-  $$("[data-close]", m).forEach((b) => b.onclick = closeModal);
+  $$("[data-close]", m).forEach((b) => (b.onclick = closeModal));
   m.showModal();
 }
-function closeModal() { $("#modal").close(); }
+function closeModal() {
+  $("#modal").close();
+}
 /* Окно над окном (1.23.0): окно правила — и на «Маршрутизации», и в окне клиента; у него свой dialog */
 function openModal2(title, body, foot) {
   const m = $("#modal2");
-  $("#modal2-body").innerHTML = `<div class="modal-head"><h2><bdi>${esc(title)}</bdi></h2><button class="icon-btn" data-close aria-label="${esc(t("btn.close"))}">✕</button></div>
+  $("#modal2-body").innerHTML =
+    `<div class="modal-head"><h2><bdi>${esc(title)}</bdi></h2><button class="icon-btn" data-close aria-label="${esc(t("btn.close"))}">✕</button></div>
     <div class="modal-body">${body}</div><div class="modal-foot">${foot}</div>`;
-  $$("[data-close]", m).forEach((b) => b.onclick = closeModal2);
+  $$("[data-close]", m).forEach((b) => (b.onclick = closeModal2));
   m.showModal();
 }
-function closeModal2() { $("#modal2").close(); }
+function closeModal2() {
+  $("#modal2").close();
+}
 const anyModal = () => $("#modal").open || $("#modal2").open;
 // окно закрывает только нажатие на затемнение: выделение текста мышью, отпущенной за краем окна, — тоже «щелчок»
 // по нему, и введённое пропадало
 let downOnBackdrop = false;
 for (const id of ["modal", "modal2"]) {
-  $("#" + id).addEventListener("pointerdown", (e) => { downOnBackdrop = e.target.id === id; });
-  $("#" + id).addEventListener("click", (e) => { if (e.target.id === id && downOnBackdrop) $("#" + id).close(); });
+  $("#" + id).addEventListener("pointerdown", (e) => {
+    downOnBackdrop = e.target.id === id;
+  });
+  $("#" + id).addEventListener("click", (e) => {
+    if (e.target.id === id && downOnBackdrop) $("#" + id).close();
+  });
 }
 $("#modal2").addEventListener("close", () => {
   document.body.append($("#toasts"));
-  if ($("#modal").open) { $("#modal").append($("#toasts")); return; }   // под ним окно клиента — оно на своём состоянии
-  if (pendingS) { S = pendingS; pendingS = null; }
+  if ($("#modal").open) {
+    $("#modal").append($("#toasts"));
+    return;
+  } // под ним окно клиента — оно на своём состоянии
+  if (pendingS) {
+    S = pendingS;
+    pendingS = null;
+  }
   render();
 });
 $("#modal").addEventListener("close", () => {
-  document.body.append($("#toasts"));          // сообщения, начатые в окне, досматриваются после него
-  if (pendingS) { S = pendingS; pendingS = null; }
+  document.body.append($("#toasts")); // сообщения, начатые в окне, досматриваются после него
+  if (pendingS) {
+    S = pendingS;
+    pendingS = null;
+  }
   if (tab !== "routing") render();
 });

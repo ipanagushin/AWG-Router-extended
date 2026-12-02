@@ -327,7 +327,7 @@ class RuleListsTest(unittest.TestCase):
         self.assertIn("ruleWindow(i === null ?", js)            # свои правила клиента — то же окно
         self.assertIn('okLabel: t("rw.done")', js)
         self.assertIn("dropNewLists(newLists.splice(0))", js)  # окно клиента закрыли без сохранения
-        self.assertIn('if (!dom) { delete r.dns; box.innerHTML = ""; return; }', js)   # свой DNS — только у доменов
+        self.assertRegex(js, r'if \(!dom\) \{\s*delete r\.dns;\s*box\.innerHTML = "";\s*return;\s*\}')
         self.assertNotIn('t("out.via"', js)                     # «Германия», а не «Через «Германия»»
 
     def test_rule_window_audit(self):
@@ -339,7 +339,7 @@ class RuleListsTest(unittest.TestCase):
         self.assertIn("function withRule(rules, i, r) {", js)
         self.assertIn("const keepIds = new Set(r.lists);", js)
         # пока список в правиле скачивается, перерисовка раз в 2,5 с не стирает открытую форму списка
-        self.assertIn("drawLists(true); } }, 2500)", js)
+        self.assertRegex(js, r"drawLists\(true\);\s*\}\s*\}, 2500\)")
         self.assertIn("else if (fb.dataset.key !== `${form.kind}:${form.id || \"\"}`) drawForm();", js)
         # созданные в окне и не попавшие в правило списки удаляются при закрытии окна
         self.assertIn("made.splice(0, made.length, ...made.filter((id) => !keepIds.has(id)));", js)
@@ -367,10 +367,10 @@ class RuleListsTest(unittest.TestCase):
         from tests import panel_js
         js = panel_js.source()
         # пока переключение или место правила сохраняется, следующее нажатие не проходит (иначе отменяло бы это)
-        self.assertIn("box.inert = true;\n    try { await saveRules(next); }", js)
-        self.assertIn("finally { box.inert = false; }", js)
+        self.assertRegex(js, r"box\.inert = true;\s*try \{\s*await saveRules\(next\);\s*\}")
+        self.assertRegex(js, r"finally \{\s*box\.inert = false;\s*\}")
         # правила поменяли в другой вкладке — опрос перерисовывает строки (старая строка сохранила бы прежний набор)
-        self.assertIn("JSON.stringify(S.routing.rules) !== rulesDrawn)) drawRoutingRules();", js)
+        self.assertRegex(js, r"JSON\.stringify\(S\.routing\.rules\) !== rulesDrawn\)\)\s*drawRoutingRules\(\);")
         self.assertIn("rulesDrawn = JSON.stringify(S.routing.rules);", js)
 
 
@@ -385,7 +385,7 @@ class SmallUiTest(unittest.TestCase):
         self.assertIn(r'"ls.domains_ph": ".net\n.ru\nyoutube.com\ngooglevideo.com\nhttps://example.com/domains.txt"', src)
         with open(os.path.join(root, "app.css"), encoding="utf-8") as f:
             css = f.read()
-        self.assertIn("input[type=search], input[type=date], select, textarea {", css)   # как остальные поля
+        self.assertRegex(css, r'input\[type="?search"?\],\s*input\[type="?date"?\],\s*select,\s*textarea \{')
         self.assertRegex(css, r"\.field \{[^}]*align-content: start")  # поле рядом с высоким не растягивается
 
 

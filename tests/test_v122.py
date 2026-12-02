@@ -499,7 +499,7 @@ class ThemeTest(unittest.TestCase):
 
     def test_mobile_right_column(self):
         css = read("app", "static", "app.css")
-        self.assertRegex(css, r'td\[data-m="right"\] \{[^}]*justify-self: end; text-align: end;')
+        self.assertRegex(css, r'td\[data-m="right"\]\s*\{[^}]*justify-self:\s*end;\s*text-align:\s*end;')
 
 
 class HevTest(unittest.TestCase):

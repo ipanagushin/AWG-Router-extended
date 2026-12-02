@@ -6,13 +6,16 @@ function remainingHtml(quota, remaining) {
   if (remaining == null) return `<span class="muted">—</span>`;
   const ratio = Math.min(1, Math.max(0, remaining / quota));
   return `<div class="pool-quota"><b>${esc(fmtBytes(remaining))}</b> <span class="small muted">${esc(t("pool.of_total", { total: fmtBytes(quota) }))}</span>
-    <div class="meter ${ratio <= .1 ? "hot" : ""}" aria-hidden="true"><span style="width:${ratio * 100}%"></span></div></div>`;
+    <div class="meter ${ratio <= 0.1 ? "hot" : ""}" aria-hidden="true"><span style="width:${ratio * 100}%"></span></div></div>`;
 }
 function poolLoadHtml(u) {
   if (!u.speed) return "—";
-  const ratio = u.rate_down && u.rate_up ? Math.max(u.speed[1] * 8e-6 / u.rate_down, u.speed[0] * 8e-6 / u.rate_up) : null;
+  const ratio =
+    u.rate_down && u.rate_up ? Math.max((u.speed[1] * 8e-6) / u.rate_down, (u.speed[0] * 8e-6) / u.rate_up) : null;
   const speed = speedHtml(u, false);
-  return ratio == null ? speed : `<b>${esc(numFmt({ style: "percent", maximumFractionDigits: 1 }).format(ratio))}</b> <span class="small muted">${speed}</span>`;
+  return ratio == null
+    ? speed
+    : `<b>${esc(numFmt({ style: "percent", maximumFractionDigits: 1 }).format(ratio))}</b> <span class="small muted">${speed}</span>`;
 }
 const POOL_STATUS_DOTS = { available: "ok", slow: "warn", checking: "warn", unavailable: "bad" };
 function poolStatusHtml(status) {
@@ -37,24 +40,33 @@ function poolExitName(u, tip, opened = null) {
 }
 function viewPool() {
   const order = Object.keys(POOL_STATUS_DOTS);
-  const exits = [...(S.pool || []).entries()].sort(([, a], [, b]) =>
-    order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name, LANG));
+  const exits = [...(S.pool || []).entries()].sort(
+    ([, a], [, b]) => order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name, LANG)
+  );
   const opened = $(".pool-status-dot[aria-expanded=true]");
   const active = S.pool_active_clients;
   const activeLabel = esc(t("pool.active_clients"));
-  const rows = exits.map(([index, u]) => `<tr><td>${poolExitName(u, `pool-status-${index}`, opened)}</td>
+  const rows = exits
+    .map(
+      ([index, u]) => `<tr><td>${poolExitName(u, `pool-status-${index}`, opened)}</td>
     <td data-m="sub"><span class="m-label">${activeLabel} · </span>${u.active_clients == null ? "—" : esc(fmtNum(u.active_clients))}</td>
     <td data-m="sub"><span class="m-label">${esc(t("pool.load"))}: </span>${poolLoadHtml(u)}</td>
-    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td></tr>`).join("");
+    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td></tr>`
+    )
+    .join("");
   return `<section class="section">
     <div class="section-head"><h2>${esc(t("pool.title"))}</h2>
       ${active != null && exits.length ? `<p class="small"><b>${esc(t("pool.active_total", { n: active }))}</b></p>` : ""}</div>
     ${rows && S.acct?.state === "off" ? `<div class="notice warn">${esc(t("ex.acct_unavailable"))}</div>` : ""}
-    ${rows ? `<div class="panel"><table class="table responsive pool-table">
+    ${
+      rows
+        ? `<div class="panel"><table class="table responsive pool-table">
       <thead><tr><th>${esc(t("ex.name"))}</th>
         <th title="${esc(t("pool.active_hint"))}">${activeLabel}</th>
         <th>${esc(t("pool.load"))}</th><th>${esc(t("ex.rate"))}</th></tr></thead>
-      <tbody>${rows}</tbody></table></div>` : `<div class="panel empty">${esc(t("bal.no_exits"))}</div>`}
+      <tbody>${rows}</tbody></table></div>`
+        : `<div class="panel empty">${esc(t("bal.no_exits"))}</div>`
+    }
     ${active != null && rows ? `<p class="small muted">${esc(t("pool.active_hint"))}</p>` : ""}
   </section>`;
 }
@@ -74,7 +86,8 @@ document.addEventListener("keydown", (e) => {
 /* ================================================================ выходы */
 function exitTrafficDetails(u, showSpeed = true) {
   const h = u.health || {};
-  if (!acctOn()) return `<div><span>${esc(t("ex.traffic"))}</span><b>${transferHtml(fmtBytes(h.rx), fmtBytes(h.tx))}</b></div>`;
+  if (!acctOn())
+    return `<div><span>${esc(t("ex.traffic"))}</span><b>${transferHtml(fmtBytes(h.rx), fmtBytes(h.tx))}</b></div>`;
   return `<div><span>${esc(t("ex.month"))}</span><b>${arrows(u.traffic)}</b></div>
     <div><span>${esc(t("ex.all_time"))}</span><b>${arrows(u.traffic, "total")}</b></div>
     ${showSpeed && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u, false)}</b></div>` : ""}`;
@@ -82,25 +95,35 @@ function exitTrafficDetails(u, showSpeed = true) {
 function viewExits() {
   const group = groupAdmin();
   const accounting = acctOn();
-  const cards = S.upstreams.map((u) => {
-    const h = u.health || {};
-    const groupReady = h.healthy && u.verified && !["checking", "unreachable"].includes(h.group_quality);
-    let st = stateBadge(u);
-    if (group && u.enabled && h.healthy) {
-      if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
-      else if (!u.verified || h.group_quality === "checking") st = poolStatusHtml("checking");
-      else if (h.group_quality === "slow") st = poolStatusHtml("slow");
-    } else if (!group && u.enabled && h.healthy && !quotaSwitched(u)) st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t("ex.working", { ago: fmtAge(h.handshake_age) }))}</span>`;
-    else if (u.enabled && u.kind === "socks5" && h.error && h.state !== "error") st += ` <span class="small warn-text">${esc(tm(h.error))}</span>`;
-    else if (u.enabled && h.state === "error") st = `<span class="state"><span class="dot bad"></span>${esc(tm(h.error) || t("st.error"))}</span>`;
-    else if (!group && u.enabled && h.handshake_age) st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }))}</span>`;
-    const healthInfo = group && u.enabled ? [
-      h.group_latency_ms != null ? t("probe.ms", { n: h.group_latency_ms }) : "",
-      h.handshake_age != null ? t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }) : "",
-    ].filter(Boolean).join(" · ") : "";
-    const caps = rateHtml(u.rate_down, u.rate_up, false);
-    const ver = u.kind === "socks5" ? "SOCKS5" : u.version ? `AWG ${u.version}` : u.config_error ? "" : "WireGuard";
-    return `
+  const cards = S.upstreams
+    .map((u) => {
+      const h = u.health || {};
+      const groupReady = h.healthy && u.verified && !["checking", "unreachable"].includes(h.group_quality);
+      let st = stateBadge(u);
+      if (group && u.enabled && h.healthy) {
+        if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
+        else if (!u.verified || h.group_quality === "checking") st = poolStatusHtml("checking");
+        else if (h.group_quality === "slow") st = poolStatusHtml("slow");
+      } else if (!group && u.enabled && h.healthy && !quotaSwitched(u))
+        st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t("ex.working", { ago: fmtAge(h.handshake_age) }))}</span>`;
+      else if (u.enabled && u.kind === "socks5" && h.error && h.state !== "error")
+        st += ` <span class="small warn-text">${esc(tm(h.error))}</span>`;
+      else if (u.enabled && h.state === "error")
+        st = `<span class="state"><span class="dot bad"></span>${esc(tm(h.error) || t("st.error"))}</span>`;
+      else if (!group && u.enabled && h.handshake_age)
+        st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }))}</span>`;
+      const healthInfo =
+        group && u.enabled
+          ? [
+              h.group_latency_ms != null ? t("probe.ms", { n: h.group_latency_ms }) : "",
+              h.handshake_age != null ? t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }) : ""
+            ]
+              .filter(Boolean)
+              .join(" · ")
+          : "";
+      const caps = rateHtml(u.rate_down, u.rate_up, false);
+      const ver = u.kind === "socks5" ? "SOCKS5" : u.version ? `AWG ${u.version}` : u.config_error ? "" : "WireGuard";
+      return `
     <div class="panel exit ${u.enabled ? "" : "disabled-exit"}" style="--c:${lineVar(u)}">
       <div class="exit-bar"></div>
       <div class="exit-main">
@@ -114,20 +137,27 @@ function viewExits() {
         ${!group && u.owner && u.group_preference !== "normal" ? `<div class="small muted">${esc(t("pool.preference"))} · ${esc(t("pool.pref_" + u.group_preference))}</div>` : ""}
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
         <div class="kv">
-          ${group ? `
+          ${
+            group
+              ? `
             <div><span>${esc(t("ex.month"))}</span><b>${accounting ? esc(fmtBytes(monthBytes(u))) : "—"}</b></div>
             ${accounting && u.enabled ? `<div><span>${esc(t("pool.load"))}</span><div>${groupReady ? poolLoadHtml(u) : "—"}</div></div>` : ""}
             ${caps ? `<div><span>${esc(t("ex.rate"))}</span><b>${caps}</b></div>` : ""}
-            <div><span>${esc(t("pool.remaining"))}</span>${remainingHtml(u.quota, accounting ? Math.max(0, u.quota - monthBytes(u)) : null)}</div>` : `
+            <div><span>${esc(t("pool.remaining"))}</span>${remainingHtml(u.quota, accounting ? Math.max(0, u.quota - monthBytes(u)) : null)}</div>`
+              : `
           <div><span>${esc(t("ex.server"))}</span><b><bdi>${esc(u.endpoint || "—")}</bdi></b></div>
-          ${u.kind === "socks5" ? `<div><span>${esc(t("ex.socks_user"))}</span><b><bdi>${esc(u.socks_user || t("ex.socks_noauth"))}</bdi></b></div>`
-            : `<div><span>${esc(t("ex.address"))}</span><b><bdi>${esc(u.address || "—")}</bdi></b></div>`}
+          ${
+            u.kind === "socks5"
+              ? `<div><span>${esc(t("ex.socks_user"))}</span><b><bdi>${esc(u.socks_user || t("ex.socks_noauth"))}</bdi></b></div>`
+              : `<div><span>${esc(t("ex.address"))}</span><b><bdi>${esc(u.address || "—")}</bdi></b></div>`
+          }
           ${exitTrafficDetails(u)}
           ${caps ? `<div><span>${esc(t("ex.rate"))}</span><b>${caps}</b></div>` : ""}
           ${balOn() && u.balance ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: u.bal_clients }))}</b></div>` : ""}
           ${u.quota ? `<div><span>${esc(t(u.quota_action === "notify" ? "ex.limit_notify" : "ex.limit"))}</span><b>${exitQuota(u)}</b></div>` : ""}
           ${u.quota && u.quota_action !== "notify" ? `<div><span>${esc(t("ex.quota_action"))}</span><b>${outChip(u.quota_action)}</b></div>` : ""}
-          <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>`}
+          <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>`
+          }
         </div>
         ${u.refs.length ? `<div class="small muted">${esc(t("ex.used_by", { refs: tm(u.refs) }))}</div>` : ""}
         <div class="actions">
@@ -139,8 +169,11 @@ function viewExits() {
         </div>
       </div>
     </div>`;
-  }).join("");
-  const direct = acctOn() && !group ? `
+    })
+    .join("");
+  const direct =
+    acctOn() && !group
+      ? `
     <div class="panel exit" style="--c:var(--direct)">
       <div class="exit-bar"></div>
       <div class="exit-main">
@@ -151,9 +184,12 @@ function viewExits() {
           <div><span>${esc(t("ex.all_time"))}</span><b>${arrows(S.direct_traffic, "total")}</b></div>
         </div>
       </div>
-    </div>` : "";
-  const off = S.acct && S.acct.state === "off"
-    ? `<div class="notice warn">${esc(group ? t("ex.acct_unavailable") : t("ex.acct_off", { error: S.acct.error || "?" }))}</div>` : "";
+    </div>`
+      : "";
+  const off =
+    S.acct && S.acct.state === "off"
+      ? `<div class="notice warn">${esc(group ? t("ex.acct_unavailable") : t("ex.acct_off", { error: S.acct.error || "?" }))}</div>`
+      : "";
   return `
   <section class="section">
     <div class="section-head">
@@ -168,59 +204,108 @@ function viewExits() {
 bind.exits = () => {
   const add = () => editUpstream(null);
   $("#add-up").onclick = add;
-  $$("[data-edit]").forEach((b) => b.onclick = () => editUpstream(b.dataset.edit));
-  $$("[data-primary]").forEach((b) => b.onclick = async () => {
-    b.disabled = true;
-    try { await api("PUT", "upstreams/" + b.dataset.primary, { primary: true }); await refresh(); }
-    catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); }
-    finally { b.disabled = false; }
-  });
-  $$("[data-probe]").forEach((b) => b.onclick = () => {
-    const k = b.dataset.probe;
-    runProbe(k, () => { const el = $(`[data-probe-res="${k}"]`); if (el) el.innerHTML = probeHtml(k); });
-  });
-  $$("[data-toggle]").forEach((i) => i.onchange = async () => {
-    const enabled = i.checked;
-    i.disabled = true;
-    try { await api("PUT", "upstreams/" + i.dataset.toggle, { enabled }); await refresh(); }
-    catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); i.checked = !enabled; }
-    finally { i.disabled = false; }
-  });
-  $$("[data-del]").forEach((b) => b.onclick = () => deleteUpstream(upstreamById(b.dataset.del)));
+  $$("[data-edit]").forEach((b) => (b.onclick = () => editUpstream(b.dataset.edit)));
+  $$("[data-primary]").forEach(
+    (b) =>
+      (b.onclick = async () => {
+        b.disabled = true;
+        try {
+          await api("PUT", "upstreams/" + b.dataset.primary, { primary: true });
+          await refresh();
+        } catch (e) {
+          if (!(e instanceof AuthError)) toast(e.message, true);
+        } finally {
+          b.disabled = false;
+        }
+      })
+  );
+  $$("[data-probe]").forEach(
+    (b) =>
+      (b.onclick = () => {
+        const k = b.dataset.probe;
+        runProbe(k, () => {
+          const el = $(`[data-probe-res="${k}"]`);
+          if (el) el.innerHTML = probeHtml(k);
+        });
+      })
+  );
+  $$("[data-toggle]").forEach(
+    (i) =>
+      (i.onchange = async () => {
+        const enabled = i.checked;
+        i.disabled = true;
+        try {
+          await api("PUT", "upstreams/" + i.dataset.toggle, { enabled });
+          await refresh();
+        } catch (err) {
+          if (!(err instanceof AuthError)) toast(err.message, true);
+          i.checked = !enabled;
+        } finally {
+          i.disabled = false;
+        }
+      })
+  );
+  $$("[data-del]").forEach((b) => (b.onclick = () => deleteUpstream(upstreamById(b.dataset.del))));
 };
 
 /** удаление выхода: если он где-то используется — выбрать, что встанет на его место */
 async function deleteUpstream(u) {
   let info;
-  try { info = await api("GET", `upstreams/${u.id}/delete-info`); }
-  catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); return; }
+  try {
+    info = await api("GET", `upstreams/${u.id}/delete-info`);
+  } catch (e) {
+    if (!(e instanceof AuthError)) toast(e.message, true);
+    return;
+  }
   const expected = info.pins.map((c) => c.key);
   if (!info.refs.length && !info.pins.length) {
     if (!confirm(t("ex.delete_confirm", { name: u.name }))) return;
-    try { await api("DELETE", "upstreams/" + u.id, { expected_pins: expected }); toast(t("toast.exit_deleted")); refresh(); }
-    catch (err) { if (!(err instanceof AuthError)) toast(err.message, true); }
+    try {
+      await api("DELETE", "upstreams/" + u.id, { expected_pins: expected });
+      toast(t("toast.exit_deleted"));
+      refresh();
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast(err.message, true);
+    }
     return;
   }
   // по умолчанию — его резервный выход: туда трафик и так ушёл бы, если бы выход перестал работать
   const self = "up:" + u.id;
-  const fb = u.fallback && u.fallback !== self && (u.fallback === "direct" || u.fallback === "block"
-    || upstreamById(u.fallback.slice(3))) ? u.fallback : "direct";
-  openModal(t("ex.delete_title", { name: u.name }), `
-    ${info.refs.length ? `<p style="margin-top:0">${esc(t("ex.delete_used"))}</p>
+  const fb =
+    u.fallback &&
+    u.fallback !== self &&
+    (u.fallback === "direct" || u.fallback === "block" || upstreamById(u.fallback.slice(3)))
+      ? u.fallback
+      : "direct";
+  openModal(
+    t("ex.delete_title", { name: u.name }),
+    `
+    ${
+      info.refs.length
+        ? `<p style="margin-top:0">${esc(t("ex.delete_used"))}</p>
     <ul class="small" style="margin:0 0 12px;padding-inline-start:20px">${info.refs.map((r) => `<li><bdi>${esc(tm(r))}</bdi></li>`).join("")}</ul>
     <label class="field"><span>${esc(t("ex.delete_replace"))}</span>
       <select id="del-repl">${outOptions(fb, { exclude: self })}</select>
-      <span class="hint">${esc(t("ex.delete_hint"))}</span></label>` : ""}
-    ${info.pins.length ? `<p style="margin-top:0">${esc(t("ex.delete_pinned"))}</p>
+      <span class="hint">${esc(t("ex.delete_hint"))}</span></label>`
+        : ""
+    }
+    ${
+      info.pins.length
+        ? `<p style="margin-top:0">${esc(t("ex.delete_pinned"))}</p>
     <ul class="small" style="margin:0 0 12px;padding-inline-start:20px">${info.pins.map((c) => `<li><bdi>${esc(c.name)}</bdi></li>`).join("")}</ul>
     <label class="field"><span>${esc(t("ex.delete_pin_route"))}</span>
       <select id="del-pin" data-field="fixed_exit" required><option value="">—</option>
         <option value="auto">${esc(t("ex.delete_unpin"))}</option>
         ${info.pin_choices.map((c) => `<option value="${esc(c.id)}">${esc(c.name)}</option>`).join("")}</select>
-    </label>` : ""}`,
-  `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn danger" id="del-go">${esc(t("btn.delete"))}</button>`);
+    </label>`
+        : ""
+    }`,
+    `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn danger" id="del-go">${esc(t("btn.delete"))}</button>`
+  );
   $("#del-go").onclick = async () => {
-    const pin = $("#del-pin"), replacement = $("#del-repl"), button = $("#del-go");
+    const pin = $("#del-pin"),
+      replacement = $("#del-repl"),
+      button = $("#del-go");
     if (pin && !pin.reportValidity()) return;
     const body = { expected_pins: expected };
     if (pin) body.replace_fixed = pin.value === "auto" ? null : pin.value;
@@ -228,24 +313,43 @@ async function deleteUpstream(u) {
     button.disabled = true;
     try {
       await api("DELETE", "upstreams/" + u.id, body);
-      closeModal(); toast(t("toast.exit_deleted")); refresh();
-    } catch (err) { if (!(err instanceof AuthError)) { toast(err.message, true); markField(err, $("#modal")); } }
-    finally { button.disabled = false; }
+      closeModal();
+      toast(t("toast.exit_deleted"));
+      refresh();
+    } catch (err) {
+      if (!(err instanceof AuthError)) {
+        toast(err.message, true);
+        markField(err, $("#modal"));
+      }
+    } finally {
+      button.disabled = false;
+    }
   };
 }
 
 /* Строка SOCKS5 ⇄ отдельные поля (как awgconf.parse_socks: socks5://логин:пароль@адрес:порт,
    socks5h://, socks://, логин:пароль@адрес:порт, адрес:порт:логин:пароль) */
 function socksParse(text) {
-  const s = text.trim(); let m;
-  const dec = (x) => { try { return decodeURIComponent(x); } catch (e) { return x; } };
+  const s = text.trim();
+  let m;
+  const dec = (x) => {
+    try {
+      return decodeURIComponent(x);
+    } catch (e) {
+      return x;
+    }
+  };
   if (!/^socks(5h?)?:\/\//i.test(s) && (m = s.match(/^([^\s:@\/\[\]]+):(\d{1,5}):([^:]*):(.*)$/)))
     return { host: m[1], port: m[2], user: m[3], pass: m[4] };
-  let rest = s.replace(/^socks(5h?)?:\/\//i, "").replace(/\/$/, ""), user = "", pass = "";
+  let rest = s.replace(/^socks(5h?)?:\/\//i, "").replace(/\/$/, ""),
+    user = "",
+    pass = "";
   const at = rest.lastIndexOf("@");
   if (at >= 0) {
-    const up = rest.slice(0, at), i = up.indexOf(":");
-    user = dec(i < 0 ? up : up.slice(0, i)); pass = i < 0 ? "" : dec(up.slice(i + 1));
+    const up = rest.slice(0, at),
+      i = up.indexOf(":");
+    user = dec(i < 0 ? up : up.slice(0, i));
+    pass = i < 0 ? "" : dec(up.slice(i + 1));
     rest = rest.slice(at + 1);
   }
   m = rest.match(/^\[([0-9a-fA-F:.]+)\](?::(\d*))?$/) || rest.match(/^([^\s:\/\[\]@]*)(?::(\d*))?$/);
@@ -253,23 +357,39 @@ function socksParse(text) {
 }
 function socksBuild(f) {
   if (!f.host && !f.port && !f.user && !f.pass) return "";
-  const q = encodeURIComponent, h = f.host.includes(":") ? `[${f.host}]` : f.host;
-  return "socks5://" + (f.user || f.pass ? q(f.user) + (f.pass ? ":" + q(f.pass) : "") + "@" : "") + h + (f.port ? ":" + f.port : "");
+  const q = encodeURIComponent,
+    h = f.host.includes(":") ? `[${f.host}]` : f.host;
+  return (
+    "socks5://" +
+    (f.user || f.pass ? q(f.user) + (f.pass ? ":" + q(f.pass) : "") + "@" : "") +
+    h +
+    (f.port ? ":" + f.port : "")
+  );
 }
 
 function poolAccessFields(u) {
   const access = u?.pool_access;
   const picked = new Set(access?.clients || []);
   return `<label class="field"><span>${esc(t("pool.access"))}</span>
-    <select id="u-pool-scope" data-field="pool_access">${["shared", "owner", "selected"].map((scope) =>
-      `<option value="${scope}" ${scope === (access?.scope || "shared") ? "selected" : ""}>${esc(t("pool.scope_" + scope))}</option>`).join("")}</select></label>
+    <select id="u-pool-scope" data-field="pool_access">${["shared", "owner", "selected"]
+      .map(
+        (scope) =>
+          `<option value="${scope}" ${scope === (access?.scope || "shared") ? "selected" : ""}>${esc(t("pool.scope_" + scope))}</option>`
+      )
+      .join("")}</select></label>
     <details id="u-pool-clients" ${access ? "open" : "hidden"}><summary>${esc(t("pool.scope_selected"))}</summary>
-      <div class="check-cols pool-client-list">${S.clients.map((c) => `<label class="check">
+      <div class="check-cols pool-client-list">${S.clients
+        .map(
+          (c) => `<label class="check">
         <input type="checkbox" value="${esc(c.public_key)}" ${picked.has(c.public_key) ? "checked" : ""}>
-        <span><bdi>${esc(c.name || c.ip || c.public_key.slice(0, 10))}</bdi> <span class="muted small"><bdi>${esc(c.owner || c.ip || "")}</bdi></span></span></label>`).join("")}</div>
+        <span><bdi>${esc(c.name || c.ip || c.public_key.slice(0, 10))}</bdi> <span class="muted small"><bdi>${esc(c.owner || c.ip || "")}</bdi></span></span></label>`
+        )
+        .join("")}</div>
     </details>`;
 }
-const looksSocks = (s) => /^socks(5h?)?:\/\//i.test(s.trim()) || (!!s.trim() && !/[\[\]=\n]/.test(s.trim()) && !/^vpn:\/\//i.test(s.trim()) && !!socksParse(s));
+const looksSocks = (s) =>
+  /^socks(5h?)?:\/\//i.test(s.trim()) ||
+  (!!s.trim() && !/[\[\]=\n]/.test(s.trim()) && !/^vpn:\/\//i.test(s.trim()) && !!socksParse(s));
 
 async function editUpstream(id) {
   const groupAdminEditing = groupAdmin();
@@ -277,20 +397,40 @@ async function editUpstream(id) {
   const groupCapacity = groupAdminEditing || !!u?.owner;
   const capacityAttrs = groupCapacity ? "required" : `placeholder="${esc(t("cl.no_limit"))}"`;
   const out = u ? "up:" + u.id : null;
-  let conf = "", ownText = "";
+  let conf = "",
+    ownText = "";
   if (u) {
-    try { conf = (await api("GET", `upstreams/${id}/config`)).config; } catch (e) { toast(e.message, true); return; }
-    if (u.own_list && listObj(u.own_list)) { try { ownText = (await api("GET", "lists/" + u.own_list)).source || ""; } catch (e) { /* пусто */ } }
+    try {
+      conf = (await api("GET", `upstreams/${id}/config`)).config;
+    } catch (e) {
+      toast(e.message, true);
+      return;
+    }
+    if (u.own_list && listObj(u.own_list)) {
+      try {
+        ownText = (await api("GET", "lists/" + u.own_list)).source || "";
+      } catch (e) {
+        /* пусто */
+      }
+    }
   }
   let kind = u ? (u.kind === "socks5" ? "socks5" : "awg") : "awg";
   const buf = { awg: kind === "awg" ? conf : "", socks5: kind === "socks5" ? conf : "" };
   // что сейчас ведёт на этот выход в общих правилах
-  const routed = new Set(out ? S.routing.rules.filter((r) => r.outbound === out && r.enabled !== false).flatMap((r) => r.lists) : []);
+  const routed = new Set(
+    out ? S.routing.rules.filter((r) => r.outbound === out && r.enabled !== false).flatMap((r) => r.lists) : []
+  );
   const dlists = S.lists.filter((l) => l.kind === "domains" && l.id !== (u && u.own_list));
   const nlists = S.lists.filter((l) => l.kind !== "domains");
-  const box = (l) => `<label class="check"><input type="checkbox" data-rl="${esc(l.id)}" ${routed.has(l.id) ? "checked" : ""}><span><bdi>${esc(listName(l.id))}</bdi></span></label>`;
-  const group = (title, ls) => ls.length ? `<div class="field"><span>${esc(title)}</span><div class="check-cols">${ls.map(box).join("")}</div></div>` : "";
-  openModal(u ? t("ex.modal_title", { name: u.name }) : t("ex.new"), `
+  const box = (l) =>
+    `<label class="check"><input type="checkbox" data-rl="${esc(l.id)}" ${routed.has(l.id) ? "checked" : ""}><span><bdi>${esc(listName(l.id))}</bdi></span></label>`;
+  const group = (title, ls) =>
+    ls.length
+      ? `<div class="field"><span>${esc(title)}</span><div class="check-cols">${ls.map(box).join("")}</div></div>`
+      : "";
+  openModal(
+    u ? t("ex.modal_title", { name: u.name }) : t("ex.new"),
+    `
     <div class="field"><span>${esc(t("ex.kind"))}</span>
       <div class="seg" id="u-kind"><button type="button" data-v="awg">AmneziaWG</button><button type="button" data-v="socks5">SOCKS5</button></div>
       ${u ? `<span class="hint">${esc(t("ex.kind_locked"))}</span>` : ""}</div>
@@ -341,17 +481,32 @@ async function editUpstream(id) {
     </div>
     <p class="small muted" style="margin:-6px 0 14px">${esc(t(groupCapacity ? "acc.capacity_hint" : "ex.rate_hint"))}</p>
     ${groupAdminEditing ? "" : poolAccessFields(u)}
-    ${groupAdminEditing || u?.owner ? `<label class="field"><span>${esc(t("pool.preference"))}</span>
-      <select id="u-group-pref" data-field="group_preference">${["normal", "preferred", "standby"].map((option) =>
-        `<option value="${option}" ${option === (u?.group_preference || "normal") ? "selected" : ""}>${esc(t("pool.pref_" + option))}</option>`).join("")}</select>
-      <span class="hint">${esc(t("pool.preference_hint"))}</span></label>` : ""}
-    ${groupAdminEditing && u ? `<details id="u-traffic"><summary>${esc(t("ex.traffic"))}</summary>
-      <div class="kv">${exitTrafficDetails(u, false)}</div></details>` : ""}
-  `, `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="u-save">${esc(t(u ? "btn.save" : "btn.add"))}</button>`,
-  !groupAdminEditing && u && u.iface);
+    ${
+      groupAdminEditing || u?.owner
+        ? `<label class="field"><span>${esc(t("pool.preference"))}</span>
+      <select id="u-group-pref" data-field="group_preference">${["normal", "preferred", "standby"]
+        .map(
+          (option) =>
+            `<option value="${option}" ${option === (u?.group_preference || "normal") ? "selected" : ""}>${esc(t("pool.pref_" + option))}</option>`
+        )
+        .join("")}</select>
+      <span class="hint">${esc(t("pool.preference_hint"))}</span></label>`
+        : ""
+    }
+    ${
+      groupAdminEditing && u
+        ? `<details id="u-traffic"><summary>${esc(t("ex.traffic"))}</summary>
+      <div class="kv">${exitTrafficDetails(u, false)}</div></details>`
+        : ""
+    }
+  `,
+    `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="u-save">${esc(t(u ? "btn.save" : "btn.add"))}</button>`,
+    !groupAdminEditing && u && u.iface
+  );
   const F = { host: $("#u-sh"), port: $("#u-sp"), user: $("#u-su"), pass: $("#u-sw") };
   const ta = $("#u-conf");
-  let routeTouched = false, rdefTouched = false;
+  let routeTouched = false,
+    rdefTouched = false;
   // новый выход AWG становится основным, если основного ещё нет и в нём не вписаны свои сайты: вписали сайты — выход для
   // них, а не для всего трафика (решение владельца 2026-11-21)
   const rdefAuto = () => kind !== "socks5" && S.routing.default === "direct" && !$("#u-doms").value.trim();
@@ -363,7 +518,7 @@ async function editUpstream(id) {
     const socks = kind === "socks5";
     $$("#u-kind button").forEach((b) => {
       b.setAttribute("aria-pressed", b.dataset.v === kind);
-      b.disabled = !!u && b.dataset.v !== kind;          // тип существующего выхода не меняется
+      b.disabled = !!u && b.dataset.v !== kind; // тип существующего выхода не меняется
     });
     $("#u-sf").hidden = !socks;
     $("#u-filef").hidden = socks;
@@ -376,62 +531,109 @@ async function editUpstream(id) {
     ta.value = buf[kind];
     if (socks) toFields();
   };
-  $$("#u-kind button").forEach((b) => b.onclick = () => {
-    if (b.disabled || b.dataset.v === kind) return;
-    buf[kind] = ta.value; kind = b.dataset.v; draw();
-  });
-  Object.values(F).forEach((el) => el.oninput = () => {
-    if (el === F.port) el.value = el.value.replace(/\D/g, "");
-    ta.value = buf.socks5 = socksBuild({ host: F.host.value.trim(), port: F.port.value.trim(), user: F.user.value, pass: F.pass.value });
-  });
+  $$("#u-kind button").forEach(
+    (b) =>
+      (b.onclick = () => {
+        if (b.disabled || b.dataset.v === kind) return;
+        buf[kind] = ta.value;
+        kind = b.dataset.v;
+        draw();
+      })
+  );
+  Object.values(F).forEach(
+    (el) =>
+      (el.oninput = () => {
+        if (el === F.port) el.value = el.value.replace(/\D/g, "");
+        ta.value = buf.socks5 = socksBuild({
+          host: F.host.value.trim(),
+          port: F.port.value.trim(),
+          user: F.user.value,
+          pass: F.pass.value
+        });
+      })
+  );
   ta.oninput = () => {
-    if (kind === "socks5") { buf.socks5 = ta.value; toFields(); return; }
+    if (kind === "socks5") {
+      buf.socks5 = ta.value;
+      toFields();
+      return;
+    }
     buf.awg = ta.value;
-    if (!u && looksSocks(ta.value)) { buf.socks5 = ta.value.trim(); buf.awg = ""; kind = "socks5"; draw(); }   // вставили прокси — сразу SOCKS5
+    if (!u && looksSocks(ta.value)) {
+      buf.socks5 = ta.value.trim();
+      buf.awg = "";
+      kind = "socks5";
+      draw();
+    } // вставили прокси — сразу SOCKS5
   };
-  $$("#u-route input, #u-route textarea").forEach((el) => el.addEventListener("input", () => routeTouched = true));
-  $("#u-rdef").addEventListener("change", () => { rdefTouched = true; });
-  $("#u-doms").addEventListener("input", () => { if (!u && !rdefTouched) $("#u-rdef").checked = rdefAuto(); });
+  $$("#u-route input, #u-route textarea").forEach((el) => el.addEventListener("input", () => (routeTouched = true)));
+  $("#u-rdef").addEventListener("change", () => {
+    rdefTouched = true;
+  });
+  $("#u-doms").addEventListener("input", () => {
+    if (!u && !rdefTouched) $("#u-rdef").checked = rdefAuto();
+  });
   $("#u-file").onchange = async (e) => {
-    const f = e.target.files[0]; if (!f) return;
+    const f = e.target.files[0];
+    if (!f) return;
     ta.value = buf.awg = (await f.text()).trim();
     if (!$("#u-name").value) $("#u-name").value = f.name.replace(/\.(conf|txt|vpn)$/i, "").slice(0, 40);
   };
   const scope = $("#u-pool-scope");
-  if (scope) scope.onchange = () => {
-    const list = $("#u-pool-clients");
-    list.hidden = scope.value === "shared";
-    list.open = !list.hidden;
-  };
+  if (scope)
+    scope.onchange = () => {
+      const list = $("#u-pool-clients");
+      list.hidden = scope.value === "shared";
+      list.open = !list.hidden;
+    };
   draw();
   $("#u-save").onclick = async () => {
     if (badNumber(["u-quota", "u-rd", "u-ru"])) return;
-    const body = { name: $("#u-name").value.trim(), quota_gb: $("#u-quota").value.trim(),
-      rate_down: $("#u-rd").value.trim() || null, rate_up: $("#u-ru").value.trim() || null };
+    const body = {
+      name: $("#u-name").value.trim(),
+      quota_gb: $("#u-quota").value.trim(),
+      rate_down: $("#u-rd").value.trim() || null,
+      rate_up: $("#u-ru").value.trim() || null
+    };
     if (!groupAdminEditing) body.fallback = $("#u-fb").value;
     if (!groupAdminEditing && !u?.owner) body.quota_action = $("#u-qa").value;
     const preference = $("#u-group-pref");
     if (preference) body.group_preference = preference.value;
-    if (scope) body.pool_access = scope.value === "shared" ? null : {
-      scope: scope.value, clients: $$("#u-pool-clients input:checked").map((i) => i.value)
-    };
+    if (scope)
+      body.pool_access =
+        scope.value === "shared"
+          ? null
+          : {
+              scope: scope.value,
+              clients: $$("#u-pool-clients input:checked").map((i) => i.value)
+            };
     const c = ta.value.trim();
     if (!u || c !== conf.trim()) body.config = c;
     if (kind === "socks5") body.quic = $("#u-quic").checked;
     if (!groupAdminEditing && (routeTouched || !u)) {
-      const picked = $$("#u-route [data-rl]").filter((x) => x.checked).map((x) => x.dataset.rl);
-      body.routing = { domains: $("#u-doms").value.trim(), default: $("#u-rdef").checked,
+      const picked = $$("#u-route [data-rl]")
+        .filter((x) => x.checked)
+        .map((x) => x.dataset.rl);
+      body.routing = {
+        domains: $("#u-doms").value.trim(),
+        default: $("#u-rdef").checked,
         domain_lists: picked.filter((x) => dlists.some((l) => l.id === x)),
-        net_lists: picked.filter((x) => nlists.some((l) => l.id === x)) };
+        net_lists: picked.filter((x) => nlists.some((l) => l.id === x))
+      };
       if (!u && !body.routing.domains && !picked.length && !body.routing.default) delete body.routing;
     }
-    const btn = $("#u-save"); btn.disabled = true;
+    const btn = $("#u-save");
+    btn.disabled = true;
     try {
       if (u) await api("PUT", "upstreams/" + u.id, body);
       else await api("POST", "upstreams", body);
-      closeModal(); toast(t(u ? "toast.exit_saved" : "toast.exit_added"));
+      closeModal();
+      toast(t(u ? "toast.exit_saved" : "toast.exit_added"));
       refresh();
-    } catch (e) { toast(e.message, true); markField(e, $("#modal")); }
+    } catch (e) {
+      toast(e.message, true);
+      markField(e, $("#modal"));
+    }
     btn.disabled = false;
   };
 }
