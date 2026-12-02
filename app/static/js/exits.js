@@ -18,6 +18,21 @@ const POOL_STATUS_DOTS = { available: "ok", slow: "warn", checking: "warn", unav
 function poolStatusHtml(status) {
   return `<span class="state"><span class="dot ${POOL_STATUS_DOTS[status]}"></span>${esc(t("pool." + status))}</span>`;
 }
+function poolExitName(u, tip, opened = null) {
+  const status = t("pool." + u.status);
+  const detail = esc(u.latency_ms == null ? status : `${status} (${t("probe.ms", { n: u.latency_ms })})`);
+  const expanded = opened?.getAttribute("aria-controls") === tip && opened.dataset.exit === u.name;
+  return `<span class="pool-exit-name">
+    <span class="pool-status">
+      <button type="button" class="pool-status-dot" data-exit="${esc(u.name)}" aria-label="${detail}"
+        aria-expanded="${expanded}" aria-controls="${tip}">
+        <span class="dot ${POOL_STATUS_DOTS[u.status]}" aria-hidden="true"></span>
+      </button>
+      <span class="pool-status-tip" id="${tip}" role="tooltip">${detail}</span>
+    </span>
+    ${exitNameHtml(u.name, u.scope)}
+  </span>`;
+}
 function viewPool() {
   const order = Object.keys(POOL_STATUS_DOTS);
   const exits = [...(S.pool || []).entries()].sort(([, a], [, b]) =>
@@ -25,25 +40,10 @@ function viewPool() {
   const opened = $(".pool-status-dot[aria-expanded=true]");
   const active = S.pool_active_clients;
   const activeLabel = esc(t("pool.active_clients"));
-  const rows = exits.map(([index, u]) => {
-    const status = t("pool." + u.status);
-    const detail = esc(u.latency_ms == null ? status : `${status} (${t("probe.ms", { n: u.latency_ms })})`);
-    const tip = `pool-status-${index}`;
-    const expanded = opened?.getAttribute("aria-controls") === tip && opened.dataset.exit === u.name;
-    return `<tr><td><span class="pool-exit-name">
-      <span class="pool-status">
-        <button type="button" class="pool-status-dot" data-exit="${esc(u.name)}" aria-label="${detail}"
-          aria-expanded="${expanded}" aria-controls="${tip}">
-          <span class="dot ${POOL_STATUS_DOTS[u.status]}" aria-hidden="true"></span>
-        </button>
-        <span class="pool-status-tip" id="${tip}" role="tooltip">${detail}</span>
-      </span>
-      <bdi>${esc(u.name)}</bdi>
-    </span></td>
+  const rows = exits.map(([index, u]) => `<tr><td>${poolExitName(u, `pool-status-${index}`, opened)}</td>
     <td data-m="sub"><span class="m-label">${activeLabel} · </span>${u.active_clients == null ? "—" : esc(fmtNum(u.active_clients))}</td>
     <td data-m="sub"><span class="m-label">${esc(t("pool.load"))}: </span>${poolLoadHtml(u)}</td>
-    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td></tr>`;
-  }).join("");
+    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td></tr>`).join("");
   return `<section class="section">
     <div class="section-head"><h2>${esc(t("pool.title"))}</h2>
       ${active != null && exits.length ? `<p class="small"><b>${esc(t("pool.active_total", { n: active }))}</b></p>` : ""}</div>
@@ -58,14 +58,14 @@ function viewPool() {
 }
 
 document.addEventListener("click", (e) => {
-  if (tab !== "pool") return;
+  if (tab !== "pool" && tab !== "overview") return;
   const opened = $(".pool-status-dot[aria-expanded=true]");
   const clicked = e.target.closest?.(".pool-status-dot");
   if (opened) opened.setAttribute("aria-expanded", "false");
   if (clicked && clicked !== opened) clicked.setAttribute("aria-expanded", "true");
 });
 document.addEventListener("keydown", (e) => {
-  if (tab === "pool" && e.key === "Escape") {
+  if ((tab === "pool" || tab === "overview") && e.key === "Escape") {
     $(".pool-status-dot[aria-expanded=true]")?.setAttribute("aria-expanded", "false");
   }
 });
@@ -73,7 +73,7 @@ document.addEventListener("keydown", (e) => {
 /* ================================================================ выходы */
 function exitTrafficDetails(u, showSpeed = true) {
   const h = u.health || {};
-  if (!acctOn()) return `<div><span>${esc(t("ex.traffic"))}</span><b>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</b></div>`;
+  if (!acctOn()) return `<div><span>${esc(t("ex.traffic"))}</span><b>${transferHtml(fmtBytes(h.rx), fmtBytes(h.tx))}</b></div>`;
   return `<div><span>${esc(t("ex.month"))}</span><b>${arrows(u.traffic)}</b></div>
     <div><span>${esc(t("ex.all_time"))}</span><b>${arrows(u.traffic, "total")}</b></div>
     ${showSpeed && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u, false)}</b></div>` : ""}`;
@@ -104,7 +104,7 @@ function viewExits() {
       <div class="exit-bar"></div>
       <div class="exit-main">
         <div class="exit-head">
-          <h3><bdi>${esc(u.name)}</bdi>${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
+          <h3>${exitNameHtml(u.name, group ? "own" : null)}${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
           ${group ? "" : `<label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled"))}"><span></span></label>`}
         </div>
         <div>${st}${healthInfo ? ` <span class="small muted">· ${esc(healthInfo)}</span>` : ""}${!group && h.group_quality === "slow" ? ` <span class="small warn-text">${esc(t("pool.slow"))}</span>` : ""}</div>

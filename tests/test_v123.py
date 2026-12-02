@@ -216,7 +216,8 @@ class ClientSpeedTest(unittest.TestCase):
         from tests import panel_js
         js = panel_js.source()
         self.assertIn("S.speeds = data.speeds", js)
-        self.assertIn('data-speed="${esc(c.public_key)}"></span>', js)  # место в строке пустое — строка та же
+        self.assertIn('data-speed="${esc(c.public_key)}"', js)
+        self.assertIn('class="cl-speed small muted"${speed}>—</span>', js)  # место под скорость есть до первого замера
 
 
 # ------------------------------------------------------------------ бот: запасные пути

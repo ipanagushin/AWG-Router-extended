@@ -431,16 +431,52 @@ class GroupAccountTest(unittest.TestCase):
         self.assertEqual(active, 3)
         self.assertIsNone(unknown)
         self.assertEqual(rows, [
-            {"name": "Shared", "status": "slow", "rate_down": 50, "rate_up": 10, "quota": 100,
+            {"name": "Shared", "scope": "pool", "status": "slow", "rate_down": 50, "rate_up": 10, "quota": 100,
              "remaining": 0, "speed": [125000, 625000], "active_clients": 3, "latency_ms": 180},
-            {"name": "Selected", "status": "unavailable", "rate_down": None, "rate_up": None, "quota": None,
+            {"name": "Selected", "scope": "pool", "status": "unavailable", "rate_down": None, "rate_up": None, "quota": None,
              "remaining": None, "speed": None, "active_clients": 1, "latency_ms": None},
-            {"name": "Pending", "status": "checking", "rate_down": None, "rate_up": None, "quota": 150,
+            {"name": "Pending", "scope": "own", "status": "checking", "rate_down": None, "rate_up": None, "quota": 150,
              "remaining": 35, "speed": None, "active_clients": 0, "latency_ms": None},
         ])
         self.assertEqual(without_accounting[0], {**rows[0], "remaining": None, "speed": None, "active_clients": None})
         self.assertEqual(without_accounting[1], {**rows[1], "active_clients": None})
         self.assertEqual(without_accounting[2], {**rows[2], "remaining": None, "active_clients": None})
+
+    def test_group_journal_shows_own_events_and_redacts_guest_details(self):
+        st = self.store.snapshot()
+        st["client_owners"] = {"own": "anna", "guest": "boris", "moved": "boris"}
+        st["upstreams"] = [
+            {"id": "mine", "name": "My exit", "owner": "anna", "enabled": False},
+            {"id": "shared", "name": "Public exit", "owner": "boris", "enabled": False},
+            {"id": "private", "name": "Private exit", "owner": "boris", "enabled": False,
+             "pool_access": {"scope": "owner", "clients": []}},
+        ]
+        now = int(time.time())
+        base = {"at": now, "group": "anna", "client": "own", "client_name": "My phone",
+                "status": "failed", "reason": "sustained_load", "from": "mine", "from_name": "My exit",
+                "from_owner": "anna", "to": "shared", "to_name": "Old private name", "to_owner": "boris",
+                "source_load_pct": 92, "threshold_pct": 85, "error": "private error", "candidates": ["private"]}
+        guest = {**base, "group": "boris", "client": "guest", "client_name": "Secret laptop",
+                 "status": "applied", "from": "private", "from_name": "Private exit", "from_owner": "boris",
+                 "to": "mine", "to_name": "My exit", "to_owner": "anna"}
+        moved = {**base, "client": "moved", "from": None, "from_owner": None}
+        unrelated = {**guest, "to": "shared", "to_owner": "boris"}
+        engine = Engine(self.store)
+        engine.balance_journal.append([base, guest, moved, unrelated], now)
+        with (mock.patch.object(state, "engine", engine),
+              mock.patch.object(state.store, "snapshot", return_value=st)):
+            recent = state._balance_overview(st, "anna")["recent"]
+            self.assertEqual(state._balance_overview(st, None)["recent"], [unrelated, moved, guest, base])
+            self.assertEqual(state.balance_history(SimpleNamespace(account="anna"), "1", "0")["rows"], recent)
+            self.assertEqual(state.balance_history(SimpleNamespace(), "1", "0")["rows"], [unrelated, moved, guest, base])
+        self.assertEqual(recent, [
+            {"at": now, "status": "applied", "reason": "sustained_load", "from": True, "to": True,
+             "to_name": "My exit", "to_scope": "own"},
+            {"at": now, "status": "failed", "reason": "sustained_load", "client": "own", "client_name": "My phone",
+             "from": True, "from_name": "My exit", "from_scope": "own",
+             "to": True, "to_name": "Public exit", "to_scope": "pool",
+             "source_load_pct": 92, "threshold_pct": 85},
+        ])
 
     def test_group_client_traffic_does_not_disclose_other_groups_exit_ids(self):
         def seed(st):
@@ -466,11 +502,14 @@ class GroupAccountTest(unittest.TestCase):
         self.assertEqual(group["shared_exit_name"], "Shared exit")
         self.assertTrue(group["shared_pool"])
         self.assertEqual(group["pool_traffic"], ["Shared exit"])
+        self.assertEqual(group["active_exits"], [
+            {"name": "My exit", "scope": "own"}, {"name": "Shared exit", "scope": "pool"},
+        ])
         self.assertEqual(group["traffic"]["by_out"], {"mine": [10, 5]})
         self.assertEqual(group["traffic"]["month_rx"], 30)
         self.assertEqual(group["exit_traffic"], [
-            {"name": "Shared exit", "month_rx": 20, "month_tx": 1},
-            {"name": "My exit", "month_rx": 10, "month_tx": 5},
+            {"name": "Shared exit", "scope": "pool", "month_rx": 20, "month_tx": 1},
+            {"name": "My exit", "scope": "own", "month_rx": 10, "month_tx": 5},
             {"direct": True, "month_rx": 0, "month_tx": 4},
         ])
         self.assertNotIn("foreign", str(group))
@@ -507,7 +546,8 @@ class GroupAccountTest(unittest.TestCase):
 
     def test_only_explicit_group_routes_are_enabled(self):
         expected = {
-            "session": {"get_state", "logout", "totp_setup", "totp_enable", "totp_disable", "get_cps", "add_upstream"},
+            "session": {"get_state", "logout", "totp_setup", "totp_enable", "totp_disable", "get_cps", "add_upstream",
+                        "balance_history"},
             "create-client": {"add_user"},
             "client": {"put_limits", "create_share", "renew_share", "delete_share", "put_client", "put_client_cps",
                        "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns",
@@ -874,6 +914,41 @@ class SharedPoolTest(unittest.TestCase):
         self.assertEqual(set(pool.plan(exits, owners, stats, .85, 20).values()), {"c"})
         exits[0]["quality"] = "stable"
         self.assertIn("a", pool.plan(exits, owners, stats, .85, 30).values())
+
+    def test_solo_active_client_hitting_capacity_stays_on_its_exit(self):
+        pool, stats = balance.GroupBalancer(), balance.Balancer()
+        home, reserve = self.member("home", "anna"), self.member("reserve", "boris")
+        owners = {"active": "anna", "idle": "anna"}
+        pool.assign = {"active": "home", "idle": "home"}
+        stats.exit_rate = {"home": [0, 12_500_000]}
+        stats.client_rate = {("active", "home"): [0, 12_500_000]}
+        for now in (0, balance.SUSTAIN, balance.SUSTAIN + balance.STEP):
+            self.assertEqual(pool.plan([home, reserve], owners, stats, .85, now)["active"], "home")
+            self.assertNotIn("active", pool.decisions)
+        home["quality"] = "slow"
+        self.assertEqual(pool.plan([home, reserve], owners, stats, .85, 400)["active"], "home")
+        fresh = balance.GroupBalancer()
+        self.assertEqual(fresh.plan([home, reserve], {"active": "anna"}, stats, .85, 0), {"active": "home"})
+        self.assertEqual(pool.plan([reserve], owners, stats, .85, 500)["active"], "reserve")
+        self.assertEqual(pool.decisions["active"]["reason"], "unavailable")
+
+    def test_overload_move_requires_material_improvement_and_keeps_cooldown(self):
+        pool, stats = balance.GroupBalancer(), balance.Balancer()
+        home, reserve = self.member("home", "anna"), self.member("reserve", "boris")
+        owners = {"a": "anna", "b": "anna"}
+        pool.assign = {"a": "home", "b": "home"}
+        stats.exit_rate = {"home": [0, 12_000_000], "reserve": [0, 9_000_000]}
+        stats.client_rate = {("a", "home"): [0, 1_500_000], ("b", "home"): [0, 10_500_000]}
+        for now in (0, balance.SUSTAIN, balance.SUSTAIN + 10):
+            self.assertEqual(pool.plan([home, reserve], owners, stats, .85, now), {"a": "home", "b": "home"})
+        stats.exit_rate["reserve"] = [0, 2_500_000]
+        stats.client_rate = {("a", "home"): [0, 4_000_000], ("b", "home"): [0, 8_000_000]}
+        moved = pool.plan([home, reserve], owners, stats, .85, 150)
+        self.assertEqual(sorted(moved.values()), ["home", "reserve"])
+        decision, = pool.decisions.values()
+        self.assertEqual(decision["reason"], "sustained_load")
+        self.assertEqual(decision["active_on_source"], 2)
+        self.assertEqual(pool.plan([home, reserve], owners, stats, .85, 151), moved)
 
     def test_spills_new_clients_and_moves_borrowed_traffic_first_after_sustained_load(self):
         pool, stats = balance.GroupBalancer(), balance.Balancer()

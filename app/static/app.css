@@ -57,6 +57,8 @@ h3 { font-size: 1rem; font-weight: 600; margin: 0; }
 .mono { font-family: var(--mono); font-size: .86em; }
 .err { color: var(--bad); margin: 0; }
 .nowrap { white-space: nowrap; }
+.transfer-down { color: var(--l1); }
+.transfer-up { color: var(--l2); }
 
 /* ---------- brand ---------- */
 .brand { display: flex; align-items: center; gap: 10px; font-weight: 700; font-size: 1.05rem; letter-spacing: -.01em; }
@@ -272,19 +274,17 @@ textarea.short { min-height: 64px; }
   .ov-grid { grid-template-columns: minmax(0, 1fr); grid-template-areas: "h1" "c1" "h2" "c2"; }
   .ov-c1 { margin-bottom: 24px; }
 }
-.speed-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); gap: 16px; }
+.speed-layout { display: grid; grid-template-columns: minmax(0, 1.65fr) minmax(0, 1fr); align-items: start; gap: 16px; }
 .speed-head, .speed-reading, .speed-times { display: flex; justify-content: space-between; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
 .speed-legend { display: flex; gap: 12px; flex-wrap: wrap; }
-.speed-legend span::before { content: ""; display: inline-block; width: 8px; height: 8px; border-radius: 2px;
-  margin-inline-end: 5px; background: var(--l1); }
-.speed-legend span + span::before { background: var(--l2); }
 .speed-reading { margin-top: 12px; }
 .speed-scale { margin-top: 10px; }
 .speed-plot { position: relative; }
 .speed-plot canvas { display: block; width: 100%; height: 148px; cursor: crosshair; }
 .speed-tooltip { position: absolute; z-index: 1; top: 10px; display: grid; gap: 3px; padding: 6px 9px;
   background: var(--surface-2); border: 1px solid var(--rule-strong); border-radius: 6px;
-  box-shadow: var(--shadow); color: var(--ink); font-size: .82rem; pointer-events: none; }
+  box-shadow: var(--shadow); color: var(--ink); font-size: .82rem; pointer-events: none;
+  max-width: calc(100% - 8px); overflow-wrap: anywhere; }
 .speed-times { margin-top: 4px; }
 .speed-empty { display: grid; place-items: center; min-height: 132px; text-align: center; padding: 8px; }
 .speed-ranked { list-style: none; margin: 8px 0 0; padding: 0; }
@@ -296,6 +296,11 @@ textarea.short { min-height: 64px; }
 .speed-ranked li > span { font-size: .85rem; text-align: end; font-weight: 550; }
 .speed-daily { margin: 0 0 16px; }
 .speed-daily .speed-plot canvas { height: 116px; }
+.balance-client { background: none; border: 0; padding: 0; color: var(--primary); cursor: pointer; text-align: start; font-weight: 550; }
+.balance-client:hover { text-decoration: underline; }
+.balance-exits .balance-count { font-weight: 550; }
+.balance-export select { width: auto; }
+.balance-diagnostic { margin-bottom: 14px; }
 @media (max-width: 800px) {
   .speed-layout { grid-template-columns: minmax(0, 1fr); }
 }
@@ -315,9 +320,10 @@ textarea.short { min-height: 64px; }
 .dot.bad { background: var(--bad); }
 .state { display: inline-block; font-size: .88rem; }
 .state > .dot { margin-inline-end: 7px; }
-/* скорость клиента сейчас — под «В сети» в списке клиентов (пусто — места не занимает) */
-.cl-speed { display: block; margin-top: 2px; white-space: nowrap; }
-.cl-speed:empty { display: none; }
+.cl-speed {
+  display: block; margin-top: 2px; font-variant-numeric: tabular-nums;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
 .state-bad { cursor: pointer; }
 .state-bad b { color: var(--bad); }
 
@@ -331,8 +337,21 @@ textarea.short { min-height: 64px; }
 .table .client-group-head th { background: var(--surface-2); border-top: 1px solid var(--rule); color: var(--ink); font-weight: 600; }
 .client-group-count { color: var(--muted); font-weight: 400; margin-inline-start: 8px; }
 .client-name { font-weight: 550; }
+#cl-rows .client-traffic { text-align: end; }
+#cl-rows .client-traffic .meter { max-inline-size: 8rem; margin-inline-start: auto; }
+@media (min-width: 761px) {
+  #cl-rows { table-layout: fixed; }
+  #cl-rows .client-col-name { width: 26%; }
+  #cl-rows .client-col-activity { width: 14rem; }
+  #cl-rows .client-col-traffic { width: 20%; }
+  #cl-rows :is(th, td) { padding-inline: 16px; }
+}
 .client-route { overflow-wrap: anywhere; }
-.client-route > bdi { font-weight: 600; }
+.client-route-name { font-weight: 600; }
+.exit-name { display: inline-flex; gap: 5px; align-items: baseline; max-inline-size: 100%; }
+.exit-scope { width: .94em; height: .94em; flex: none; align-self: center; }
+.exit-scope.own { color: var(--ok); }
+.exit-scope.pool { color: var(--primary); }
 .m-label { display: none; }   /* подпись ячейки — только в карточках на телефоне */
 .pool-table td:first-child { overflow-wrap: anywhere; }
 .pool-exit-name { display: inline-flex; align-items: center; gap: 4px; }
@@ -366,12 +385,28 @@ textarea.short { min-height: 64px; }
   .table.responsive td[data-m="sub"] { font-size: .85rem; color: var(--muted); }
   /* трафик клиента за месяц — справа, под выходом, на одной строке с активностью */
   .table.responsive td[data-m="month"] { grid-column: 2; grid-row: 3; justify-self: end; text-align: end; font-size: .85rem; }
+  #cl-rows colgroup { display: none; }
+  #cl-rows tr[data-pk] { grid-template-columns: minmax(0, 1fr) minmax(0, 52%); gap: 8px 12px; }
+  #cl-rows .client-activity { grid-area: 1 / 2; align-self: start; text-align: end; }
+  #cl-rows .cl-speed { margin: 0; font-size: .75rem; }
+  #cl-rows td.client-route { grid-area: 2 / 1; place-self: start; max-width: 100%; text-align: start; }
+  #cl-rows td.client-traffic { grid-area: 2 / 2; align-self: start; max-inline-size: 100%; }
+  #cl-rows .client-traffic-value { color: var(--ink); font-weight: 550; }
+  #cl-rows .client-traffic .m-label { display: block; font-size: .78rem; }
   .table.responsive .m-label { display: inline; }
   /* «Напрямую вместо X» не сжимает имя клиента до пары букв: подпись переносится под выход */
   .table.responsive td[data-m="right"] { max-width: 48vw; }
   .table.responsive td[data-m="right"] .line.fallback { flex-wrap: wrap; white-space: normal; row-gap: 0; }
   .pool-table.responsive tr { grid-template-columns: minmax(0, 1fr); }
+  .balance-exits.responsive tr { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .balance-exits :is(td:first-child, .balance-load, .balance-guest-today) { grid-column: 1 / -1; }
+  .balance-journal-table td:first-child { grid-column: 2; grid-row: 1; text-align: end; }
+  .balance-journal-table td:nth-child(2) { grid-column: 1; grid-row: 1; }
+  .balance-journal-table td:nth-child(3) { grid-column: 1 / -1; }
+  .balance-journal-table td:last-child { text-align: end; }
 }
+.balance-journal-table td { overflow-wrap: anywhere; }
+.balance-journal-table.responsive td.warn-text { color: var(--warn); }
 
 /* ---------- exits ---------- */
 .exit { display: grid; grid-template-columns: 6px minmax(0, 1fr); border-radius: var(--r); overflow: hidden; margin-bottom: 12px; }
@@ -387,6 +422,7 @@ textarea.short { min-height: 64px; }
   padding-block: 9px; border-bottom: 1px solid var(--rule); }
 .client-stat-list dt { min-width: 0; overflow-wrap: anywhere; }
 .client-stat-list dd { margin: 0; font-weight: 550; font-variant-numeric: tabular-nums; }
+.sample-exits { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .by-exit > span { display: block; font-size: .8rem; color: var(--muted); }
 .by-exit > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 10px; }
 .by-exit > div > b { font-weight: 500; margin-inline-start: auto; }
@@ -475,6 +511,9 @@ select.rule-pos:hover, select.rule-pos:focus { color: var(--ink); border-color: 
 /* в шапке раздела поиск, сортировка и кнопка — одной строкой; переносится вся группа целиком */
 .section-head > .add-row { flex-wrap: nowrap; }
 .add-row .btn { flex: none; white-space: nowrap; }
+.client-head { display: grid; grid-template-columns: minmax(0, 1fr) minmax(12rem, 20rem) max-content; gap: 10px 8px; }
+.client-head #client-search { grid-column: 2; inline-size: 100%; min-inline-size: 0; }
+.client-head #add-client { grid-area: 1 / 3; justify-self: end; }
 /* «+ Добавить правило» и «Применить для …» — строкой под заголовком «Общих правил», с начала строки на всех языках */
 .rules-add { margin-bottom: 12px; }
 /* на телефоне — два ровных столбца во всю ширину; длинная подпись переносится внутри кнопки, кнопки ряда одной высоты */
@@ -482,8 +521,17 @@ select.rule-pos:hover, select.rule-pos:focus { color: var(--ink); border-color: 
   .rules-add { display: grid; grid-template-columns: 1fr 1fr; }
   .rules-add .btn { white-space: normal; text-align: center; }
 }
-.soon-bar { margin: -2px 0 12px; }
+.client-filters { display: flex; flex-wrap: wrap; gap: 6px; grid-column: 1 / -1; }
+#client-online { white-space: nowrap; }
 .btn[aria-pressed="true"] { border-color: var(--warn); background: color-mix(in srgb, var(--warn) 12%, var(--surface)); }
+#client-online[aria-pressed="true"] { border-color: var(--ok); background: color-mix(in srgb, var(--ok) 13%, var(--surface)); }
+@media (max-width: 760px) {
+  .client-head { grid-template-columns: max-content minmax(0, 1fr); }
+  .client-head .client-heading, .client-head #client-search { grid-column: 1 / -1; }
+  .client-head #add-client { grid-area: auto / 1; place-self: start; }
+  .client-head .client-filters { grid-column: 2; justify-content: flex-end; align-self: start; }
+  .client-head .client-filters .btn { min-block-size: 36px; max-inline-size: 100%; }
+}
 @media (max-width: 560px) { .section-head > .add-row { flex-wrap: wrap; } }
 
 /* ---------- events ---------- */
@@ -504,6 +552,7 @@ dialog {
   width: min(640px, calc(100vw - 24px)); max-height: calc(100dvh - 24px); box-shadow: 0 24px 60px rgba(0,0,0,.3);
 }
 dialog::backdrop { background: rgba(18, 23, 29, .45); }
+dialog:has(#balance-history-rows) { width: min(940px, calc(100vw - 24px)); }
 .modal-head { display: flex; justify-content: space-between; align-items: center; padding: 16px 20px; border-bottom: 1px solid var(--rule); position: sticky; top: 0; background: var(--surface); z-index: 2; }
 /* длинное имя без пробелов переносится, а не выталкивает крестик за край окна */
 .modal-head h2 { min-width: 0; overflow-wrap: anywhere; }

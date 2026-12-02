@@ -212,13 +212,21 @@ function ruleOutChip(r) {
   const names = ids.map((id) => { const u = upstreamById(id); return u ? `<bdi>${esc(u.name)}</bdi>` : ""; }).filter(Boolean);
   return `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
 }
+function exitNameHtml(name, scope) {
+  if (!scope) return `<bdi>${esc(name)}</bdi>`;
+  const label = esc(t("out.scope_" + scope));
+  const shape = scope === "own" ? `<path d="m3 11 9-7 9 7M5 10v10h14V10M10 20v-6h4v6"/>`
+    : `<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>`;
+  return `<span class="exit-name"><svg class="exit-scope ${scope}" viewBox="0 0 24 24" role="img" aria-label="${label}"
+    fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><title>${label}</title>${shape}</svg><bdi>${esc(name)}</bdi></span>`;
+}
 function outChip(v, extra = "") {
   if (v === "direct") return `<span class="line direct">${esc(t("out.direct"))}${extra}</span>`;
   if (v === "block") return `<span class="line block">${esc(t("out.block"))}${extra}</span>`;
   if (typeof v === "string" && v.startsWith("up:")) {
     const u = upstreamById(v.slice(3));
     if (!u) return `<span class="line block">${esc(t("out.deleted"))}</span>`;
-    return `<span class="line" style="--c:${lineVar(u)}" title="${esc(u.name)}"><bdi>${esc(u.name)}</bdi>${extra}</span>`;
+    return `<span class="line" style="--c:${lineVar(u)}" title="${esc(u.name)}">${exitNameHtml(u.name, groupAdmin() ? "own" : null)}${extra}</span>`;
   }
   return `<span class="line">${esc(v)}</span>`;
 }
@@ -244,27 +252,28 @@ function outOptions(selected, { inherit = null, exclude = null } = {}) {
 function balOn() { return !!(S.routing.balance && S.routing.balance.on); }
 function balMembers() { return (S.balance && S.balance.members) || []; }
 /** байт/с → Мбит/с для показа */
-function fmtMbps(bps) {
+function fmtMbps(bps, useGrouping) {
   const m = (bps || 0) * 8 / 1e6;
-  return numFmt({ maximumSignificantDigits: m < 10 ? 2 : 3 }).format(m < 0.01 ? 0 : m);
+  return numFmt({ maximumSignificantDigits: m < 10 ? 2 : 3, useGrouping }).format(m < 0.01 ? 0 : m);
 }
-/** части «↓ 12» «↑ 3» — каждая без переноса, числа слева направо (в fa тоже); единица — на языке интерфейса */
-const mbpsHtml = (parts, withUnit = true) => parts.map((x) => `<bdi dir="ltr" class="nowrap">${esc(x)}</bdi>`).join(" ") +
+function transferHtml(down, up) {
+  const metric = (value, dir, arrow) => value == null ? "" :
+    `<bdi dir="ltr" class="nowrap"><span class="transfer-${dir}">${arrow}</span> ${esc(value)}</bdi>`;
+  return [metric(down, "down", "↓"), metric(up, "up", "↑")].filter(Boolean).join(" ");
+}
+const mbpsHtml = (down, up, withUnit = true) => transferHtml(down, up) +
   (withUnit ? ` <span class="nowrap">${esc(t("u.mbps"))}</span>` : "");
 /** ограничение скорости (Мбит/с) «↓ 80 ↑ 20 Мбит/с» (HTML); пусто — ничего не задано */
 function rateHtml(down, up, withUnit = true) {
-  const parts = [];
-  if (down) parts.push("↓ " + fmtNum(down));
-  if (up) parts.push("↑ " + fmtNum(up));
-  if (!parts.length) return "";
-  const rates = mbpsHtml(parts, withUnit);
+  if (!down && !up) return "";
+  const rates = mbpsHtml(down ? fmtNum(down) : null, up ? fmtNum(up) : null, withUnit);
   return withUnit ? rates : `<span title="${esc(t("ex.rate_units"))}">${rates}</span>`;
 }
 /** скорость выхода сейчас (HTML); при ограничении — «12 / 80» */
 function speedHtml(u, withLimit = true) {
   const sp = u.speed || [0, 0];
   const part = (v, cap) => fmtMbps(v) + (withLimit && cap ? " / " + fmtNum(cap) : "");
-  return mbpsHtml([`↓ ${part(sp[1], u.rate_down)}`, `↑ ${part(sp[0], u.rate_up)}`]);
+  return mbpsHtml(part(sp[1], u.rate_down), part(sp[0], u.rate_up));
 }
 function shapingNotice() {
   const s = S.shaping;
@@ -414,6 +423,7 @@ function showLogin() {
   clearTimeout(pollTimer);
   closeModal();
   S = pendingS = routingDraft = SRV = srvDraft = null;
+  clientOnline = false;
   stateShown = ++stateSeq;
   Object.keys(probes).forEach((key) => { delete probes[key]; });
   $("#main").replaceChildren();
@@ -500,7 +510,10 @@ async function refresh(auto = false) {
     // фоновый опрос шлёт отпечаток прошлого ответа: ничего не изменилось — сервер отвечает коротко, и
     // вкладка не перерисовывается (обновляются только время, процессор и память в шапке)
     const tagged = auto && S && S.tag;
-    const data = await api("GET", "state", undefined, STATE_TIMEOUT_MS, tagged ? { "X-State-Tag": S.tag } : null);
+    const dayStart = new Date();
+    dayStart.setHours(0, 0, 0, 0);
+    const headers = { "X-AWGR-Day-Start": String(dayStart.getTime() / 1000), ...(tagged ? { "X-State-Tag": S.tag } : {}) };
+    const data = await api("GET", "state", undefined, STATE_TIMEOUT_MS, headers);
     if (seq < stateShown) return;
     stateShown = seq;
     pollFails = 0;
@@ -536,7 +549,10 @@ async function refresh(auto = false) {
   if (!groupAdmin() && followUpdate()) return;
   renderStatus();
   if (same) {
-    if (tab === "clients") fillSpeeds();
+    if (tab === "clients") {
+      if (!anyModal() && S.now >= (clientsShown?.nextOfflineAt ?? Infinity)) render();
+      else fillSpeeds();
+    }
     if (tab === "overview" && !anyModal()) fillSpeedChart();
     return;
   }

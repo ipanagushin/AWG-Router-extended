@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 import time
 
 from .. import (awgconf, balance, checks, config, countries, hostnet, limits, lists, notify,
@@ -54,6 +55,19 @@ def _counts(plan: dict) -> dict[str, int]:
     return out
 
 
+def _pool_exit_status(st: dict, u: dict, skip) -> str:
+    health = engine.health.get(u["id"], {})
+    quality = health.get("group_quality")
+    if engine._group_exit_available(st, u, skip):
+        return "slow" if quality == "slow" else "available"
+    if u.get("enabled", True) and quality != "unreachable" and (
+        quality == "checking" or health.get("state") == "connecting"
+        or health.get("healthy") and u.get("owner") and not u.get("verified")
+    ):
+        return "checking"
+    return "unavailable"
+
+
 def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
     """Ровно те поля пула, которые нужны администратору группы."""
     keys = {pk for pk, owner in st.get("client_owners", {}).items() if owner == account}
@@ -74,20 +88,12 @@ def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
         ):
             continue
         health = engine.health.get(uid, {})
-        quality = health.get("group_quality")
-        if engine._group_exit_available(st, u, skip):
-            status = "slow" if quality == "slow" else "available"
-        elif u.get("enabled", True) and quality != "unreachable" and (
-            quality == "checking" or health.get("state") == "connecting"
-            or health.get("healthy") and u.get("owner") and not u.get("verified")
-        ):
-            status = "checking"
-        else:
-            status = "unavailable"
+        status = _pool_exit_status(st, u, skip)
         quota = u.get("quota")
         active = active_by_exit.get(uid, set())
         active_in_pool.update(active)
-        rows.append({"name": u["name"], "status": status, "rate_down": u.get("rate_down"),
+        rows.append({"name": u["name"], "scope": "own" if u.get("owner") == account else "pool",
+                     "status": status, "rate_down": u.get("rate_down"),
                      "rate_up": u.get("rate_up"), "quota": quota,
                      "latency_ms": health.get("group_latency_ms") if u.get("enabled", True) else None,
                      "active_clients": len(active) if accounting else None,
@@ -96,6 +102,119 @@ def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
                      if accounting and status in ("available", "slow") else None})
     return rows, len(active_in_pool) if accounting else None
 
+
+def _group_journal_row(event: dict, account: str, owners: dict, exits: dict, skipped: set) -> dict | None:
+    pk = event.get("client")
+    own_client = event.get("group") == account and owners.get(pk) == account
+    own_exits = {side for side in ("from", "to") if event.get(side + "_owner") == account
+                 and exits.get(event.get(side), {}).get("owner") == account}
+    if not own_client and not own_exits:
+        return None
+
+    row = {key: event.get(key) for key in ("at", "reason", "status")}
+    if own_client:
+        row.update(client=pk, client_name=event.get("client_name"))
+    for side in ("from", "to"):
+        uid = event.get(side)
+        row[side] = bool(uid)
+        u = exits.get(uid)
+        if side in own_exits:
+            row[side + "_name"] = event.get(side + "_name") or u["name"]
+            row[side + "_scope"] = "own"
+        elif own_client and u and uid not in skipped and Store.pool_allows(u, pk, account):
+            row[side + "_name"] = u["name"]
+            row[side + "_scope"] = "own" if u.get("owner") == account else "pool"
+    if "from" in own_exits and event.get("source_load_pct") is not None:
+        row.update(source_load_pct=event["source_load_pct"], threshold_pct=event.get("threshold_pct"))
+    return row
+
+
+@app.get("/api/balance-history/{page}/{snapshot}", scope="session")
+def balance_history(req, page, snapshot):
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", page) or not re.fullmatch(r"[0-9]{1,13}", snapshot):
+        bad("err.bad_value")
+    page_number = int(page)
+    now = int(time.time() * 1000)
+    anchor = int(snapshot) or now
+    days, per_page = 7, 10
+    if not 0 <= now - anchor <= days * 86_400_000:
+        bad("err.bad_value")
+    account = auth.request_account(req)
+    if account is not None:
+        st = store.snapshot()
+        exits = {u["id"]: u for u in st["upstreams"]}
+        owners = st.get("client_owners", {})
+        skipped = set((st["routing"].get("balance") or {}).get("skip") or [])
+
+    def project(event):
+        return event if account is None else _group_journal_row(event, account, owners, exits, skipped)
+
+    rows = engine.balance_journal.history(anchor / 1000, days, (page_number - 1) * per_page, per_page + 1, project)
+    return {"rows": rows[:per_page], "more": len(rows) > per_page, "snapshot": anchor}
+
+
+def _balance_overview(st: dict, account: str | None, local_day: int | None = None) -> dict:
+    owners = st.get("client_owners", {})
+    exits = {u["id"]: u for u in st["upstreams"]}
+    skipped = set((st["routing"].get("balance") or {}).get("skip") or [])
+    accounting = engine.acct_state == "ok"
+    own_in_pool = set()
+    pool_routes: dict[str, list[str]] = {}
+    activity: dict[str, list[int]] = {}
+    summary = engine.balance_journal.summary(account, since=local_day)
+    guest_by_exit, recent = engine.balance_journal.exit_activity(account, since=local_day)
+    if accounting:
+        for pk, uids in engine.recent_client_exits.items():
+            owner = owners.get(pk)
+            for uid in set(uids):
+                u = exits.get(uid)
+                if not u:
+                    continue
+                guest = owner != u.get("owner")
+                if guest and owner is not None and (account is None or owner == account) and uid not in skipped \
+                        and Store.pool_allows(u, pk, owner):
+                    own_in_pool.add(pk)
+                    if account is not None:
+                        pool_routes.setdefault(pk, []).append(u["name"])
+                if account is None or u.get("owner") == account:
+                    activity.setdefault(uid, [0, 0])[int(guest)] += 1
+    rows = []
+    for uid, u in exits.items():
+        if account is not None and u.get("owner") != account:
+            continue
+        own, guests = activity.get(uid, [0, 0]) if accounting else (None, None)
+        health = engine.health.get(uid, {})
+        status = _pool_exit_status(st, u, ())
+        rows.append({"name": u["name"], "owner": u.get("owner"), "own": own, "guests": guests, "status": status,
+                     "guest_today": guest_by_exit.get(uid, 0),
+                     "latency_ms": health.get("group_latency_ms") if u.get("enabled", True) else None,
+                     "rate_down": u.get("rate_down"), "rate_up": u.get("rate_up"),
+                     "speed": [round(x) for x in engine.balancer.rate(uid)] if accounting and status in ("available", "slow") else None})
+    out = {"in_pool": len(own_in_pool) if accounting else None, "exits": rows, **summary}
+    if account is not None:
+        out["recent"] = [row for event in engine.balance_journal.recent_for(account)
+                         if (row := _group_journal_row(event, account, owners, exits, skipped)) is not None]
+        names = {c["public_key"]: c.get("name") or c.get("ip") for c in engine.clients if owners.get(c["public_key"]) == account}
+        active = sorted(((pk, routes) for pk, routes in pool_routes.items() if pk in names),
+                        key=lambda item: (names[item[0]] or "").casefold())
+        out["pool_clients"] = [{"key": pk, "name": names[pk], "routes": sorted(set(routes))}
+                               for pk, routes in active[:8]]
+        transitions = []
+        for event in recent:
+            pk = event["client"]
+            if pk not in names:
+                continue
+            route_names = {}
+            for side in ("from", "to"):
+                uid = event[side]
+                u = exits.get(uid)
+                route_names[side] = event.get(side + "_name") if event.get(side + "_owner") == account else (
+                    u["name"] if u and uid not in skipped and Store.pool_allows(u, pk, account) else None)
+            transitions.append({"key": pk, "name": names[pk], "at": event["at"], "reason": event["reason"], **route_names})
+            if len(transitions) == 4:
+                break
+        out["transitions"] = transitions
+    return out
 
 def _state_tag(out: dict) -> str:
     """Отпечаток состояния для опроса браузера: тот же отпечаток — вкладку перерисовывать незачем (тысяча
@@ -112,7 +231,14 @@ def get_state(req):
     короткий ответ {"same": true} со временем, процессором, памятью и скоростью клиентов (без сжатия и разбора
     всего состояния)."""
     account = auth.request_account(req)
-    out = _state_view(account) if account else _state_view()
+    headers = getattr(req, "headers", None)
+    value = headers.get("X-AWGR-Day-Start", "") if headers else ""
+    now = time.time()
+    local_day = int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}", value) else None
+    if local_day is not None and (local_day % 60 or not 0 <= now - local_day < 26 * 3600):
+        local_day = None
+    out = _state_view(account, local_day=local_day) if local_day is not None else (
+        _state_view(account) if account else _state_view())
     last = out["engine"].pop("last_reconcile")
     out["tag"] = _state_tag(out)
     out["engine"]["last_reconcile"] = last
@@ -191,12 +317,12 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
                     exit_traffic.append({"direct": True, **totals})
                 elif u := exits_by_id.get(uid):
                     if uid in own_exits or (uid not in skipped and Store.pool_allows(u, pk, owner)):
-                        exit_traffic.append({"name": u["name"], **totals})
-            pool_traffic = sorted({
-                u["name"] for uid in recent.get(pk, ())
-                if uid not in own_exits and uid not in skipped and (u := exits_by_id.get(uid))
-                and Store.pool_allows(u, pk, owner)
-            })
+                        exit_traffic.append({"name": u["name"], "scope": "own" if uid in own_exits else "pool", **totals})
+            active_exits = [{"name": u["name"], "scope": "own" if uid in own_exits else "pool"}
+                            for uid in set(recent.get(pk, ())) if (u := exits_by_id.get(uid))
+                            and (uid in own_exits or uid not in skipped and Store.pool_allows(u, pk, owner))]
+            active_exits.sort(key=lambda exit: (exit["name"], exit["scope"]))
+            pool_traffic = sorted({exit["name"] for exit in active_exits if exit["scope"] == "pool"})
             if "by_out" in row["traffic"]:
                 row["traffic"] = {**row["traffic"], "by_out": {uid: value for uid, value in by_out.items() if uid in own_exits}}
             row.update(policy={"outbound": "inherit", "rules_mode": "inherit", "rules": [], "note": cp.get("note", "")},
@@ -206,6 +332,7 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
                        shared_exit_name=actual["name"] if shared and actual["id"] not in skipped else None,
                        shared_pool=bool(shared and pol.get("group")),
                        pool_traffic=pool_traffic,
+                       active_exits=active_exits,
                        exit_traffic=sorted(exit_traffic, key=lambda x: -(x["month_rx"] + x["month_tx"])))
             rows.append(row)
             continue
@@ -224,7 +351,7 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
     return rows
 
 
-def _state_view(account: str | None = None) -> dict:
+def _state_view(account: str | None = None, *, local_day: int | None = None) -> dict:
     st = store.snapshot()
     t = engine.target
     hosts = {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st),
@@ -248,6 +375,7 @@ def _state_view(account: str | None = None) -> dict:
                 "engine": {"last_reconcile": engine.last_reconcile}, "phase": engine.phase(),
                 "clients": rows, "bot_invites": bool(bot_name), "upstreams": upstreams,
                 "hosts": hosts, "pool": pool, "pool_active_clients": pool_active,
+                "balance_activity": _balance_overview(st, account, local_day),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
                 "can_create_clients": Store.can_add_client(st, account),
                 "routing": {"default": "block", "rules": []}, "lists": [], "settings": {}}
@@ -289,6 +417,7 @@ def _state_view(account: str | None = None) -> dict:
         "balance": {"members": sorted(bal_members), "new": engine.bal_new},
         "group_balance": {k: group_options.get(k, v) for k, v in balance.GROUP_DEFAULTS.items()},
         "group_balance_ranges": balance.GROUP_RANGES,
+        "balance_activity": _balance_overview(st, None, local_day),
         "shaping": engine.shape_state and {k: v for k, v in engine.shape_state.items() if k != "sig"},
         "direct_traffic": engine.traffic.out_view("direct"),
         "server_traffic": engine.traffic.server_view(),

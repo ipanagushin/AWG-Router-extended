@@ -251,13 +251,67 @@ class RoutesMixin:
             members.append({**self._member(st, u), "owner": u.get("owner"), "quality": quality, "quota_used": quota,
                             "preference": u.get("group_preference")})
         threshold = options.get("group_load", balance.GROUP_DEFAULTS["group_load"]) / 100
-        self.group_bal = self.group_balancer.plan(members, owners, self.balancer, threshold, time.monotonic())
+        self.group_balance_owners = owners
+        self.group_bal = self.group_balancer.plan(members, owners, self.balancer, threshold, time.monotonic(),
+                                                  all_owners=st.get("client_owners", {}))
 
     def _group_exit_available(self, st: dict, u: dict, skip) -> bool:
         uid = u["id"]
         return (uid not in skip and uid in self.rt and (not u.get("owner") or u.get("verified"))
                 and self.health.get(uid, {}).get("group_quality", "stable") in ("stable", "slow")
                 and self.resolve("up:" + uid, st) == u["num"])
+
+    def group_balance_snapshot(self, st: dict, pk: str) -> dict:
+        now = time.monotonic()
+        group = st.get("client_owners", {}).get(pk)
+        planned = self.group_balancer.assign.get(pk)
+        applied = self._group_applied.get(pk)
+        options = st["routing"].get("balance") or {}
+        threshold = options.get("group_load", balance.GROUP_DEFAULTS["group_load"])
+        skip = set(options.get("skip") or [])
+        members, exits = [], []
+        for u in st["upstreams"]:
+            uid = u["id"]
+            health = self.health.get(uid, {})
+            available = self._group_exit_available(st, u, skip)
+            allowed = self._pool_allows(st, u, pk)
+            if available:
+                members.append({"id": uid, "up": shaping.mbit(u.get("rate_up")), "down": shaping.mbit(u.get("rate_down"))})
+            exits.append({"id": uid, "name": u["name"], "owner": u.get("owner"),
+                          "available": available, "allowed": allowed, "excluded": uid in skip,
+                          "latency_ms": health.get("group_latency_ms"), "quality": health.get("group_quality"),
+                          "preference": u.get("group_preference", "normal")})
+        loads = self.balancer.loads(members)
+        for candidate in exits:
+            load = loads.get(candidate["id"])
+            candidate["load_pct"] = round(load * 100, 1) if load is not None else None
+        active_on = {p for (p, uid), rate in self.balancer.client_rate.copy().items()
+                     if uid == planned and max(rate) >= balance.ACTIVE_BPS}
+        sustained = max(0, now - self.group_balancer.overloaded.get(planned, now))
+        client_pause = max(0, balance.CLIENT_PAUSE - (now - self.group_balancer.moved.get(pk, -float("inf"))))
+        pool_pause = max(0, balance.STEP - (now - self.group_balancer.last_move))
+        if pk not in self.group_balance_owners:
+            hold = "not_in_group_balance"
+        elif applied != planned:
+            hold = "awaiting_application"
+        elif not planned:
+            hold = "no_route"
+        elif pk in active_on and len(active_on) == 1 and loads.get(planned, 0) * 100 >= threshold:
+            hold = "only_active_client_on_exit"
+        elif client_pause or pool_pause:
+            hold = "cooldown"
+        elif loads.get(planned, 0) * 100 < threshold:
+            hold = "below_load_threshold"
+        elif sustained < balance.SUSTAIN:
+            hold = "waiting_for_sustained_load"
+        else:
+            hold = "see_candidate_metrics"
+        return {"client": pk, "group": group, "planned_exit": planned, "applied_exit": applied,
+                "observed_exits": self.recent_client_exits.get(pk, []), "hold": hold,
+                "threshold_pct": threshold, "latency_threshold_ms": options.get("group_latency", balance.GROUP_DEFAULTS["group_latency"]),
+                "active_on_exit": len(active_on), "sustained_seconds": round(sustained),
+                "client_cooldown_seconds": round(client_pause), "pool_cooldown_seconds": round(pool_pause),
+                "exits": exits}
 
     def _fixed_exit_available(self, st: dict, uid: str, pk: str | None) -> bool:
         u = Store.upstream(st, uid)

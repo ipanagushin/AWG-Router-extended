@@ -886,6 +886,7 @@ class DemoTarget(Target):
         self.root = os.path.join(config.DATA_DIR, "demo-root")
         self.log: list[str] = []
         self.handshakes: dict[str, float] = {}
+        self.accounting_rates: dict | None = None
         self.born = time.time()
         self._seed()
 
@@ -951,10 +952,15 @@ class DemoTarget(Target):
             if not p.enabled:
                 continue
             age = [40, 300, 15, 4000, 86400 * 3, 0, 25, 9][i % 8]
+            up, down = 40_000 * (i + 1), 300_000 * (i + 1)
+            if self.accounting_rates is not None:
+                links = self.accounting_rates.get(p.allowed_ips.split("/")[0], ())
+                up, down = (sum(r[j] for r in links) for j in (1, 2))
+                age = 25 if up or down else 3600
             hs = int(now - age) if age else 0
             lines.append(f"{p.public_key}\t{p.psk or '(none)'}\t198.51.100.{20 + i}:{40000 + i}\t"
-                         f"{p.allowed_ips}\t{hs}\t{(i + 1) * 98_304_000 + grow * 40_000 * (i + 1)}\t"
-                         f"{(i + 1) * 734_003_200 + grow * 300_000 * (i + 1)}\t0")
+                         f"{p.allowed_ips}\t{hs}\t{(i + 1) * 98_304_000 + grow * up}\t"
+                         f"{(i + 1) * 734_003_200 + grow * down}\t0")
         return "\n".join(lines) + "\n"
 
     def _acct_dump(self) -> str:
@@ -969,10 +975,12 @@ class DemoTarget(Target):
             if not p.enabled:
                 continue
             ip = p.allowed_ips.split("/")[0]
-            for ifn, share in (("eth0", 5), ("awgr1", 3), ("awgr2", 1)):
-                base = (i + 1) * share
-                for name, rate in (("up", 4_000), ("down", 30_000)):
-                    b = base * grow * rate
+            links = (self.accounting_rates.get(ip, ()) if self.accounting_rates is not None else
+                     [(ifn, (i + 1) * share * 4_000, (i + 1) * share * 30_000)
+                      for ifn, share in (("eth0", 5), ("awgr1", 3), ("awgr2", 1))])
+            for ifn, up, down in links:
+                for name, rate in (("up", up), ("down", down)):
+                    b = grow * rate
                     sets[name].append({"elem": {"val": {"concat": [ip, ifn]},
                                                 "counter": {"packets": b // 900, "bytes": b}}})
         for name, elems in sets.items():

@@ -682,7 +682,7 @@ class HintsTest(unittest.TestCase):
         for key in ("cl.quota_hint", "ex.quota_hint"):               # когда начнётся месяц по часам браузера
             lines = [l for l in js.splitlines() if f'"{key}":' in l]
             self.assertEqual(len(lines), 4, key)
-            self.assertTrue(all("{time}" in l and "UTC" in l for l in lines), key)
+            self.assertTrue(all("{time}" in l and "UTC" not in l for l in lines), key)
         self.assertEqual(js.count("ECH"), 4)
 
 

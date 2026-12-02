@@ -4,14 +4,33 @@ from __future__ import annotations
 import ipaddress
 import re
 import socket
+import time
 
 from .. import (awgconf, checks, countries, domains, lists)
+from ..balance_journal import utc_stamp
 from ..checks import bad
 from ..i18n import Msg
 from ..panel import (app, engine, store)
 from ..store import TEXT_KINDS, Store, new_id
+from ..web import Page
 
 # ------------------------------------------------------------------ routing
+@app.get("/api/balance-journal/{kind}/{days}")
+def balance_journal(req, kind, days):
+    if kind not in ("jsonl", "csv") or days not in ("1", "7", "30"):
+        bad("err.not_found", 404)
+    content_type = "application/x-ndjson" if kind == "jsonl" else "text/csv; charset=utf-8"
+    return Page(engine.balance_journal.export(int(days), kind), content_type)
+
+
+@app.get("/api/balance-diagnostic/{pk:path}")
+def balance_diagnostic(req, pk):
+    checks.client_key(pk)
+    if not any(c["public_key"] == pk for c in engine.clients):
+        bad("err.not_found", 404)
+    return {"utc": utc_stamp(time.time()), **engine.group_balance_snapshot(store.snapshot(), pk)}
+
+
 def rule_lists(rules) -> set[str]:
     return {lid for r in rules or [] if isinstance(r, dict) for lid in r.get("lists") or []}
 

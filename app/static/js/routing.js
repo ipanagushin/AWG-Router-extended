@@ -19,7 +19,7 @@ const isDomainList = (id) => (listObj(id) || {}).kind === "domains";
 function ruleTrafficHtml(v) {
   if (!S.rule_traffic || S.rule_traffic.state !== "ok") return "";
   const p = v || [0, 0];
-  return `<span>${esc(t("rt.month"))}</span> <span class="nowrap">↓ ${esc(fmtBytes(p[1]))} ↑ ${esc(fmtBytes(p[0]))}</span>`;
+  return `<span>${esc(t("rt.month"))}</span> ${transferHtml(fmtBytes(p[1]), fmtBytes(p[0]))}`;
 }
 function fillRuleTraffic(root = $("#main")) {
   if (!root) return;
@@ -192,7 +192,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     api("GET", "rule-top/" + encodeURIComponent(r.id)).then((res) => {
       const box = $("#rw-top", m);
       if (!box || !res.top || !res.top.length) return;
-      $(".rw-top-list", box).outerHTML = res.top.map((x) => `<div><span><bdi>${esc(x.name)}</bdi></span><b><span class="nowrap">↓ ${esc(fmtBytes(x.tx))} ↑ ${esc(fmtBytes(x.rx))}</span></b></div>`).join("");
+      $(".rw-top-list", box).outerHTML = res.top.map((x) => `<div><span><bdi>${esc(x.name)}</bdi></span><b>${transferHtml(fmtBytes(x.tx), fmtBytes(x.rx))}</b></div>`).join("");
       box.hidden = false;
     }).catch(() => {});
   }

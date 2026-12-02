@@ -15,7 +15,10 @@ const speedChartResize = new ResizeObserver((entries) => {
 });
 
 function speedLegendHtml() {
-  return `<div class="speed-legend small muted"><span>${esc(t("speed.download"))}</span><span>${esc(t("speed.upload"))}</span></div>`;
+  return `<div class="speed-legend small muted">
+    <span><b class="transfer-down" aria-hidden="true">↓</b> ${esc(t("speed.download"))}</span>
+    <span><b class="transfer-up" aria-hidden="true">↑</b> ${esc(t("speed.upload"))}</span>
+  </div>`;
 }
 
 function renderSpeedPlot(chart) {
@@ -212,10 +215,126 @@ function speedOverview() {
   </section>`;
 }
 
+let balanceExportDays = 7;
+
+function balanceActivityOverview() {
+  const data = S.balance_activity;
+  if (!data) return "";
+  const number = (value) => value == null ? "—" : esc(fmtNum(value));
+  const opened = $(".pool-status-dot[aria-expanded=true]");
+  const rows = data.exits.map((u, index) => `<tr>
+    <td>${poolExitName(u, "overview-exit-" + index, opened)}
+      ${u.owner ? ` <span class="muted small"><bdi>${esc(u.owner)}</bdi></span>` : ""}</td>
+    <td data-m="sub" class="balance-load"><span class="m-label">${esc(t("gj.channel_load"))} </span>${poolLoadHtml(u)}</td>
+    <td data-m="sub" class="balance-count"><span class="m-label">${esc(t("gj.own"))} </span>${number(u.own)}</td>
+    <td data-m="sub" class="balance-count"><span class="m-label">${esc(t("gj.foreign_groups"))} </span>${number(u.guests)}</td>
+    <td data-m="sub" class="balance-count balance-guest-today"><span class="m-label">${esc(t("gj.guest_today_exit"))} </span>${number(u.guest_today)}</td>
+  </tr>`).join("");
+  return `<section class="section">
+    <div class="section-head"><h2>${esc(t("gj.exit_activity"))}</h2>
+      <button class="btn sm" data-goto="exits">${esc(t("tab.exits"))}</button></div>
+    ${rows ? `<div class="panel"><table class="table responsive pool-table balance-exits">
+      <thead><tr><th>${esc(t("ex.name"))}</th><th>${esc(t("gj.channel_load"))}</th>
+        <th>${esc(t("gj.own"))}</th><th>${esc(t("gj.foreign_groups"))}</th>
+        <th title="${esc(t("gj.today_hint"))}">${esc(t("gj.guest_today_exit"))}</th></tr></thead>
+      <tbody>${rows}</tbody></table></div><p class="small muted">${esc(t("gj.exit_hint"))}</p>`
+      : `<div class="panel empty">${esc(t("bal.no_exits"))}</div>`}
+  </section>`;
+}
+
+function balanceJournalOverview() {
+  const group = groupAdmin();
+  const recent = (S.balance_activity?.recent || []).slice(0, 4);
+  return `<section class="section">
+    <div class="section-head"><h2>${esc(t(group ? "gj.my_journal" : "gj.journal"))}</h2>
+      <div class="actions balance-export">
+        <button type="button" id="balance-show-history" class="btn sm">${esc(t("gj.history"))}</button>
+        ${group ? "" : `
+        <select id="balance-export-days" aria-label="${esc(t("gj.period"))}">
+          ${[1, 7, 30].map((days) => `<option value="${days}" ${days === balanceExportDays ? "selected" : ""}>${esc(t("gj.days_" + days))}</option>`).join("")}
+        </select>
+        ${["jsonl", "csv"].map((kind) => `<a class="btn sm" data-balance-format="${kind}" download="balance-journal.${kind}"
+          href="api/balance-journal/${kind}/${balanceExportDays}">${esc(t("gj.download", { format: kind.toUpperCase() }))}</a>`).join("")}`}
+      </div>
+    </div>
+    ${balanceJournalTable(recent)}
+  </section>`;
+}
+
+function balanceJournalTable(rows, showDate = false) {
+  const group = groupAdmin();
+  const date = showDate ? dateFmt({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : null;
+  const exit = (id, name, scope) => exitNameHtml(id ? name || (group ? t("gj.other_exit") : id) : t("gj.no_route"), scope);
+  const client = (e) => {
+    if (!group) return `<bdi>${esc(e.client_name)}</bdi> <span class="muted small"><bdi>${esc(e.group || "")}</bdi></span>`;
+    if (!e.client) return `<span class="muted">${esc(t("gj.guest_client"))}</span>`;
+    return `<button class="balance-client" type="button" data-speed-client="${esc(e.client)}"><bdi>${esc(e.client_name || t("cl.unnamed"))}</bdi></button>`;
+  };
+  return rows.length ? `<div class="panel"><table class="table responsive balance-journal-table">
+      <thead><tr><th>${esc(t("gj.time"))}</th><th>${esc(t("tr.client"))}</th><th>${esc(t("gj.route"))}</th>
+        <th>${esc(t("gj.reason"))}</th><th>${esc(t("gj.result"))}</th></tr></thead>
+      <tbody>${rows.map((e) => `<tr>
+        <td data-m="sub"><time>${esc(date ? date.format(new Date(e.at * 1000)) : fmtTime(e.at))}</time></td>
+        <td>${client(e)}</td>
+        <td data-m="sub">${exit(e.from, e.from_name, e.from_scope)} → ${exit(e.to, e.to_name, e.to_scope)}</td>
+        <td data-m="sub">${esc(t("gj.reason_" + e.reason))}
+          ${e.reason === "sustained_load" && e.source_load_pct != null && e.threshold_pct != null ? `<div class="small muted">${esc(t("gj.load_detail", {
+            load: fmtNum(e.source_load_pct), threshold: fmtNum(e.threshold_pct)
+          }))}</div>` : ""}</td>
+        <td data-m="sub" class="${e.status === "failed" ? "warn-text" : "muted"}">${esc(t("gj." + e.status))}</td>
+      </tr>`).join("")}</tbody></table></div>`
+      : `<div class="panel empty">${esc(t("gj.empty"))}</div>`;
+}
+
+function bindJournalClients(root) {
+  $$("[data-speed-client]", root).forEach((b) => b.onclick = () => editClient(b.dataset.speedClient, "stats"));
+}
+
+function openBalanceHistory() {
+  openModal(t("gj.history"), `<div id="balance-history-rows"></div>`, `
+    <span id="balance-history-status" class="small muted left" role="status"></span>
+    <button class="btn sm" id="balance-history-prev" disabled>${esc(t("gj.history_prev"))}</button>
+    <button class="btn sm" id="balance-history-next" disabled>${esc(t("gj.history_next"))}</button>`);
+  const output = $("#balance-history-rows"), status = $("#balance-history-status");
+  const previous = $("#balance-history-prev"), next = $("#balance-history-next"), dialog = $("#modal");
+  let page = 1, snapshot = 0, more = false;
+  const load = async (target) => {
+    previous.disabled = next.disabled = true;
+    status.textContent = t("ls.loading");
+    try {
+      const data = await api("GET", `balance-history/${target}/${snapshot}`);
+      if (!output.isConnected || !dialog.open) return;
+      page = target;
+      snapshot = data.snapshot;
+      more = data.more;
+      output.innerHTML = balanceJournalTable(data.rows, true);
+      bindJournalClients(output);
+      status.textContent = data.rows.length ? t("gj.history_page", { n: fmtNum(page) }) : "";
+      dialog.scrollTop = 0;
+    } catch (e) {
+      if (!output.isConnected || !dialog.open || e instanceof AuthError) return;
+      if (!snapshot) {
+        output.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn sm" type="button">${esc(t("btn.retry"))}</button>`;
+        $("button", output).onclick = () => load(target);
+      } else {
+        status.textContent = e.message;
+      }
+    } finally {
+      previous.disabled = page === 1;
+      next.disabled = !more;
+    }
+  };
+  previous.onclick = () => load(page - 1);
+  next.onclick = () => load(page + 1);
+  load(1);
+}
+
 /* ================================================================ обзор */
 function viewOverview() {
   const speed = speedOverview();
-  if (groupAdmin()) return speed;
+  const journal = balanceJournalOverview();
+  if (groupAdmin()) return speed + journal;
+  const activity = balanceActivityOverview();
   const counts = {}, assigned = {};
   for (const c of S.clients) {
     counts[c.effective] = (counts[c.effective] || 0) + 1;
@@ -246,7 +365,7 @@ function viewOverview() {
       `<span><bdi>${esc(u.endpoint || "")}</bdi></span>`,
       h.healthy ? `<span>${esc(u.kind === "socks5" ? t("ov.socks_ms", { ms: h.latency_ms ?? "?" }) : t("ov.handshake", { ago: fmtAge(h.handshake_age) }))}</span>` : "",
       acctOn() ? `<span>${esc(t("ex.month"))} ${arrows(u.traffic)}</span>`
-        : h.rx != null && u.enabled ? `<span>↓ ${esc(fmtBytes(h.rx))} ↑ ${esc(fmtBytes(h.tx))}</span>` : "",
+        : h.rx != null && u.enabled ? `<span>${transferHtml(fmtBytes(h.rx), fmtBytes(h.tx))}</span>` : "",
       acctOn() && !dead && (u.rate_down || u.rate_up || Math.max(...(u.speed || [0])) >= 12500) ? `<span>${speedHtml(u)}</span>` : "",
       balOn() && u.balance ? `<span>⚖️ ${esc(t("ex.bal_clients", { n: u.bal_clients }))}</span>` : "",
       dead ? `<span>${esc(na ? t("ov.assigned_now", { n: na }) : t("ov.traffic_goes"))} ${effChip(u.effective)}</span>` : "",
@@ -270,6 +389,8 @@ function viewOverview() {
 
   return `
   ${speed}
+  ${activity}
+  ${journal}
   <div class="ov-grid">
     <div class="section-head ov-head ov-h1"><div><h2>${esc(t("ov.title"))}</h2><p class="muted small">${esc(t("ov.subtitle"))}</p></div>
       <button class="btn" data-goto="exits">${esc(t("ov.add_exit"))}</button></div>
@@ -318,8 +439,14 @@ async function applyCountry(cc, b) {
 
 bind.overview = () => {
   fillSpeedChart();
+  $("#balance-show-history").onclick = openBalanceHistory;
+  const period = $("#balance-export-days");
+  if (period) period.onchange = () => {
+    balanceExportDays = Number(period.value);
+    $$("[data-balance-format]").forEach((a) => { a.href = `api/balance-journal/${a.dataset.balanceFormat}/${balanceExportDays}`; });
+  };
   $$("[data-goto]").forEach((b) => b.onclick = () => { tab = b.dataset.goto; history.replaceState(null, "", "#" + tab); render(); });
-  $$("[data-speed-client]").forEach((b) => b.onclick = () => editClient(b.dataset.speedClient, "stats"));
+  bindJournalClients($("#main"));
   $$("[data-probe]").forEach((b) => b.onclick = () => runProbe(b.dataset.probe, render));
   $$("[data-cp]").forEach((b) => b.onclick = () => applyCountry(b.dataset.cp, b));
 };
