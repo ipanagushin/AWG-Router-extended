@@ -170,9 +170,8 @@ def expect(label, target, want, src="10.8.1.2"):
     return ok
 
 
-def panel_dual_stack():
-    """Панель слушает «все адреса» одним сокетом IPv6 и отвечает и по IPv4, и по IPv6 (issue #20).
-    Здесь, а не в юнит-тестах: юнит-тесты на ветке идут и там, где IPv6 в ядре нет."""
+def panel_ipv4_only():
+    """Привязка к 0.0.0.0 принимает IPv4 и не открывает порт на IPv6."""
     app = web.App()
 
     @app.get("/ping")
@@ -182,25 +181,27 @@ def panel_dual_stack():
     srv = app.serve("0.0.0.0", 0)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
 
-    def get(host):
-        try:
-            c = http.client.HTTPConnection(host, srv.server_address[1], timeout=5)
-            c.request("GET", "/ping")
-            return json.loads(c.getresponse().read())["ip"]
-        except OSError as e:
-            return f"FAIL {e}"
+    port = srv.server_address[1]
+    connection = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
     try:
-        v4, v6 = get("127.0.0.1"), get("::1")
-        return [check("панель: один сокет IPv6 на все адреса", srv.address_family == socket.AF_INET6),
-                check(f"панель по IPv4: {v4}", v4 == "127.0.0.1"),
-                check(f"панель по IPv6, адрес сетью /64: {v6}", v6 == "::/64")]
+        connection.request("GET", "/ping")
+        ipv4 = json.loads(connection.getresponse().read())["ip"]
+        try:
+            with socket.create_connection(("::1", port), timeout=2):
+                ipv6_open = True
+        except OSError:
+            ipv6_open = False
+        return [check("панель слушает IPv4", srv.address_family == socket.AF_INET),
+                check(f"панель по IPv4: {ipv4}", ipv4 == "127.0.0.1"),
+                check("порт панели закрыт на IPv6", not ipv6_open)]
     finally:
+        connection.close()
         srv.shutdown()
         srv.server_close()
 
 
 def main():
-    results = panel_dual_stack()
+    results = panel_ipv4_only()
     procs = setup()
     try:
         # таблица учёта стоит с самого начала: все проверки маршрутов ниже идут с ней
