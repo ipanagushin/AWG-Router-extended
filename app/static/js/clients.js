@@ -57,11 +57,11 @@ function viewClients() {
     <div class="section-head client-head">
       <div class="client-heading"><h2>${esc(t("cl.title"))}</h2>${grouped ? `<p class="muted small">${esc(t("cl.subtitle"))}</p>` : ""}</div>
       ${S.clients.length ? `<input type="search" id="client-search" aria-label="${esc(search)}" placeholder="${esc(search)}">` : ""}
-      <button class="btn primary" id="add-client" ${serverMissing() || !S.target || needsExit ? "disabled" : ""}>${esc(t("cl.add"))}</button>
+      <button class="btn primary" id="add-client" ${needsExit ? `title="${esc(t("err.own_exit_required"))}"` : ""} ${serverMissing() || !S.target || needsExit ? "disabled" : ""}>${esc(t("cl.add"))}</button>
       ${filters}
-    </div>${needsExit ? `<div class="notice">${esc(t("err.own_exit_required"))}</div>` : ""}`;
+    </div>`;
   if (serverMissing()) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p>${groupAdmin() ? "" : `<button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button>`}</div></section>`;
-  if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p>${needsExit ? "" : `<p class="small">${esc(t("cl.empty_hint2"))}</p>`}</div></section>`;
+  if (!S.clients.length) return `<section class="section">${head}<div class="panel empty"><p>${esc(t("cl.empty"))}</p><p class="small">${esc(t(needsExit ? "err.own_exit_required" : "cl.empty_hint2"))}</p></div></section>`;
   const byOwner = new Map();
   const systemGroup = t("cl.system_group");
   let nextOfflineAt = Infinity;
@@ -132,9 +132,10 @@ function clientRow(c, groupLabel, online) {
   const route = clientRoute(c);
   const query = [c.name, c.ip, p.note, groupLabel, route.name, route.preferred?.name].join(" ").toLowerCase();
   const autoOff = c.limits?.auto_off || "";
-  const stopped = autoOff === "exp" ? "cl.tag_expired" : autoOff.startsWith("quota:") ? "cl.tag_quota" : "cl.disabled_tag";
+  const stopped = autoOff === "group_exit" ? "group_exit.client_paused"
+    : autoOff === "exp" ? "cl.tag_expired" : autoOff.startsWith("quota:") ? "cl.tag_quota" : "cl.disabled_tag";
   // Скорость сейчас заполняет fillSpeeds: строка не меняется на каждом опросе.
-  const activity = !c.enabled ? `<span class="muted">${group ? esc(t(stopped)) : "—"}</span>`
+  const activity = !c.enabled ? `<span class="muted">${group || autoOff === "group_exit" ? esc(t(stopped)) : "—"}</span>`
     : `<span class="state"><span class="dot ${online ? "ok" : ""}"></span>${esc(online ? t("cl.online") : fmtAge(age))}</span>`;
   const speed = online ? ` data-speed="${esc(c.public_key)}"` : "";
   return [c.public_key, `<tr class="click ${c.enabled ? "" : "row-off"}" ${online ? "data-online" : ""} ${endingSoon(c) ? 'data-soon="1"' : ""} data-pk="${esc(c.public_key)}" data-q="${esc(query)}">
@@ -462,6 +463,7 @@ function editClient(pk, section = null) {
   const group = groupAdmin();
   let view = section || (c.has_config ? "connect" : group ? "manage" : "route");
   const L = c.limits || {};
+  const heldByGroup = !c.enabled && L.auto_off === "group_exit";
   const fixed = c.fixed_exit || (c.fixed_exit_assigned ? "_" : "");
   const fixedFallback = c.fixed_fallback || (fixed ? "block" : "auto");
   const exits = S.upstreams.filter((u) => (c.fixed_choices || []).includes(u.id));
@@ -527,8 +529,8 @@ function editClient(pk, section = null) {
       </div>
       <p class="small muted" style="margin:-6px 0 14px">${esc(t(c.default_rates ? "acc.rate_hint" : "cl.rate_hint"))}</p>
       <div class="manage-row">
-        <div><b>${esc(t(c.enabled ? "cl.disable" : "cl.enable"))}</b><div class="small muted">${esc(t(c.enabled ? "cl.disable_hint" : "cl.enable_hint"))}</div></div>
-        <button class="btn sm" id="c-toggle">${esc(t(c.enabled ? "cl.disable_btn" : "cl.enable_btn"))}</button>
+        <div><b>${esc(t(heldByGroup ? "group_exit.client_paused" : c.enabled ? "cl.disable" : "cl.enable"))}</b><div class="small muted">${esc(t(heldByGroup ? "group_exit.keep_off_hint" : c.enabled ? "cl.disable_hint" : "cl.enable_hint"))}</div></div>
+        <button class="btn sm" id="c-toggle">${esc(t(heldByGroup ? "group_exit.keep_off" : c.enabled ? "cl.disable_btn" : "cl.enable_btn"))}</button>
       </div>
     </div>
   `, // «Удалить клиента» — внизу окна слева, как «Удалить правило» в окне правила (владелец, 2026-11-20); на узком
@@ -744,8 +746,9 @@ function editClient(pk, section = null) {
   syncClientLinks(S, c);
   $("#c-toggle").onclick = async () => {
     try {
-      await api("PUT", "users/" + encodeURIComponent(pk), { enabled: !c.enabled });
-      closeModal(); toast(t(c.enabled ? "toast.client_disabled" : "toast.client_enabled")); refresh();
+      const enabled = !c.enabled && !heldByGroup;
+      await api("PUT", "users/" + encodeURIComponent(pk), { enabled });
+      closeModal(); toast(t(enabled ? "toast.client_enabled" : "toast.client_disabled")); refresh();
     } catch (e) { toast(e.message, true); }
   };
   $("#c-delete").onclick = async () => {

@@ -2,7 +2,8 @@
 
 Поля: expires — время окончания (unix) или None; quota — лимит в байтах или None;
 period — "month" (календарный месяц, UTC) или "total"; auto_off — почему панель сама
-отключила клиента: "exp" (истёк срок) или "quota:<месяц|total>" (исчерпан лимит);
+отключила клиента: "exp" (истёк срок), "quota:<месяц|total>" (исчерпан лимит)
+или "group_exit" (истёк льготный период группы без своего выхода);
 exp_done / quota_done — чтобы не отключать повторно, если клиента включили вручную;
 exp_warned / quota_warned — предупреждение заранее (за WARN_DAYS дней, при WARN_SHARE лимита)
 уже было: срок (unix) / месяц или "total".
@@ -13,6 +14,7 @@ import logging
 import math
 import time
 
+from . import group_access
 from .i18n import Msg
 from .traffic import month_key
 
@@ -95,6 +97,8 @@ def enforce(engine, now: float | None = None) -> None:
         expired = bool(exp) and now >= exp
         period = L.get("period") or "month"
         ao = L.get("auto_off")
+        if ao == group_access.AUTO_OFF:
+            continue
         if ao and c["enabled"]:
             p["auto_off"] = None            # клиента включили вручную
             ao = None
@@ -116,11 +120,13 @@ def enforce(engine, now: float | None = None) -> None:
                                      days=max(1, math.ceil((exp - now) / 86400))))
         q = L.get("quota")
         key = mk if period == "month" else "total"
+        used = engine.traffic.used(pk, period) if q and not expired else 0
+        over_quota = q and not expired and used >= q
         if q and not expired and c["enabled"] and L.get("quota_warned") != key \
-                and q * WARN_SHARE <= engine.traffic.used(pk, period) < q:
+                and q * WARN_SHARE <= used < q:
             p["quota_warned"] = key
             engine.event("warn", Msg("ev.client_quota_warn", name=_name(c), pk=pk, gb=round(q / GB, 2)))
-        if q and not expired and engine.traffic.used(pk, period) >= q and L.get("quota_done") != key:
+        if over_quota and L.get("quota_done") != key:
             cur = _current(engine, pk)
             if not c["enabled"]:
                 p["quota_done"] = key
@@ -130,15 +136,16 @@ def enforce(engine, now: float | None = None) -> None:
                 batch.then(pk, False, mark(pk, ("warn", Msg("ev.client_quota", name=_name(c), pk=pk,
                                                             gb=round(q / GB, 2))),
                                            quota_done=key, auto_off="quota:" + key))
-        if ao and ao.startswith("quota:") and ao != "quota:" + key and period == "month" \
-                and not expired and not c["enabled"]:
-            batch.then(pk, True, mark(pk, ("info", Msg("ev.client_quota_reset", name=_name(c), pk=pk)),
-                                      auto_off=None))
-        # Срок продлили или лимит подняли в тот момент, когда проход отключал клиента: сохранение лимитов
-        # включает такого клиента само, но отметки «отключён по сроку» тогда ещё не было. Включаем здесь.
-        elif not c["enabled"] and not expired and (
-                ao == "exp" or (ao == "quota:" + key and (not q or engine.traffic.used(pk, period) < q))):
-            batch.then(pk, True, mark(pk, auto_off=None))
+        may_restore = not ao or not group_access.suspended(st, st.get("client_owners", {}).get(pk), now)
+        if may_restore and ao and not expired and not c["enabled"]:
+            quota_marker = "quota:" + key
+            if over_quota and (ao == "exp" or ao.startswith("quota:")):
+                p["auto_off"] = quota_marker
+            elif ao.startswith("quota:") and ao != quota_marker and period == "month":
+                batch.then(pk, True, mark(pk, ("info", Msg("ev.client_quota_reset", name=_name(c), pk=pk)),
+                                          auto_off=None))
+            elif ao in ("exp", quota_marker):
+                batch.then(pk, True, mark(pk, auto_off=None))
         if p:
             patches.setdefault(pk, {}).update(p)
     batch.run(engine)

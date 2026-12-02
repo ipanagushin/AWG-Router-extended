@@ -330,6 +330,36 @@ function openBalanceHistory() {
 }
 
 /* ================================================================ обзор */
+function groupExitOverview() {
+  const warnings = S.group_exit_warnings || [];
+  if (!warnings.length) return "";
+  const rows = warnings.map((row) => `<tr>
+    <td><button class="balance-client" type="button" data-exit-account="${esc(row.username)}"><bdi>${esc(row.username)}</bdi></button></td>
+    <td data-m="sub">${esc(t("group_exit." + row.reason))}</td>
+    <td data-m="sub" class="group-exit-time">
+      ${row.suspended ? `<b class="err">${esc(t("group_exit.timer_due"))}</b>` : `<b data-group-exit-timer="${esc(row.deadline)}"></b>`}
+      <div class="small muted">${esc(fmtDeadline(row.deadline))}</div>
+    </td></tr>`).join("");
+  return `<section class="section">
+    <div class="section-head"><h2>${esc(t("group_exit.overview"))}</h2></div>
+    <div class="panel"><table class="table responsive group-exit-table">
+      <thead><tr><th>${esc(t("acc.username"))}</th><th>${esc(t("gj.reason"))}</th><th>${esc(t("group_exit.timer"))}</th></tr></thead>
+      <tbody>${rows}</tbody></table></div>
+    </section>`;
+}
+
+function fillGroupExitTimers() {
+  for (const el of $$("[data-group-exit-timer]")) {
+    const mins = Math.ceil((Number(el.dataset.groupExitTimer) - S.now) / 60);
+    const format = (n, unit) => numFmt({ style: "unit", unit, unitDisplay: "short" }).format(n);
+    const days = Math.floor(mins / 1440), hours = Math.floor(mins / 60) % 24;
+    const text = mins <= 0 ? t("group_exit.timer_due")
+      : days ? [format(days, "day"), hours && format(hours, "hour")].filter(Boolean).join(" ")
+        : [hours && format(hours, "hour"), mins % 60 && format(mins % 60, "minute")].filter(Boolean).join(" ");
+    if (el.textContent !== text) el.textContent = text;
+  }
+}
+
 function viewOverview() {
   const speed = speedOverview();
   const journal = balanceJournalOverview();
@@ -388,6 +418,7 @@ function viewOverview() {
     : `<p class="muted small">${esc(t("ov.log_empty"))}</p>`;
 
   return `
+  ${groupExitOverview()}
   ${speed}
   ${activity}
   ${journal}
@@ -439,6 +470,11 @@ async function applyCountry(cc, b) {
 
 bind.overview = () => {
   fillSpeedChart();
+  fillGroupExitTimers();
+  $$("[data-exit-account]").forEach((button) => button.onclick = () => {
+    const account = S.accounts.find((entry) => entry.username === button.dataset.exitAccount);
+    if (account) showAccountForm(account);
+  });
   $("#balance-show-history").onclick = openBalanceHistory;
   const period = $("#balance-export-days");
   if (period) period.onchange = () => {

@@ -361,9 +361,10 @@ class Store:
 
     # --- вспомогательные ---------------------------------------------------
     @staticmethod
-    def can_add_client(state: dict, account: str) -> bool:
-        return any(u.get("owner") == account and u.get("verified") and u.get("enabled", True)
-                   for u in state["upstreams"])
+    def can_add_client(state: dict, account: str, available=None) -> bool:
+        return state.get("panel_accounts", {}).get(account, {}).get("allow_no_exit") is True or any(
+            u.get("owner") == account and u.get("verified") and u.get("enabled", True)
+            and (available is None or available(u)) for u in state["upstreams"])
 
     @staticmethod
     def group_primary_exits(state: dict) -> dict[str, dict]:

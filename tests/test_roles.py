@@ -48,7 +48,8 @@ class GroupAccountTest(unittest.TestCase):
             self.assertEqual(auth.app.scopes.get(fn), scope)
         for scope, params in (("client", {"pk": "own"}), ("exit", {"uid": "u1"}), ("create-client", {})):
             req = self.request(scope, **params)
-            auth.auth_mw(req)
+            with mock.patch.object(auth.engine, "_group_exit_available", return_value=True):
+                auth.auth_mw(req)
             self.assertTrue(req.authed)
             self.assertEqual(req.account, "anna")
         for scope, params in ((None, {}), ("client", {"pk": "other"}), ("exit", {"uid": "u2"})):
@@ -64,6 +65,24 @@ class GroupAccountTest(unittest.TestCase):
         for enabled in (False, True):
             auth.edit_account(SimpleNamespace(json=lambda: {"enabled": enabled}), "anna")
             self.assertIsNone(auth.session_account(updated))
+
+    def test_create_client_requires_live_exit_or_system_exception(self):
+        self.store.mutate(lambda st: st.update(
+            upstreams=[{"id": "u1", "owner": "anna", "verified": True}],
+            group_exit_outages={"anna": {"warn_at": 1, "reason": "unavailable"}},
+        ))
+        with mock.patch.object(auth.engine, "_group_exit_available", return_value=False):
+            with self.assertRaises(HTTPError) as err:
+                auth.auth_mw(self.request("create-client"))
+            self.assertEqual(err.exception.detail.key, "err.own_exit_required")
+            auth.edit_account(SimpleNamespace(json=lambda: {"allow_no_exit": True}), "anna")
+            auth.auth_mw(self.request("create-client"))
+            self.assertFalse(self.store.snapshot().get("group_exit_outages"))
+            auth.edit_account(SimpleNamespace(json=lambda: {"allow_no_exit": False}), "anna")
+            with self.assertRaises(HTTPError):
+                auth.auth_mw(self.request("create-client"))
+        with mock.patch.object(auth.engine, "_group_exit_available", return_value=True):
+            auth.auth_mw(self.request("create-client"))
 
     def test_account_directory_is_only_in_system_state(self):
         expected = [{"username": "anna", "enabled": True, "totp": False}]

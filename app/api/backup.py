@@ -12,7 +12,7 @@ import secrets
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, cps, notify,
+from .. import (awgconf, awgserver, checks, cps, group_access, notify,
                 system, users)
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
@@ -55,6 +55,7 @@ def make_backup() -> dict:
                      if (text := t.read_file(f"{t.dir}/{name}")) is not None}
             srv = {"kind": t.kind, "conf": conf, "files": files}
     accounts = st.pop("panel_accounts", {})
+    st.pop("group_exit_outages", None)
     owners = st.pop("client_owners", {})
     groups = {name: {"clients": [], "exits": []} for name in sorted(accounts)}
     for pk, name in sorted(owners.items()):
@@ -81,6 +82,8 @@ def make_backup() -> dict:
             group["primary_exit"] = account["primary_exit"]
         if account.get("last_rates"):
             group["last_rates"] = account["last_rates"]
+        if "allow_no_exit" in account:
+            group["allow_no_exit"] = account["allow_no_exit"]
     st["groups"] = groups
     if scopes:
         # Older panels use these allowlists when they cannot restore group ownership.
@@ -165,12 +168,14 @@ def decrypt_backup(req):
     return {"backup": b}
 
 
-def restore_state(st: dict, new: dict) -> None:
+def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) -> None:
     """Состояние из копии вместо текущего. Адреса и название этого сервера важнее, чем в копии (переезд): и свои из
     панели, и отсутствие своих — тогда остаётся PUBLIC_HOST из .env, а не IP старого сервера в конфигах, ссылке
     и сертификате. Адрес клиента из копии (#37) остаётся, только если он есть и у этого сервера."""
     own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "awg_domain", "extra_hosts", "panel_name")}
     accounts = st.get("panel_accounts", {})
+    paused = {pk for pk, limit in st.get("limits", {}).items() if limit.get("auto_off") == group_access.AUTO_OFF} \
+        if keep_live_group_pauses else set()
     if "groups" not in new:
         for name, rates in Store.group_default_rates(st).items():
             if name in accounts and rates:
@@ -187,6 +192,13 @@ def restore_state(st: dict, new: dict) -> None:
         restore_groups(st, accounts, exits, groups)
     if accounts:
         st["panel_accounts"] = accounts
+    if keep_live_group_pauses:
+        limits = st.setdefault("limits", {})
+        for pk, limit in limits.items():
+            if limit.get("auto_off") == group_access.AUTO_OFF:
+                limit["auto_off"] = None
+        for pk in paused:
+            limits.setdefault(pk, {})["auto_off"] = group_access.AUTO_OFF
     for k, v in own.items():
         st["settings"].pop(k, None)
         if v:
@@ -206,6 +218,8 @@ def restore_groups(st: dict, accounts: dict, exits: dict, groups: dict) -> None:
             account.pop(field, None)
             if field in group:
                 account[field] = group[field]
+        if "allow_no_exit" in group:
+            account["allow_no_exit"] = group["allow_no_exit"]
         owned_clients.update(dict.fromkeys(group["clients"], name))
         owned_exits.update(dict.fromkeys(group["exits"], name))
     if owned_clients:
@@ -272,6 +286,8 @@ def clean_backup_groups(groups: dict, st: dict) -> dict:
             fail(path + ".exits")
         seen_exits.update(exits)
         entry = {"clients": clients, "exits": list(dict.fromkeys(exits))}
+        if "allow_no_exit" in group:
+            entry["allow_no_exit"] = at(path + ".allow_no_exit", lambda: checks.flag(group["allow_no_exit"]))
         if "primary_exit" in group:
             if group["primary_exit"] not in exits:
                 fail(path + ".primary_exit")
@@ -428,7 +444,7 @@ def clean_backup_state(new: dict) -> dict:
             "expires": soft(lambda: checks.expires(L.get("expires")), None),
             "quota": soft(lambda: checks.quota(L.get("quota")), None),
             "period": soft(lambda: checks.period(L.get("period")), "month"),
-            "auto_off": ao if ao == "exp" or (isinstance(ao, str) and ao.startswith("quota:")
+            "auto_off": ao if ao in ("exp", group_access.AUTO_OFF) or (isinstance(ao, str) and ao.startswith("quota:")
                                               and checks.quota_key(ao[6:])) else None,
             "exp_done": soft(lambda: checks.expires(L.get("exp_done")), None),
             "quota_done": checks.quota_key(L.get("quota_done")),
@@ -468,6 +484,8 @@ def clean_backup_state(new: dict) -> dict:
     if "list_update_hours" in s:
         out["list_update_hours"] = at("settings.list_update_hours",
                                       lambda: checks.list_update_hours(s["list_update_hours"]))
+    if "group_exit_days" in s:
+        out["group_exit_days"] = at("settings.group_exit_days", lambda: checks.group_exit_days(s["group_exit_days"]))
     if v := soft(lambda: checks.on_stop(s.get("on_stop")), None):
         out["on_stop"] = v
     if s.get("shaping") is not None and (v := at("settings.shaping", lambda: checks.shaping_limits(s["shaping"]))):
@@ -555,11 +573,11 @@ def restore_backup(req):
             bad("err.backup_kind")
         sc, srv_files = clean_server_files(srv, t.kind)
 
-    store.mutate(lambda st: restore_state(st, new))
-    engine.traffic.replace(b.get("traffic") or {})
     restarted = False
-    if sc is not None:
-        with engine.lock:
+    with engine.lock:
+        store.mutate(lambda st: restore_state(st, new, keep_live_group_pauses=sc is None))
+        engine.traffic.replace(b.get("traffic") or {})
+        if sc is not None:
             cur = engine.srv.load(t)[0] if t.read_file(t.conf_path) else None
             if t.kind != "host" and cur is not None:
                 sc.set("ListenPort", str(cur.port))   # порт контейнера задан Docker'ом
@@ -571,6 +589,7 @@ def restore_backup(req):
                 system.open_firewall_udp(t, sc.port)
             t.restart()
             restarted = True
+    if restarted:
         engine.event("warn", Msg("ev.restored_server"))
     else:
         engine.event("info", Msg("ev.restored"))

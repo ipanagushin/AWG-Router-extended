@@ -184,6 +184,8 @@ function showAccountForm(account = null) {
     <label class="field"><span>${esc(t("login.password"))}</span>
       <input name="password" data-field="password" type="password" autocomplete="new-password" minlength="10" maxlength="128" ${account ? "" : "required"}>
       ${account ? `<span class="hint">${esc(t(account.needs_password ? "acc.restore_password_hint" : "acc.password_optional"))}</span>` : ""}</label>
+    <label class="check"><input name="allow_no_exit" type="checkbox" ${account?.allow_no_exit ? "checked" : ""}><span>${esc(t("acc.allow_no_exit"))}</span></label>
+    <p class="muted small">${esc(t("acc.allow_no_exit_hint"))}</p>
     ${account ? `
       <label class="check"><input name="enabled" type="checkbox" ${account.enabled ? "checked" : ""}><span>${esc(t("acc.enable"))}</span></label>
       <fieldset class="subbox"><legend>${esc(t(account.totp ? "acc.totp_on" : "acc.totp_off"))}</legend>
@@ -200,6 +202,8 @@ function showAccountForm(account = null) {
     const data = {};
     if (!account) data.username = fields.get("username").trim();
     if (password) data.password = password;
+    const allow = fields.has("allow_no_exit");
+    if (allow !== !!account?.allow_no_exit) data.allow_no_exit = allow;
     if (account) {
       const enabled = fields.has("enabled");
       if (enabled !== account.enabled) data.enabled = enabled;

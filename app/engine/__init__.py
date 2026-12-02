@@ -22,7 +22,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .. import awgconf, balance, config, domains, hostnet, limits, lists, nftgen, system
+from .. import awgconf, balance, config, domains, group_access, hostnet, limits, lists, nftgen, system
 from ..balance_journal import BalanceJournal, utc_stamp
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
@@ -133,6 +133,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._up_fail: dict[str, dict] = {}     # uid → {"n", "next", "sig", "err"}: неудачные запуски
         self.balancer = balance.Balancer()      # скорости выходов и распределение клиентов
         self.group_balancer = balance.GroupBalancer()
+        self.group_access_ready_at = 0
         self.balance_journal = BalanceJournal(os.path.join(os.path.dirname(store.path), "balance-journal"))
         self.group_balance_owners: dict[str, str | None] = {}
         self._group_applied: dict[str, str | None] = {}
@@ -532,6 +533,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._stop_sni()
                 self._stop_dns()
                 self.target = t
+                self.group_access_ready_at = time.time() + group_access.STARTUP_GRACE
                 self.applied_hash = None
                 self._shape = {}
                 self._sysctl(t)
@@ -602,6 +604,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             try:
                 self._update_group_health(t, st)
                 self._verify_owned_exits(st)
+                if listed and (st.get("panel_accounts") or st.get("limits")):
+                    try:
+                        group_access.reconcile(self)
+                    except Exception:  # noqa: BLE001
+                        log.exception("group exit access")
                 self._balance(st)
             except Exception:  # noqa: BLE001
                 log.exception("balance")

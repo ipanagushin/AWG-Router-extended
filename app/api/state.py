@@ -7,7 +7,7 @@ import json
 import re
 import time
 
-from .. import (awgconf, balance, checks, config, countries, hostnet, limits, lists, notify,
+from .. import (awgconf, balance, checks, config, countries, group_access, hostnet, limits, lists, notify,
                 selfupdate, totp)
 from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_access, panel_origin, panel_url, store, tls, updates)
@@ -379,7 +379,8 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
                 "hosts": hosts, "pool": pool, "pool_active_clients": pool_active,
                 "balance_activity": _balance_overview(st, account, local_day),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
-                "can_create_clients": Store.can_add_client(st, account),
+                "can_create_clients": group_access.can_create(engine, st, account),
+                "group_exit_warning": group_access.warning(st, account, time.time()) if rows else None,
                 "routing": {"default": "block", "rules": []}, "lists": [], "settings": {}}
     bal_members = {m["id"] for m in engine.balance_members(st)}
     bal_counts = _counts(engine.bal)
@@ -388,6 +389,7 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
     return {
         "account": {"username": auth.SYSTEM_ACCOUNT, "role": "system"},
         "accounts": auth.account_summaries(st),
+        "group_exit_warnings": group_access.warnings(st, time.time()),
         "bot_invites": bool(bot_name),
         "demo": config.DRY_RUN,
         "target": {"container": t.container, "kind": t.kind, "pid": t.pid, "iface": t.iface,
@@ -401,7 +403,8 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
         "routing": st["routing"],
         "hosts": hosts,
         "global_effective": engine.resolve_client(engine.default_out(st, None), st, None),
-        "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st))},
+        "settings": {**st["settings"], "telegram": notify.public_view(notify.cfg_of(st)),
+                     "group_exit_days": group_access.days(st)},
         "country_presets": countries.view(),     # «Применить для …» и выбор страны в правиле
         "security": {"totp": bool(totp.load()), "session_hours": auth.SESSION_TTL // 3600,
                      "password_custom": bool(auth.custom_password())},
@@ -450,6 +453,8 @@ def put_settings(req):
         s = st["settings"]
         if "list_update_hours" in body:
             s["list_update_hours"] = checks.list_update_hours(body["list_update_hours"])
+        if "group_exit_days" in body:
+            s["group_exit_days"] = checks.group_exit_days(body["group_exit_days"])
         if "on_stop" in body:
             s["on_stop"] = checks.on_stop(body["on_stop"])
         if "panel_name" in body:
@@ -472,8 +477,12 @@ def put_settings(req):
             s.pop("awg_domain", None)
         return changed
 
-    domain_changed = store.mutate(fn)
-    if "shaping" in body:
+    if "group_exit_days" in body:
+        with engine.lock:
+            domain_changed = store.mutate(fn)
+    else:
+        domain_changed = store.mutate(fn)
+    if "shaping" in body or "group_exit_days" in body:
         engine.trigger()
     if "awg_domain" in body:
         return {"ok": True, "awg_domain_changed": domain_changed}

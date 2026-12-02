@@ -12,7 +12,7 @@ import secrets
 import threading
 import time
 
-from .. import (config, totp)
+from .. import (config, group_access, totp)
 from ..checks import bad
 from ..panel import (BASE, app, engine, notifier, store, tls)
 from ..store import Store, fsync_dir
@@ -183,7 +183,7 @@ def _account_permission(st: dict, account: str, scope: str | None, params: dict)
     if scope == "session":
         return
     if scope == "create-client":
-        if not Store.can_add_client(st, account):
+        if not group_access.can_create(engine, st, account):
             bad("err.own_exit_required", 403)
         return
     if scope == "client" and st.get("client_owners", {}).get(params.get("pk")) == account:
@@ -218,9 +218,11 @@ def group_username(name) -> str:
     return name
 
 
-def create_account(name: str, password: str) -> dict:
+def create_account(name: str, password: str, *, allow_no_exit: bool = False) -> dict:
     group_username(name)
     record = {**_password_record(password), "enabled": True, "generation": secrets.token_hex(16)}
+    if allow_no_exit:
+        record["allow_no_exit"] = True
 
     def add(st):
         entries = st.setdefault("panel_accounts", {})
@@ -234,6 +236,7 @@ def create_account(name: str, password: str) -> dict:
 def account_summaries(st: dict) -> list[dict]:
     return [{"username": name, "enabled": account["enabled"], "totp": bool(account.get("totp")),
              **({"last_login": account["last_login"]} if account.get("last_login") is not None else {}),
+             **({"allow_no_exit": True} if account.get("allow_no_exit") else {}),
              **({} if account.get("hash") else {"needs_password": True})}
             for name, account in sorted(st.get("panel_accounts", {}).items())]
 
@@ -246,7 +249,10 @@ def accounts(req):
 @app.post("/api/accounts")
 def add_account(req):
     data = req.json()
-    return create_account(data.get("username"), data.get("password"))
+    allow = data.get("allow_no_exit", False)
+    if type(allow) is not bool:
+        bad("err.bad_value", field="allow_no_exit")
+    return create_account(data.get("username"), data.get("password"), allow_no_exit=allow)
 
 
 @app.put("/api/accounts/{username}")
@@ -255,10 +261,13 @@ def edit_account(req, username):
     password = _password_record(data["password"]) if "password" in data else {}
     enabled = data.get("enabled")
     reset_totp = data.get("reset_totp", False)
+    allow = data.get("allow_no_exit")
     if "enabled" in data and not isinstance(enabled, bool):
         bad("err.bad_value")
     if not isinstance(reset_totp, bool):
         bad("err.bad_value")
+    if "allow_no_exit" in data and type(allow) is not bool:
+        bad("err.bad_value", field="allow_no_exit")
 
     def edit(st):
         a = st.get("panel_accounts", {}).get(username)
@@ -272,13 +281,21 @@ def edit_account(req, username):
             a.update(password, generation=secrets.token_hex(16))
         if enabled is not None:
             a["enabled"] = enabled
+        if allow is not None:
+            a["allow_no_exit"] = allow
+            if allow:
+                st.get("group_exit_outages", {}).pop(username, None)
         return {"username": username, "enabled": a["enabled"]}
-    if reset_totp:
-        with _totp_setup_lock:
+    with engine.lock:
+        if reset_totp:
+            with _totp_setup_lock:
+                result = store.mutate(edit)
+                _group_totp_pending.pop(username, None)
+        else:
             result = store.mutate(edit)
-            _group_totp_pending.pop(username, None)
-            return result
-    return store.mutate(edit)
+    if allow is not None:
+        engine.trigger()
+    return result
 
 
 _fails: dict[str, list[float]] = {}

@@ -15,7 +15,7 @@ import copy
 import math
 import re
 
-from . import awgconf, balance as balance_policy, config, cps, domains, limits, lists, notify, shaping
+from . import awgconf, balance as balance_policy, config, cps, domains, group_access, limits, lists, notify, shaping
 from .i18n import Msg, MsgError
 from .store import ID_RE, Store, new_id
 from .web import HTTPError
@@ -539,6 +539,12 @@ def on_stop(v) -> str:
     """Что делать с правилами, когда панель останавливается: keep | restore."""
     if v not in ("keep", "restore"):
         bad("err.bad_value")
+    return v
+
+
+def group_exit_days(v) -> int:
+    if type(v) is not int or not 1 <= v <= group_access.MAX_DAYS:
+        bad("err.bad_value", field="group_exit_days")
     return v
 
 

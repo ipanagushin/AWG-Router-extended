@@ -51,6 +51,9 @@ function viewSystem() {
           <span class="hint">${esc(t("sy.panel_name_hint"))}</span></label>
         <label class="field"><span>${esc(t("sy.awg_domain"))}</span><input type="text" id="s-awg-domain" maxlength="254" data-field="awg_domain" value="${esc(S.settings.awg_domain || "")}" placeholder="vpn.example.com" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false">
           <span class="hint">${esc(t("sy.awg_domain_hint"))}</span></label>
+        <label class="field"><span>${esc(t("sy.group_exit_days"))}</span>
+          <input type="number" id="s-group-exit-days" data-field="group_exit_days" min="1" max="365" step="1" required value="${esc(S.settings.group_exit_days)}">
+          <span class="hint">${esc(t("sy.group_exit_days_hint"))}</span></label>
         <div class="field"><span>${esc(t("sy.on_stop"))}</span>
           <div class="seg" id="s-stop"><button type="button" data-v="keep">${esc(t("sy.keep"))}</button><button type="button" data-v="restore">${esc(t("sy.restore"))}</button></div>
           <span class="hint">${esc(t("sy.on_stop_hint"))}</span></div>
@@ -89,10 +92,13 @@ bind.system = () => {
   $$("#s-stop button").forEach((b) => b.onclick = () => { onStop = b.dataset.v; seg(); });
   seg();
   const save = $("#s-save"), domain = $("#s-awg-domain");
+  const groupDays = $("#s-group-exit-days"), savedDays = groupDays.value;
   const savedDomain = domain.value;
   save.onclick = async () => {
+    if (!groupDays.reportValidity()) return;
     const body = { on_stop: onStop, panel_name: $("#s-name").value.trim() };
     if (domain.value.trim() !== savedDomain) body.awg_domain = domain.value.trim();
+    if (groupDays.value !== savedDays) body.group_exit_days = groupDays.valueAsNumber;
     save.disabled = true;
     try {
       const r = await api("PUT", "settings", body);

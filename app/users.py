@@ -16,7 +16,7 @@ import subprocess
 import time
 import unicodedata
 
-from . import awgconf, awgserver, config, cps, hostnet, ingress, system
+from . import awgconf, awgserver, config, cps, group_access, hostnet, ingress, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError
 from .store import Store
@@ -403,7 +403,7 @@ class ServerManager:
 
             def keep(st):
                 if owner:
-                    if not Store.can_add_client(st, owner):
+                    if not group_access.can_create(self.e, st, owner):
                         raise UserError(Msg("err.own_exit_required"))
                     st.setdefault("client_owners", {})[pub] = owner
                 st.setdefault("keys", {})[pub] = priv

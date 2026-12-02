@@ -56,6 +56,10 @@ function fmtTime(ts) {
   return d.toDateString() === now.toDateString() ? time
     : dateFmt({ day: "numeric", month: "short" }).format(d) + dtSep() + time;
 }
+function fmtDeadline(ts) {
+  return dateFmt({ day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })
+    .format(new Date(ts * 1000));
+}
 let _regions = null;
 function countryName(cc) {
   try {
@@ -505,6 +509,7 @@ async function refreshKeep(btn) {
 async function refresh(auto = false) {
   const seq = ++stateSeq;
   const previousAccounts = auto && tab === "accounts" ? S?.accounts : null;
+  const previousExitWarning = S?.group_exit_warning;
   let same = false;
   try {
     // фоновый опрос шлёт отпечаток прошлого ответа: ничего не изменилось — сервер отвечает коротко, и
@@ -553,7 +558,10 @@ async function refresh(auto = false) {
       if (!anyModal() && S.now >= (clientsShown?.nextOfflineAt ?? Infinity)) render();
       else fillSpeeds();
     }
-    if (tab === "overview" && !anyModal()) fillSpeedChart();
+    if (tab === "overview" && !anyModal()) {
+      fillSpeedChart();
+      fillGroupExitTimers();
+    }
     return;
   }
   // на вкладке «Маршрутизация» опрос обновляет только строки правил: список скачивается (их предупреждения) или правила
@@ -569,7 +577,9 @@ async function refresh(auto = false) {
   if (auto && tab === "routing" && !anyModal()) { fillRuleTraffic(); drawClientRules(); drawPoolStatus(); }
   listsBusy = busy;
   // при фоновом опросе не трогаем вкладки с формами и результатами проверок
-  if (auto && !["overview", "clients", "exits", "pool", "accounts"].includes(tab)) return;
+  const securityWarningChanged = tab === "security" && groupAdmin() &&
+    JSON.stringify(previousExitWarning) !== JSON.stringify(S.group_exit_warning);
+  if (auto && !securityWarningChanged && !["overview", "clients", "exits", "pool", "accounts"].includes(tab)) return;
   if (auto && anyModal()) return;
   if (auto && tab === "accounts" && JSON.stringify(previousAccounts) === JSON.stringify(S.accounts)) return;
   // не перерисовываем, пока человек печатает в поиске или выбирает сортировку
@@ -763,7 +773,18 @@ function banners() {
   if (updatingTo) h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || t("sy.updating_wait"))}</span></div>`;
   if (S.demo) h += `<div class="banner info"><b>${esc(t("banner.demo_title"))}</b> ${th("banner.demo", { flag: code("DRY_RUN=1") })}</div>`;
   if (!S.target) h += `<div class="banner bad"><b>${esc(t("banner.no_target_title"))}</b> ${esc(tm(S.target_error))}<br><span class="small">${th("banner.no_target_hint", { a: code("pid: host"), b: code("privileged: true") })}</span></div>`;
-  if (groupAdmin()) return h;
+  if (groupAdmin()) {
+    const warning = S.group_exit_warning;
+    if (warning) {
+      const title = warning.suspended ? "group_exit.suspended" : "group_exit." + warning.reason;
+      const detail = warning.suspended ? t("group_exit.resume") : t("group_exit.deadline", { date: fmtDeadline(warning.deadline) });
+      h += `<div class="banner ${warning.suspended ? "bad" : "warn"} group-exit-banner">
+        <div><b>${esc(t(title))}</b><div>${esc(detail)}</div></div>
+        ${tab === "exits" ? "" : `<button type="button" class="btn sm" data-goto="exits">${esc(t("tab.exits"))}</button>`}
+      </div>`;
+    }
+    return h;
+  }
   if (serverMissing() && tab !== "server") h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn sm" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;
   if (S.engine.last_error) h += `<div class="banner bad"><b>${esc(t("banner.apply_error"))}</b> ${esc(tm(S.engine.last_error))}</div>`;
   h += engineBanner();

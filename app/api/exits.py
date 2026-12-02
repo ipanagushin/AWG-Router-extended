@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import time
 
-from .. import (awgconf, checks, lists)
+from .. import (awgconf, checks, group_access, lists)
 from ..checks import bad, field
 from ..engine import Engine
 from ..i18n import Msg
@@ -347,6 +347,7 @@ def del_upstream(req, uid):
                 account["last_rates"] = {k: u[k] for k in ("rate_down", "rate_up") if u.get(k)}
             if account.get("primary_exit") == uid:
                 account.pop("primary_exit")
+            group_access.removed(engine, st, u["owner"], time.time())
         bal = st["routing"].get("balance")
         if bal and uid in (bal.get("skip") or []):
             bal["skip"] = [x for x in bal["skip"] if x != uid]
@@ -371,7 +372,8 @@ def del_upstream(req, uid):
             st["lists"] = [x for x in st["lists"] if x["id"] != own]
             return own
         return None
-    own = store.mutate(fn)
+    with engine.lock:
+        own = store.mutate(fn)
     if own:
         lists.delete_cidrs(own)
     engine.traffic.forget_out(uid)

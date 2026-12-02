@@ -6,7 +6,7 @@ import os
 import secrets
 import time
 
-from .. import (awgconf, checks, config, cps, limits)
+from .. import (awgconf, checks, config, cps, group_access, limits)
 from ..checks import bad
 from ..i18n import Msg
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
@@ -23,22 +23,34 @@ def put_limits(req, pk):
     exp = checks.expires(body.get("expires"))
     quota = checks.quota_gb(body.get("quota_gb"))
     period = checks.period(body.get("period"))
-    return {"ok": True, "enabled": apply_limits(pk, exp, quota, period, checks.rates(body))}
+    return {"ok": True, "enabled": apply_limits(pk, exp, quota, period, checks.rates(body),
+                                               owner=auth.request_account(req))}
 
 
-def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates: dict | None = None) -> bool:
+def _save_limits(st: dict, pk: str, limit: dict) -> None:
+    if any(limit.get(key) for key in ("expires", "quota", "auto_off", "rate_down", "rate_up")):
+        st["limits"][pk] = limit
+    else:
+        st["limits"].pop(pk, None)
+
+
+def _check_client_owner(st: dict, pk: str, owner: str | None) -> None:
+    if owner is not None and st.get("client_owners", {}).get(pk) != owner:
+        bad("err.forbidden", 403)
+
+
+def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates: dict | None = None,
+                 *, owner: str | None = None) -> bool:
     """Срок и лимит клиента (из панели и из Telegram). Если клиента отключили по сроку или
     лимиту, а новые значения это снимают, — включает его. True — включили."""
-    c = next((x for x in engine.clients if x["public_key"] == pk), None)
-    if not c:
-        bad("err.not_found", 404)
-    now = time.time()
     enable = False
 
     def fn(st):
         nonlocal enable
-        if rates and (owner := st.get("client_owners", {}).get(pk)):
-            caps = Store.group_default_rates(st).get(owner, {})
+        _check_client_owner(st, pk, owner)
+        group = st.get("client_owners", {}).get(pk)
+        if rates and group:
+            caps = Store.group_default_rates(st).get(group, {})
             for key, value in rates.items():
                 if value and (cap := caps.get(key)) and value > cap:
                     bad(Msg("err.group_rate_max", max=cap), field=key)
@@ -46,27 +58,31 @@ def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates
         if quota != L.get("quota") or period != L.get("period", "month"):
             L["quota_done"] = L["quota_warned"] = None
         ao = L.get("auto_off") or ""
-        if not c["enabled"] and ao == "exp" and (exp is None or exp > now):
-            enable = True
-        if not c["enabled"] and ao.startswith("quota:") and \
-                (quota is None or engine.traffic.used(pk, period) < quota):
-            enable = True
-        if enable:
-            L["auto_off"] = None
+        enable = (not c["enabled"] and (ao == "exp" or ao.startswith("quota:"))
+                  and (exp is None or exp > now) and (not quota or engine.traffic.used(pk, period) < quota)
+                  and not group_access.suspended(st, group, now))
         L.update(expires=exp, quota=quota, period=period)
         for k, v in (rates or {}).items():      # ограничение скорости: только если пришло
             if v:
                 L[k] = v
             else:
                 L.pop(k, None)
-        if exp is None and quota is None and not L.get("auto_off") and not L.get("rate_down") \
-                and not L.get("rate_up"):
-            st["limits"].pop(pk, None)
-        else:
-            st["limits"][pk] = L
-    store.mutate(fn)
-    if enable:
-        user_errors(lambda: engine.srv.update_client(pk, enabled=True))
+        _save_limits(st, pk, L)
+
+    def clear_after_enable(st):
+        if limit := st["limits"].get(pk):
+            limit["auto_off"] = None
+            _save_limits(st, pk, limit)
+
+    with engine.lock:
+        c = next((x for x in engine.clients if x["public_key"] == pk), None)
+        if not c:
+            bad("err.not_found", 404)
+        now = time.time()
+        store.mutate(fn)
+        if enable:
+            user_errors(lambda: engine.srv.update_client(pk, enabled=True))
+            store.mutate(clear_after_enable)
     engine.reconcile_soon()
     return enable
 
@@ -350,38 +366,53 @@ def put_client_host(req, pk):
 def edit_user(req, pk):
     body = req.json()
     _pk(pk)
-    if body.get("name") is not None:
-        name = _client_name(body["name"])
-        user_errors(lambda: engine.srv.update_client(pk, name=name))
-    if body.get("enabled") is not None:
-        set_client_enabled(pk, checks.flag(body["enabled"]))
+    owner = auth.request_account(req)
+    with engine.lock:
+        store.peek(lambda st: _check_client_owner(st, pk, owner))
+        if body.get("name") is not None:
+            name = _client_name(body["name"])
+            user_errors(lambda: engine.srv.update_client(pk, name=name))
+        if body.get("enabled") is not None:
+            set_client_enabled(pk, checks.flag(body["enabled"]))
     engine.reconcile_soon()
     return {"ok": True}
 
 
 def set_client_enabled(pk: str, on: bool) -> None:
     """Включить или выключить клиента вручную (из панели и из Telegram)."""
-    user_errors(lambda: engine.srv.update_client(pk, enabled=on))
-
     # включили или выключили вручную — автоматическое отключение больше не наше
     def fn(st):
         L = st.get("limits", {}).get(pk)
         if L and L.get("auto_off"):
             L["auto_off"] = None
-    store.mutate(fn)
+
+    def blocked(st):
+        owner = st.get("client_owners", {}).get(pk)
+        return owner and (group_access.suspended(st, owner, time.time())
+                          or st.get("limits", {}).get(pk, {}).get("auto_off") == group_access.AUTO_OFF
+                          and not group_access.can_create(engine, st, owner))
+
+    with engine.lock:
+        if on and store.peek(blocked):
+            bad("err.group_exit_suspended", 403)
+        user_errors(lambda: engine.srv.update_client(pk, enabled=on))
+        store.mutate(fn)
     engine.reconcile_soon()
 
 
 @app.delete("/api/users/{pk:path}", scope="client")
 def del_user(req, pk):
-    delete_user(pk)
+    delete_user(pk, owner=auth.request_account(req))
     return {"ok": True}
 
 
-def delete_user(pk: str) -> None:
+def delete_user(pk: str, *, owner: str | None = None) -> None:
     """Удаление клиента: из панели и из бота."""
-    user_errors(lambda: engine.srv.delete_client(_pk(pk)))
-    engine.traffic.forget(pk)
+    pk = _pk(pk)
+    with engine.lock:
+        store.peek(lambda st: _check_client_owner(st, pk, owner))
+        user_errors(lambda: engine.srv.delete_client(pk))
+        engine.traffic.forget(pk)
     engine.reconcile_soon()
 
 

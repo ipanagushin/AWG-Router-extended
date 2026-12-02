@@ -32,6 +32,7 @@ def seed_balance_demo():
         upstreams[key] = store.peek(lambda st: dict(Store.upstream(st, uid)))
         store.mutate(lambda st: Store.upstream(st, uid).update(verified=True))
 
+    engine.reconcile()
     peers, rates, assigned = {}, {}, {}
     for name, owner, route, links in (
         ("Ноутбук", own, "fi", {"fi": (8, 41)}),

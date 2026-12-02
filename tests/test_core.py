@@ -496,7 +496,8 @@ class LimitsTest(unittest.TestCase):
         lim.enforce(e, now=1_000_000)
         self.assertFalse(e.clients[0]["enabled"])
         self.assertTrue(e.store.st["limits"]["K"]["auto_off"].startswith("quota:"))
-        lim.enforce(e, now=1_000_000 + 40 * 86400)           # следующий месяц
+        with mock.patch.object(e.traffic, "used", return_value=0):
+            lim.enforce(e, now=1_000_000 + 40 * 86400)       # новый месяц, счётчик пуст
         self.assertTrue(e.clients[0]["enabled"])
         self.assertIn("ev.client_quota_reset", e.events)
 
