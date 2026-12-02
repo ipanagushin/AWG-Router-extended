@@ -17,6 +17,8 @@ curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/mai
 sudo bash install.sh
 ```
 
+برای نصب یک نسخهٔ مشخص، برچسب انتشار مانند `v2.0.0` را انتخاب کنید. [نصب با برچسب نسخه](README.md#install-a-specific-release)
+
 برای اجرای آزمایشی، دستور `python3 -m app.demo --port 8080` را اجرا کنید و [نسخهٔ نمایشی](http://127.0.0.1:8080/) را باز کنید. حساب مدیر سیستم `admin` / `demo` و حساب مدیر گروه `demo-admin` / `demo-admin` است.
 
 راهنمای کامل نصب و به‌روزرسانی به [انگلیسی](README.md) و [روسی](README.ru.md) منتشر می‌شود. [انتشارها](https://github.com/ipanagushin/AWG-Router-extended/releases)، [تاریخچهٔ تغییرات](CHANGELOG.md) و [مجوز MIT](LICENSE) را هم ببینید.

@@ -116,6 +116,8 @@ class FetchCodeTest(unittest.TestCase):
         os.makedirs(os.path.join(src, "app"))
         for name in ("install.sh", "Dockerfile", "docker-compose.yml"):
             open(os.path.join(src, name), "w").close()
+        with open(os.path.join(src, "app", "version.py"), "w") as f:
+            f.write('VERSION = "2.0.0"\n')
         with open(os.path.join(src, "marker"), "w") as f:
             f.write("ok")
         self.tgz = os.path.join(self.tmp, "good.tgz")
@@ -173,14 +175,15 @@ class FetchCodeTest(unittest.TestCase):
         with open(self.api_json, "w") as f:
             json.dump(rel, f, indent=indent, separators=None if indent else (",", ":"))
 
-    def run_fetch(self, branch="main", src_url="", codes="", sum=None):
+    def run_fetch(self, branch="main", src_url="", codes="", sum=None, tag=""):
         dest = os.path.join(self.tmp, "dest")
         shutil.rmtree(dest, ignore_errors=True)
         open(self.env["CURL_LOG"], "w").close()
         script = (f'REPO=o/r; BRANCH={branch}; AWGR_SRC_URL="{src_url}"\n{self.func}\n'
                   f'fetch_code "{dest}"')
         r = subprocess.run(["bash", "-uo", "pipefail", "-c", script],
-                           env={**self.env, "CODES": codes, "SUM": self.sum if sum is None else sum},
+                           env={**self.env, "CODES": codes, "SUM": self.sum if sum is None else sum,
+                                "AWGR_TAG": tag, "API": self.TAG_API if tag else self.API},
                            capture_output=True, text=True)
         with open(self.env["CURL_LOG"]) as f:
             urls = f.read().split()
@@ -188,13 +191,37 @@ class FetchCodeTest(unittest.TestCase):
         return r.returncode, urls, ok
 
     REL = "https://github.com/o/r/releases/latest/download/awg-router.tar.gz"
+    TAG_REL = "https://github.com/o/r/releases/download/v2.0.0/awg-router.tar.gz"
     MAIN = "https://codeload.github.com/o/r/tar.gz/refs/heads/main"
     API = "https://api.github.com/repos/o/r/releases/latest"
+    TAG_API = "https://api.github.com/repos/o/r/releases/tags/v2.0.0"
     ASSET = "https://api.github.com/repos/o/r/releases/assets/"
 
     def test_release_first(self):
         rc, urls, ok = self.run_fetch()
         self.assertEqual((rc, urls, ok), (0, [self.REL, self.REL + ".sha256"], True))
+
+    def test_explicit_tag_selects_its_release_even_on_a_development_branch(self):
+        rc, urls, ok = self.run_fetch(branch="dev", tag="v2.0.0")
+        self.assertEqual((rc, urls, ok), (0, [self.TAG_REL, self.TAG_REL + ".sha256"], True))
+
+    def test_explicit_tag_uses_api_for_the_same_tag(self):
+        rc, urls, ok = self.run_fetch(tag="v2.0.0", codes=f"{self.TAG_REL}=504")
+        self.assertEqual((rc, urls, ok), (0, [self.TAG_REL, self.TAG_API, self.ASSET + "1", self.ASSET + "2"], True))
+
+    def test_unavailable_tag_does_not_install_latest_or_a_branch(self):
+        rc, urls, ok = self.run_fetch(tag="v2.0.0", codes=f"{self.TAG_REL}=404 {self.TAG_API}=404")
+        self.assertEqual((urls, ok), ([self.TAG_REL, self.TAG_API], False))
+        self.assertNotEqual(rc, 0)
+
+    def test_tag_selection_requires_checksum_and_matching_archive_version(self):
+        rc, urls, ok = self.run_fetch(tag="v2.0.0", sum="0" * 64)
+        self.assertEqual((urls, ok), ([self.TAG_REL, self.TAG_REL + ".sha256"], False))
+        self.assertNotEqual(rc, 0)
+        rc, urls, ok = self.run_fetch(tag="v2.0.1")
+        other = self.TAG_REL.replace("v2.0.0", "v2.0.1")
+        self.assertEqual((urls, ok), ([other, other + ".sha256"], False))
+        self.assertNotEqual(rc, 0)
 
     def test_branch_only_when_no_release(self):
         rc, urls, ok = self.run_fetch(codes=f"{self.REL}=404 {self.API}=404")

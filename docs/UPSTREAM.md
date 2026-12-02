@@ -20,7 +20,7 @@ When adapting another upstream change, record its commit and the scope in this f
 
 <a id="ru"></a>
 
-## Разбор на русском
+## Сравнение с оригиналом
 
 Точка расхождения с оригиналом [AWG Router 1.24.0, коммит `98b740f`](https://github.com/r-slashslash/AWG-Router/commit/98b740f). Разбор сделан по опубликованному [релизу 1.25.0, коммит `7f1f446`](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.25.0).
 

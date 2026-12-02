@@ -2,6 +2,7 @@
 # AWG Router installer — a control panel for AmneziaWG.
 #   curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh | bash
 #   bash install.sh                — install or update (settings are kept)
+#   AWGR_TAG=v2.0.0 bash install.sh selects a specific published release
 #   bash install.sh --update       — download and update the installed panel
 #   bash install.sh --update --local — update from the checkout beside this script
 #   bash install.sh --update --with-awg — also update the installer-managed AWG container
@@ -31,27 +32,30 @@ INSTALL_DIR="${AWGR_DIR:-/opt/awg-router}"
 read_env() { [ -f "$1" ] && grep -E "^$2=" "$1" | tail -1 | cut -d= -f2- || true; }
 
 # Downloads the code from GitHub into $1 (settings in .env and data/ are kept).
-# Branch main: the archive attached to the latest release (GitHub counts its downloads), checked
+# Branch main or an explicit tag: the archive attached to the release, checked
 # against its .sha256. If github.com fails to serve it (in Russia /releases/download/ sometimes
 # answers HTTP 504), the same files come through api.github.com, which redirects straight to the
-# file storage. The branch archive is used only when both the asset and latest-release API return 404.
+# file storage. Without a tag, the branch archive is used only when both the asset and latest-release API return 404.
 # A missing asset, a network error or a bad checksum stops here, so an update never installs
 # unreleased code instead of the version it announced. Another branch or AWGR_SRC_URL: just that.
 fetch_code() {
   local tmp url sum_url ok=0 code sum assets api_code api_url api_sum_url urls=()
+  local tag="${AWGR_TAG:-}" release="latest release" release_api="https://api.github.com/repos/$REPO/releases/latest"
   local accept="Accept: application/octet-stream"
   tmp="$(mktemp -d)" || return 1
-  if [ -z "${AWGR_SRC_URL:-}" ] && [ "$BRANCH" = main ]; then
+  if [ -n "$tag" ] || { [ -z "${AWGR_SRC_URL:-}" ] && [ "$BRANCH" = main ]; }; then
     url="https://github.com/$REPO/releases/latest/download/awg-router.tar.gz"
+    if [ -n "$tag" ]; then
+      release="release $tag"
+      url="https://github.com/$REPO/releases/download/$tag/awg-router.tar.gz"
+      release_api="https://api.github.com/repos/$REPO/releases/tags/$tag"
+    fi
     sum_url="$url.sha256"
     code=$(curl -sSL --retry 3 --max-time 300 -w '%{http_code}' -o "$tmp/src.tgz" "$url" 2>/dev/null) || true
     if [ "$code" != 200 ]; then
       echo "github.com did not serve the release (HTTP ${code:-000}), trying api.github.com …" >&2
       api_code=$(curl -sSL --retry 2 --max-time 30 -w '%{http_code}' -o "$tmp/release.json" \
-        "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null) || true
-      if [ "$code" = 404 ] && [ "$api_code" != 404 ]; then
-        code=502
-      fi
+        "$release_api" 2>/dev/null) || true
     fi
     if [ "${api_code:-}" = 200 ]; then
       # "name file-url" for each file of the release; grep -o makes it work whatever the JSON layout
@@ -73,8 +77,10 @@ fetch_code() {
         rm -rf "$tmp"; echo "The release archive failed its checksum check. Try again later." >&2; return 1
       fi
       ok=1
-    elif [ "$code" != 404 ]; then
-      rm -rf "$tmp"; echo "Could not download the latest release (HTTP ${code:-000}). Try again later." >&2; return 1
+    elif [ -n "$tag" ] || [ "$code" != 404 ] || [ "$api_code" != 404 ]; then
+      rm -rf "$tmp"
+      echo "Could not download $release (archive HTTP ${code:-000}, API HTTP ${api_code:-000})." >&2
+      return 1
     fi
   fi
   if [ "$ok" != 1 ]; then
@@ -98,6 +104,9 @@ fetch_code() {
     --exclude='*/data' --exclude='*/awg-server/data' || { rm -rf "$tmp"; return 1; }
   if [ ! -f "$src/install.sh" ] || [ ! -f "$src/docker-compose.yml" ] || [ ! -f "$src/Dockerfile" ] || [ ! -d "$src/app" ]; then
     rm -rf "$tmp"; echo "The archive does not contain an AWG Router installation." >&2; return 1
+  fi
+  if [ -n "$tag" ] && ! grep -Fxq -- "VERSION = \"${tag#v}\"" "$src/app/version.py" 2>/dev/null; then
+    rm -rf "$tmp"; echo "The archive version does not match $tag." >&2; return 1
   fi
   if [ "${_update:-0}" = 1 ] && ! grep -Fq -- '--apply-update' "$src/install.sh"; then
     rm -rf "$tmp"; echo "The downloaded installer has no panel-only update mode. Choose a newer fork release or use --update --local." >&2; return 1
@@ -129,11 +138,18 @@ fetch_code() {
   if [ "$_update" = 1 ] && [ "$_reconf" = 1 ]; then
     echo "Use --reconfigure separately to change the AmneziaWG server." >&2; exit 1
   fi
+  if [ -n "${AWGR_TAG:-}" ]; then
+    [[ "$AWGR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Use a release tag such as AWGR_TAG=v2.0.0." >&2; exit 2; }
+    if [ "$_local" = 1 ] || [ -n "${AWGR_SRC_URL:-}" ]; then
+      echo "AWGR_TAG cannot be combined with --local or AWGR_SRC_URL." >&2; exit 2
+    fi
+  fi
   _target="${_here:-$INSTALL_DIR}"
   if [ "$_update" = 1 ] && [ "$_local" = 0 ] && [ "$_downloaded" = 0 ] \
       && { [ -n "${AWGR_DIR:-}" ] || [ ! -s "$_target/.env" ]; }; then
     _target="$INSTALL_DIR"
-  elif [ "$_local" = 0 ] && [ "$_downloaded" = 0 ] && [ ! -f "$_target/docker-compose.yml" ]; then
+  elif [ "$_local" = 0 ] && [ "$_downloaded" = 0 ] \
+      && { [ -n "${AWGR_TAG:-}" ] || [ ! -f "$_target/docker-compose.yml" ]; }; then
     _target="$INSTALL_DIR"
   fi
   if [ "$_update" = 1 ] && [ ! -s "$_target/.env" ]; then
@@ -153,7 +169,7 @@ fetch_code() {
   REPO="${AWGR_REPO:-$(read_env "$_target/.env" AWGR_REPO)}"; REPO="${REPO:-$DEFAULT_REPO}"
   BRANCH="${AWGR_BRANCH:-$(read_env "$_target/.env" AWGR_BRANCH)}"; BRANCH="${BRANCH:-main}"
   if [ "$_local" = 0 ] && [ "$_downloaded" = 0 ] \
-      && { [ -z "$_here" ] || [ ! -f "$_here/docker-compose.yml" ] || [ "$_update" = 1 ]; }; then
+      && { [ -n "${AWGR_TAG:-}" ] || [ -z "$_here" ] || [ ! -f "$_here/docker-compose.yml" ] || [ "$_update" = 1 ]; }; then
     [ "$(id -u)" = 0 ] || { echo "Run as root: sudo bash install.sh" >&2; exit 1; }
     for b in curl tar; do
       command -v "$b" >/dev/null || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq "$b" >/dev/null 2>&1; }

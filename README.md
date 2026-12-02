@@ -30,6 +30,19 @@ curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/mai
 sudo bash install.sh
 ```
 
+### Install a specific release
+
+The command below installs `v2.0.0`. You can choose other published tags from [Releases](https://github.com/ipanagushin/AWG-Router-extended/releases).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.0.0/install.sh -o install.sh &&
+  sudo env AWGR_TAG=v2.0.0 bash install.sh
+```
+
+Use the same tag in the URL and in `AWGR_TAG`. The installer fetches that release's archive and verifies its checksum and version. The tag applies to this run. Later updates use the configured release channel.
+
+### Panel behind a reverse proxy
+
 The installer shows the panel's URL and initial sign-in details. The VPN needs its configured UDP port open. For an existing reverse proxy, pass `AWGR_PANEL_URL` to the installer and point the proxy at the local panel endpoint printed at the end.
 
 ```bash

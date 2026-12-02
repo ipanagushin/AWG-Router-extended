@@ -8,16 +8,52 @@
 
 First public release in the fork's own version series. AWG Router Extended started from [AWG Router 1.24.0](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.24.0).
 
-Adds group administration, shared exit balancing, group-aware backups, client statistics and a dedicated release channel. [Full release notes](release-notes/v2.0.0.md#en)
+### Groups and routing
+
+- Run multiple groups in one AmneziaWG installation. Group administrators manage their own clients and exits. The system administrator controls access to the shared exit pool.
+- Automatic routing prefers the group's own exits and uses the shared pool when eligible. For a pinned exit, choose automatic fallback or traffic blocking. The balancer looks for sustained congestion and avoids moving a lone active client just because it fills the channel.
+- See the default exit and route failures in the client list. The pool shows active client counts and exit availability. Tap or hover over the status dot to see latency.
+
+### Statistics and administration
+
+- See hourly and daily speed peaks, lifetime traffic and monthly traffic by exit in each client card. The group overview shows its own and guest clients currently using the group's exits.
+- The balancing journal explains switches and their result. Groups can browse seven days of their own events. The system administrator can export up to 30 days in CSV or JSON Lines.
+- Groups without a working exit get a warning and a configurable grace period before clients are paused. An available exit or an exception clears the timer. Recovery respects manual disablement and client limits.
+- Backups preserve group membership, exit ownership, pool permissions and pinned routes. The administrator list shows the latest sign-in and 2FA status.
+
+### Panel and releases
+
+- The client list has an online filter and configuration filenames use client names. On phones, the panel has bottom navigation and a compact header. Signing out requires confirmation.
+- The footer links the installed version to its release notes. The installer can select a published version by tag and verifies the archive before applying it.
+
+[Full release notes and upstream credits](release-notes/v2.0.0.md#en)
 
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
 
-## 2.0.0 на русском
+## 2.0.0
 
 Первый публичный выпуск в собственной серии версий форка. AWG Router Extended вырос из [AWG Router 1.24.0](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.24.0).
 
-В выпуске появились управление группами, балансировка с общим пулом выходов, резервные копии с поддержкой групп, статистика клиентов и собственный канал релизов. [Полный список изменений](release-notes/v2.0.0.md#ru)
+### Группы и маршрутизация
+
+- В одной установке AmneziaWG могут работать несколько групп. Администратор группы управляет своими клиентами и выходами, системный администратор настраивает доступ к общему пулу.
+- Автоматическая балансировка отдаёт приоритет своим выходам. При сбое закреплённого выхода можно перейти на автоматический выбор или заблокировать трафик. Заполнение канала одним активным клиентом само по себе не приводит к переключению.
+- В списке клиентов видны выход по умолчанию и проблемы с маршрутом. В общем пуле показаны доступность выходов и число активных клиентов. Задержку можно посмотреть по наведению или нажатию на точку статуса.
+
+### Статистика и администрирование
+
+- В карточке клиента есть почасовые и дневные пики скорости, трафик за всё время и разбивка за месяц по выходам. На обзоре группы видны свои и чужие клиенты, использующие её выходы.
+- Журнал балансировки показывает причины и результаты переключений. Группа видит свои события за семь дней. Системный администратор может выгрузить до 30 дней в CSV или JSON Lines.
+- Группа без рабочего выхода получает предупреждение и настраиваемый срок до приостановки клиентов. Доступный выход или исключение сбрасывают таймер. При восстановлении учитываются ручные отключения и лимиты клиентов.
+- Бэкапы сохраняют принадлежность клиентов и выходов к группам, доступ к общему пулу и закреплённые маршруты. В списке администраторов видны время последнего входа и статус 2FA.
+
+### Панель и релизы
+
+- В списке клиентов есть фильтр «В сети», а имена конфигураций берутся из имён клиентов. На телефонах появились нижняя навигация и компактная шапка. Выход из панели требует подтверждения.
+- Версия в футере ведёт на её патчноут. Установщик позволяет выбрать опубликованную версию по тегу и проверяет архив перед установкой.
+
+[Полный патчноут и ссылки на перенесённые правки](release-notes/v2.0.0.md#ru)
 
 Рабочие сборки `1.25.0` и `1.25.1` использовали временные номера. Их история доступна в Git. Изменения ранних версий описаны в [истории оригинала на 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).

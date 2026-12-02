@@ -30,6 +30,19 @@ curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/mai
 sudo bash install.sh
 ```
 
+### Установка конкретной версии
+
+Команда ниже установит `v2.0.0`. Другие опубликованные теги есть на [странице релизов](https://github.com/ipanagushin/AWG-Router-extended/releases).
+
+```bash
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.0.0/install.sh -o install.sh &&
+  sudo env AWGR_TAG=v2.0.0 bash install.sh
+```
+
+Укажите один и тот же тег в ссылке и в `AWGR_TAG`. Установщик скачает архив этого выпуска и проверит его контрольную сумму и версию. Тег применяется к этому запуску. Дальше обновления идут по настроенному каналу.
+
+### Панель за обратным прокси
+
 Установщик покажет адрес панели и данные для входа. Для VPN нужен доступ к выбранному UDP-порту. Если уже есть обратный прокси, передайте установщику `AWGR_PANEL_URL` и направьте прокси на локальный адрес панели, который он выведет.
 
 ```bash
