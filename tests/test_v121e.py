@@ -1067,16 +1067,23 @@ class PassProcessesTest(unittest.TestCase):
 # ============================================================ оптимизация: интерфейс на тысяче клиентов
 class StateTagTest(unittest.TestCase):
     def test_same_state_short_answer(self):
-        full = state.get_state(None)
-        self.assertIn("tag", full)
-        self.assertIn("now", full)
-        self.assertIn("system", full)
-        r = Req({})
-        r.headers = {"X-State-Tag": full["tag"]}
-        short = state.get_state(r)
-        self.assertEqual(sorted(short), ["last_reconcile", "now", "same", "speed_chart", "speeds", "system", "tag"])
-        r.headers = {"X-State-Tag": "other"}
-        self.assertIn("clients", state.get_state(r))
+        now = 2_000_001_000
+        peers = [{"ip": "10.8.1.2", "public_key": "client", "enabled": True, "live": {"handshake": now}}]
+        with mock.patch.object(panel.engine, "clients", peers), mock.patch.object(time, "time", return_value=now) as clock:
+            full = state.get_state(None)
+            self.assertIn("tag", full)
+            self.assertIn("now", full)
+            self.assertIn("system", full)
+            self.assertEqual(full["client_online"], 1)
+            r = Req({})
+            r.headers = {"X-State-Tag": full["tag"]}
+            clock.return_value += 180
+            short = state.get_state(r)
+            self.assertEqual(sorted(short),
+                             ["client_online", "last_reconcile", "now", "same", "speed_chart", "speeds", "system", "tag"])
+            self.assertEqual(short["client_online"], 0)
+            r.headers = {"X-State-Tag": "other"}
+            self.assertIn("clients", state.get_state(r))
 
     def test_tag_ignores_time(self):
         a = state.get_state(None)

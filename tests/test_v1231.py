@@ -121,6 +121,7 @@ class StaticTagTest(unittest.TestCase):
         self.assertEqual(old[2], body)
         self.assertEqual(self.get(f"{base}/static/v-{tag}/fonts/GolosText.woff")[:2], (200, web.IMMUTABLE))  # из app.css
         self.assertEqual(self.get(f"/s/assets/v-{tag}/share.js")[:2], (200, web.IMMUTABLE))
+        self.assertEqual(self.get(f"/s/assets/v-{tag}/icons/extended.svg")[:2], (200, web.IMMUTABLE))
         self.assertEqual(self.get(f"/s/assets/v-{tag}/index.html")[0], 404)       # только app.public_files
 
     def test_no_way_out_of_static(self):

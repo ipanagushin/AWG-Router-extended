@@ -96,16 +96,23 @@ class GroupAccountTest(unittest.TestCase):
     def test_group_header_traffic_sums_only_its_clients(self):
         self.store.mutate(lambda st: st.update(client_owners={"first": "anna", "second": "anna", "guest": "boris"}))
         engine = Engine(self.store)
-        engine.clients = [{"ip": f"10.8.1.{i}", "public_key": key, "enabled": enabled}
-                          for i, (key, enabled) in enumerate(
-                              [("first", True), ("second", False), ("guest", True), ("system", True)], 2)]
+        now = time.time()
+        engine.clients = [
+            {"ip": f"10.8.1.{i}", "public_key": key, "enabled": enabled, "live": {"handshake": now - age}}
+            for i, (key, enabled, age) in enumerate(
+                [("first", True, 20), ("second", False, 20), ("guest", True, 20), ("system", True, 200)], 2)
+        ]
         engine.traffic.data = {key: {"total": totals}
                                for key, totals in zip(("first", "second", "guest", "system"),
                                                       ([500, 300], [100, 200], [4000, 1000], [3000, 7000]))}
         with (mock.patch.object(state, "engine", engine), mock.patch.object(state, "store", self.store)):
-            group = state._state_view("anna")
+            group = state.get_state(SimpleNamespace(account="anna", headers={}))
             self.assertEqual(state._state_view("boris")["group_traffic"], {"total_rx": 4000, "total_tx": 1000})
+            system = state.get_state(None)
         self.assertEqual(group["group_traffic"], {"total_rx": 600, "total_tx": 500})
+        self.assertEqual((group["client_total"], group["client_online"]), (4, 2))
+        self.assertEqual((system["client_total"], system["client_online"]), (4, 2))
+        self.assertEqual(len(group["clients"]), 2)
         self.assertNotIn("server_traffic", group)
 
     def test_custom_system_login_and_installer_password(self):

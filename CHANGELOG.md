@@ -3,6 +3,12 @@
 Panels compare their version with the latest GitHub release and show "update available" when
 it grows, so every user-visible change gets a new version.
 
+## 1.25.1 - 2026-12-02
+
+- The panel uses the AWG Router Extended name and a new icon, including on the home screen.
+- The footer links to both repositories and shows the installation's total number of VPN clients.
+- Language and theme controls share one menu in the header.
+
 ## 1.25.0 - 2026-12-02
 
 - Group administrators can see how many of their own and other clients are active on their exits.

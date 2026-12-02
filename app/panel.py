@@ -81,7 +81,7 @@ app = App(BASE, proxy=bool(config.PANEL_PUBLIC_URL))
 app.static = (BASE + "/static", STATIC)
 app.public_static = ("/s/assets", STATIC)   # для личных страниц клиентов (без секретного пути)
 app.public_files = {"share.js", "i18n.js", "theme.js", "qrcode.js", "app.css", "fonts/GolosText.woff",
-                    "fonts/JetBrainsMono.woff2", "fonts/Vazirmatn.woff2"}
+                    "fonts/JetBrainsMono.woff2", "fonts/Vazirmatn.woff2", "icons/extended.svg"}
 app.index_file = os.path.join(STATIC, "index.html")
 
 

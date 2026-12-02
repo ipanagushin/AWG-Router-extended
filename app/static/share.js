@@ -176,7 +176,7 @@ function statusHtml() {
 }
 
 function render() {
-  document.title = D ? `${t("share.title")} · AWG Router` : "AWG Router"; // без имени клиента
+  document.title = D ? `${t("share.title")} · ${APP_NAME}` : APP_NAME; // без имени клиента
   if (ERR) {
     $("#main").innerHTML = `<div class="panel empty"><p>${esc(ERR)}</p></div>`;
     return;

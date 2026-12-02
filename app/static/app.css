@@ -159,29 +159,7 @@ h3 {
   letter-spacing: -0.01em;
 }
 .brand-mark {
-  width: 34px;
-  height: 14px;
-  position: relative;
   flex: none;
-  background: linear-gradient(var(--l1), var(--l1)) center / 16px 4px no-repeat;
-}
-.brand-mark::before,
-.brand-mark::after {
-  content: "";
-  position: absolute;
-  top: 0;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-}
-.brand-mark::before {
-  left: 0;
-  background: var(--l1);
-}
-.brand-mark::after {
-  right: 0;
-  border: 3px solid var(--l2);
-  background: var(--surface);
 }
 .brand-lg {
   font-size: 1.4rem;
@@ -231,7 +209,7 @@ h3 {
   flex: none;
   margin-inline-start: auto;
 }
-.theme-btn,
+.preferences-toggle,
 .logout-btn {
   height: 32px;
   flex: none;
@@ -242,12 +220,45 @@ h3 {
   color: var(--ink-2);
   line-height: 1;
 }
-.theme-btn {
+.panel-preferences {
+  position: relative;
+  z-index: 20;
+}
+.preferences-toggle {
+  display: grid;
   width: 32px;
-  display: inline-grid;
   place-items: center;
   padding: 0;
-  font-size: 1rem;
+  list-style: none;
+}
+.preferences-toggle::-webkit-details-marker {
+  display: none;
+}
+.preferences-menu {
+  position: absolute;
+  inset-inline-end: 0;
+  top: calc(100% + 6px);
+  width: min(230px, calc(100vw - 32px));
+  padding: 8px 12px;
+  background: var(--surface);
+  border: 1px solid var(--rule-strong);
+  border-radius: 10px;
+  box-shadow: var(--shadow);
+}
+.preferences-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding-block: 4px;
+  font-size: 0.86rem;
+}
+.preferences-row > span {
+  color: var(--muted);
+}
+.preferences-row .btn {
+  flex: none;
+  min-height: 32px;
 }
 .logout-btn {
   display: inline-flex;
@@ -258,12 +269,13 @@ h3 {
   font-size: 0.88rem;
   white-space: nowrap;
 }
-.theme-btn:hover,
+.preferences-toggle:hover,
+.panel-preferences[open] .preferences-toggle,
 .logout-btn:hover {
   color: var(--ink);
   border-color: var(--muted);
 }
-.theme-btn svg,
+.preferences-row svg,
 .logout-btn svg {
   display: block;
   flex: none;
@@ -491,6 +503,75 @@ main {
   margin: 0 auto;
   padding: 22px 16px 80px;
 }
+#app {
+  display: flex;
+  flex-direction: column;
+  min-height: 100dvh;
+}
+#app > main {
+  flex: 1;
+  width: 100%;
+  padding-bottom: 32px;
+}
+.panel-footer {
+  border-top: 1px solid var(--rule);
+  background: var(--surface);
+  color: var(--muted);
+}
+.footer-inner {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  max-width: 1180px;
+  margin: 0 auto;
+  padding: 14px 16px;
+  font-size: 0.82rem;
+}
+.footer-project {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 18px;
+}
+.panel-footer a {
+  color: var(--ink-2);
+  text-underline-offset: 3px;
+}
+.panel-footer a:hover {
+  color: var(--primary);
+}
+.footer-clients {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+.footer-count {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 8px;
+  border: 1px solid var(--rule);
+  border-radius: 999px;
+  background: var(--surface-2);
+  white-space: nowrap;
+}
+.footer-count-active:has(.dot.ok) {
+  border-color: color-mix(in srgb, var(--ok) 30%, var(--rule));
+}
+.footer-count .dot {
+  width: 6px;
+  height: 6px;
+  margin-inline-end: 1px;
+}
+.footer-count .dot.ok {
+  box-shadow: none;
+}
+.footer-count bdi {
+  color: var(--ink);
+  font-weight: 650;
+}
 @media (max-width: 640px) {
   .top {
     display: grid;
@@ -505,21 +586,21 @@ main {
   }
   .top .brand {
     grid-area: 1 / 1;
-    white-space: nowrap;
     gap: 7px;
     font-size: 0.95rem;
+    line-height: 1.2;
+  }
+  #app .top .brand {
+    grid-area: 1 / 1 / 2 / 4;
+    max-inline-size: calc(100% - 76px);
   }
   .top-controls {
     grid-area: 1 / 2 / 2 / 4;
     gap: 5px;
   }
-  .top-controls #lang-top {
-    max-inline-size: 88px;
-    padding-inline: 8px 19px;
-    background-position: right 5px center;
-  }
-  [dir="rtl"] .top-controls #lang-top {
-    background-position: left 5px center;
+  .share-top #lang-top {
+    grid-area: 1 / 2 / 2 / 4;
+    justify-self: end;
   }
   .logout-btn {
     width: 32px;
@@ -642,8 +723,26 @@ main {
     padding-top: 14px;
     padding-bottom: calc(80px + env(safe-area-inset-bottom));
   }
+  .panel-footer {
+    margin-bottom: calc(58px + env(safe-area-inset-bottom));
+  }
+  .footer-inner {
+    flex-direction: column;
+    padding: 12px max(16px, env(safe-area-inset-right)) 12px max(16px, env(safe-area-inset-left));
+  }
+  .footer-clients {
+    order: -1;
+  }
   #app:not([hidden]) ~ #toasts {
     bottom: calc(65px + env(safe-area-inset-bottom));
+  }
+}
+@media (max-width: 440px) {
+  .brand-lg {
+    font-size: 1.12rem;
+  }
+  .footer-project {
+    flex-direction: column;
   }
 }
 .section {
@@ -2415,9 +2514,6 @@ dialog:has(#balance-history-rows) {
 /* ---------- справа налево ---------- */
 [dir="rtl"] select {
   background-position: left 11px center;
-}
-[dir="rtl"] .brand-mark {
-  transform: scaleX(-1);
 }
 :lang(fa) body,
 :lang(fa) button,

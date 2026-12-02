@@ -505,10 +505,7 @@ function drawThemeBtn() {
   const b = $("#theme-btn");
   if (!b) return;
   const dark = themeDark();
-  b.innerHTML = dark ? THEME_SUN : THEME_MOON;
-  b.title = t(dark ? "theme.light" : "theme.dark");
-  b.setAttribute("aria-label", b.title);
-  b.setAttribute("aria-pressed", String(dark));
+  b.innerHTML = (dark ? THEME_SUN : THEME_MOON) + `<span>${esc(t(dark ? "theme.light" : "theme.dark"))}</span>`;
   b.onclick = toggleTheme;
 }
 window.addEventListener("awgr-theme", drawThemeBtn);
@@ -517,6 +514,9 @@ function applyStaticTexts() {
     el.textContent = t(el.dataset.i18n);
   });
   drawThemeBtn();
+  const preferencesToggle = $("#preferences-toggle");
+  preferencesToggle.title = t("prefs.title");
+  preferencesToggle.setAttribute("aria-label", preferencesToggle.title);
   const logout = $("#top-logout");
   logout.title = t("sy.logout");
   logout.setAttribute("aria-label", logout.title);
@@ -536,7 +536,8 @@ function codeDigits(v) {
 
 /* ================================================================ вход */
 function showLogin() {
-  document.title = "AWG Router"; // адрес и название сервера — только после входа
+  document.title = APP_NAME; // адрес и название сервера видны только после входа
+  $("#panel-preferences").open = false;
   pollOn = false;
   clearTimeout(pollTimer);
   closeModal();
@@ -681,6 +682,7 @@ async function refresh(auto = false) {
       S.speeds = data.speeds;
       S.engine.last_reconcile = data.last_reconcile;
       S.speed_chart = data.speed_chart;
+      S.client_online = data.client_online;
     } else if (data.same) {
       return; // отпечаток уже не тот (другой ответ успел раньше) — ждём следующий
     } else if (auto && S && anyModal()) {
@@ -798,6 +800,7 @@ async function boot(retry = false) {
 const tabsBar = $("#tabs"),
   tabsMore = $("#tabs-more"),
   tabsExtra = $("#tabs-extra");
+const preferences = $("#panel-preferences");
 if (typeof ResizeObserver === "function") {
   new ResizeObserver(() => document.documentElement.style.setProperty("--tabs-h", tabsBar.offsetHeight + "px")).observe(
     tabsBar
@@ -809,10 +812,19 @@ function toggleExtraTabs(open) {
 }
 
 document.addEventListener("click", (e) => {
-  if (!tabsBar.contains(e.target) && tabsMore.getAttribute("aria-expanded") === "true") toggleExtraTabs(false);
+  const path = e.composedPath();
+  if (!path.includes(tabsBar) && tabsMore.getAttribute("aria-expanded") === "true") toggleExtraTabs(false);
+  if (preferences.open && !path.includes(preferences)) preferences.open = false;
 });
 document.addEventListener("keydown", (e) => {
-  if (e.key !== "Escape" || tabsMore.getAttribute("aria-expanded") !== "true" || anyModal()) return;
+  if (e.key !== "Escape" || anyModal()) return;
+  if (preferences.open) {
+    const restoreFocus = preferences.contains(document.activeElement);
+    preferences.open = false;
+    if (restoreFocus) $("#preferences-toggle").focus();
+    return;
+  }
+  if (tabsMore.getAttribute("aria-expanded") !== "true") return;
   toggleExtraTabs(false);
   if (tabsBar.contains(document.activeElement)) tabsMore.focus();
 });
@@ -875,14 +887,25 @@ function sysmonHtml() {
 /* вкладка браузера: название сервера из настроек, без него — адрес сервера (#38: несколько серверов открыты разом) */
 function renderTitle() {
   const name = (S.settings && S.settings.panel_name) || (S.panel && S.panel.ip) || "";
-  const title = name ? `${name} · AWG Router` : "AWG Router";
+  const title = name ? `${name} · ${APP_NAME}` : APP_NAME;
   if (document.title !== title) document.title = title;
 }
 function renderStatus() {
   renderTitle();
   const tg = S.target;
-  const online = S.clients.filter((c) => c.live && c.live.handshake && S.now - c.live.handshake < 180).length;
+  const online =
+    !groupAdmin() && Number.isInteger(S.client_online)
+      ? S.client_online
+      : S.clients.filter((c) => c.enabled && c.live?.handshake && S.now - c.live.handshake < CLIENT_ONLINE_WINDOW)
+          .length;
   renderBrandTraffic();
+  const footer = $("#footer-clients");
+  footer.hidden = !Number.isInteger(S.client_total) || !Number.isInteger(S.client_online);
+  if (!footer.hidden) {
+    $("#footer-client-count").textContent = fmtNum(S.client_total);
+    $("#footer-online-count").textContent = fmtNum(S.client_online);
+    $("#footer-active .dot").classList.toggle("ok", S.client_online > 0);
+  }
   // состояние: причина ошибки — во всплывающей подсказке, подробности — в полосах под шапкой (по нажатию)
   const [kind, label, hint] = headerState();
   const problem = kind === "bad";

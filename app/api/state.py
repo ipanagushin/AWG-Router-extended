@@ -254,6 +254,11 @@ def get_state(req):
            # скорость клиентов сейчас (список клиентов, 1.23.0): меняется на каждом замере — вне отпечатка
            "speeds": engine.client_speeds()}
     vol["speed_chart"] = engine.traffic.speed_chart(account, vol["now"])
+    cutoff = vol["now"] - 180
+    vol["client_online"] = sum(
+        1 for c in engine.clients
+        if c.get("enabled") and (stamp := (c.get("live") or {}).get("handshake")) and stamp > cutoff
+    )
     if account:
         own = {row["public_key"] for row in out["clients"]}
         vol["speeds"] = {pk: v for pk, v in vol["speeds"].items() if pk in own}
@@ -378,7 +383,7 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
                              "session_hours": auth.SESSION_TTL // 3600},
                 "target": {"exists": t.exists} if t else None,
                 "engine": {"last_reconcile": engine.last_reconcile}, "phase": engine.phase(),
-                "clients": rows, "bot_invites": bool(bot_name), "upstreams": upstreams,
+                "clients": rows, "client_total": len(engine.clients), "bot_invites": bool(bot_name), "upstreams": upstreams,
                 "group_traffic": {key: sum(row["traffic"].get(key, 0) for row in rows)
                                   for key in ("total_rx", "total_tx")},
                 "hosts": hosts, "pool": pool, "pool_active_clients": pool_active,
@@ -444,6 +449,7 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
         "lists": [{**routing.list_view(l), "refs": Store.list_refs(st, l["id"])} for l in st["lists"]],
         "sni": engine.sni_view(),
         "clients": rows,
+        "client_total": len(rows),
         "events": engine.events[-40:][::-1],
         "country_codes": lists.COUNTRY_CODES,
     }

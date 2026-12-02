@@ -284,6 +284,7 @@ class ManifestTest(unittest.TestCase):
         st = os.path.join(ROOT, "app", "static")
         with open(os.path.join(st, "manifest.webmanifest")) as f:
             m = json.load(f)
+        self.assertEqual(m["name"], "AWG Router Extended")
         self.assertEqual((m["start_url"], m["scope"], m["display"]), ("../", "../", "standalone"))
         for icon in m["icons"]:
             self.assertTrue(os.path.isfile(os.path.join(st, icon["src"])), icon["src"])
