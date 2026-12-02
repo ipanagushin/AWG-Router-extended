@@ -98,6 +98,11 @@ def seed_balance_demo():
     owners = {pk: owner for pk, owner in peers.values()}
     end = int(now) // 30 * 30
     times = [ts for day in range(13, 0, -1) for ts in (end - day * 86400 - 30, end - day * 86400)]
+    hour_start = end // 3600 * 3600
+    for hours_ago in range(23, 0, -1):
+        if hours_ago not in (6, 7, 17):
+            stamp = hour_start - hours_ago * 3600 + 1200
+            times.extend((stamp - 30, stamp))
     times.extend(range(end - 900, end + 1, 30))
     for i, stamp in enumerate(times):
         for j, c in enumerate(active):

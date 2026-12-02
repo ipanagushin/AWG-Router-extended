@@ -151,11 +151,13 @@ function drawSpeedChart(container, data) {
       }
     };
   }
+  if (chart.data?.label !== data.label) chart.selected = null;
   chart.data = data;
-  chart.max = Math.max(125000, ...data.points.flatMap(([, down, up]) => [down, up]));
+  chart.max = Math.max(data.minScale ?? 125000, ...data.points.flatMap(([, down, up]) => [down, up]));
   chart.canvas.setAttribute("aria-label", data.label);
   $(".speed-scale", container).textContent = `${fmtMbps(chart.max)} ${t("u.mbps")}`;
-  $(".speed-times", container).innerHTML = `<span>${esc(data.formatTick(data.start))}</span><span>${esc(data.formatTick(data.end))}</span>`;
+  $(".speed-times", container).innerHTML = (data.ticks || [data.start, data.end])
+    .map((ts) => `<span>${esc(data.formatTick(ts))}</span>`).join("");
   renderSpeedPlot(chart);
 }
 

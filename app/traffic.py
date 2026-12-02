@@ -62,6 +62,8 @@ SPEED_WINDOW = 15 * 60
 SPEED_STEP = 30
 SPEED_MAX_GAP = max(3 * SPEED_STEP, 2 * config.RECONCILE_INTERVAL)
 SPEED_KEEP_DAYS = 14
+SPEED_HOUR = 3600
+SPEED_KEEP_HOURS = 24
 
 
 def month_key(ts: float | None = None) -> str:
@@ -70,6 +72,11 @@ def month_key(ts: float | None = None) -> str:
 
 def _speed_dates(now: float) -> list[str]:
     return [time.strftime("%Y-%m-%d", time.gmtime(now - 86400 * i)) for i in range(SPEED_KEEP_DAYS)]
+
+
+def _speed_hours(now: float) -> range:
+    end = int(now) // SPEED_HOUR * SPEED_HOUR
+    return range(end - (SPEED_KEEP_HOURS - 1) * SPEED_HOUR, end + SPEED_HOUR, SPEED_HOUR)
 
 
 def _rec() -> dict:
@@ -141,6 +148,7 @@ class Traffic:
         self._speed_previous: tuple[str, float, dict[str, tuple[int, int]]] | None = None
         self._speed_history: dict[int, dict[str | None, list[int]]] = {}
         self._speed_day: str | None = None
+        self._speed_hour: str | None = None
         self._saved = 0.0
         self._dirty = False
         try:
@@ -231,17 +239,13 @@ class Traffic:
             old = previous[2]
             totals: dict[str | None, list[int]] = {}
             day = time.strftime("%Y-%m-%d", time.gmtime(now))
+            hour = str(int(now) // SPEED_HOUR * SPEED_HOUR)
             if self._speed_day != day:
                 self._speed_day = day
-                keep = set(_speed_dates(now))
-                for record in self.data.values():
-                    days = record.get("speed_days")
-                    if isinstance(days, dict) and (expired := days.keys() - keep):
-                        for date in expired:
-                            days.pop(date)
-                        if not days:
-                            record.pop("speed_days")
-                        self._dirty = True
+                self._prune_speed("speed_days", set(_speed_dates(now)))
+            if self._speed_hour != hour:
+                self._speed_hour = hour
+                self._prune_speed("speed_hours", {str(ts) for ts in _speed_hours(now)})
             month = day[:7]
             for pk, (tx, rx) in current.items():
                 last = old.get(pk)
@@ -253,12 +257,12 @@ class Traffic:
                     _add(totals, owner, rate)
                 if any(rate):
                     record = self.data.setdefault(pk, _rec())
-                    for field, stamp in (("speed_peaks", month), ("speed_days", day)):
+                    for field, stamp in (("speed_peaks", month), ("speed_days", day), ("speed_hours", hour)):
                         peaks = record.get(field)
                         prior = (_pair(peaks.get(stamp)) if isinstance(peaks, dict) else None) or [0, 0]
                         peak = [max(prior[i], rate[i]) for i in range(2)]
                         if peak != prior:
-                            if field == "speed_days" and isinstance(peaks, dict):
+                            if field != "speed_peaks" and isinstance(peaks, dict):
                                 peaks[stamp] = peak
                             else:
                                 record[field] = {stamp: peak}
@@ -267,6 +271,16 @@ class Traffic:
             if totals:
                 self._speed_history[bucket] = totals
             self._speed_history = {ts: v for ts, v in self._speed_history.items() if bucket - SPEED_WINDOW < ts <= bucket}
+
+    def _prune_speed(self, field: str, keep: set[str]) -> None:
+        for record in self.data.values():
+            peaks = record.get(field)
+            if isinstance(peaks, dict) and (expired := peaks.keys() - keep):
+                for stamp in expired:
+                    peaks.pop(stamp)
+                if not peaks:
+                    record.pop(field)
+                self._dirty = True
 
     def speed_chart(self, owner: str | None, now: float) -> dict:
         with self.lock:
@@ -281,6 +295,13 @@ class Traffic:
         with self.lock:
             data = self.data.get(pk, {}).get("speed_days")
             return [[day, *rate] for day in dates if (rate := _pair(data.get(day)))] if isinstance(data, dict) else []
+
+    def speed_hours(self, pk: str, now: float) -> dict:
+        hours = _speed_hours(now)
+        with self.lock:
+            data = self.data.get(pk, {}).get("speed_hours")
+            points = [[ts, *rate] for ts in hours if (rate := _pair(data.get(str(ts))))] if isinstance(data, dict) else []
+        return {"start": hours[0], "end": hours[-1], "step": SPEED_HOUR, "points": points}
 
     def update_outs(self, counters: dict[tuple[str, str], list[int]], out_of, pk_of: dict[str, str],
                     fresh: bool = False, now: float | None = None) -> None:
@@ -488,7 +509,8 @@ class Traffic:
         with self.lock:
             cur = {k: v.get("last") for k, v in self.data.items()}
             out = {}
-            dates = _speed_dates(time.time())
+            now = time.time()
+            periods = {"speed_days": _speed_dates(now), "speed_hours": [str(ts) for ts in _speed_hours(now)]}
             for k, v in (data if isinstance(data, dict) else {}).items():
                 if not isinstance(v, dict) or not _pair(v.get("total")):
                     continue
@@ -504,9 +526,10 @@ class Traffic:
                 if peaks:
                     month = max(peaks)
                     rec["speed_peaks"] = {month: peaks[month]}
-                days = v.get("speed_days")
-                if isinstance(days, dict) and (clean := {day: rate for day in dates if (rate := _pair(days.get(day)))}):
-                    rec["speed_days"] = clean
+                for field, stamps in periods.items():
+                    series = v.get(field)
+                    if isinstance(series, dict) and (clean := {s: rate for s in stamps if (rate := _pair(series.get(s)))}):
+                        rec[field] = clean
                 out[str(k)[:64]] = rec
             self.data = out
             self.outs = outs
@@ -515,6 +538,7 @@ class Traffic:
             self._speed_previous = None
             self._speed_history.clear()
             self._speed_day = None
+            self._speed_hour = None
             self._dirty = True
         self.save()
 

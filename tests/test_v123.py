@@ -352,7 +352,7 @@ class RuleListsTest(unittest.TestCase):
         self.assertIn('if (auto && tab === "server" && !anyModal()) drawEngine();', js)
         self.assertIn("if (!fresh || fresh.outerHTML === el.outerHTML) return;", js)
         # Отдельная вкладка статистики клиента содержит суммы и разбивку по выходам.
-        self.assertIn('<div id="c-pane-stats" class="c-pane">${trafficHtml(c)}</div>', js)
+        self.assertIn('<div id="c-pane-stats" class="c-pane client-stats">${clientStatsHtml(c)}</div>', js)
         # в «+ Добавить список» окна правила нет группы «Страны — готовые правила»
         self.assertNotIn("re.countries", js)
         self.assertNotIn('value="cc:', js)

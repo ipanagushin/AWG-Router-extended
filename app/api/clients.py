@@ -432,7 +432,8 @@ def client_speed_history(req, pk):
     _pk(pk)
     if not any(c["public_key"] == pk for c in engine.clients):
         bad("err.not_found", 404)
-    return {"days": engine.traffic.speed_days(pk)}
+    now = time.time()
+    return {"hours": engine.traffic.speed_hours(pk, now), "days": engine.traffic.speed_days(pk, now)}
 
 
 @app.get("/api/users/{pk:path}/config", scope="client")
