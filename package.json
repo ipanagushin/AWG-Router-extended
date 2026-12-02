@@ -1,0 +1,11 @@
+{
+  "name": "awg-router-extended",
+  "private": true,
+  "scripts": {
+    "format": "prettier --write \"app/static/**/*.{js,css,html,webmanifest}\"",
+    "format:check": "prettier --check \"app/static/**/*.{js,css,html,webmanifest}\""
+  },
+  "devDependencies": {
+    "prettier": "3.10.1"
+  }
+}

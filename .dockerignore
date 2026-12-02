@@ -8,3 +8,4 @@ docs
 *.pyc
 awg-server
 tools
+node_modules

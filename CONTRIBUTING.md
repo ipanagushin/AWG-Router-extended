@@ -40,6 +40,18 @@ before merging and before every release.
 actions and third-party code, nothing loaded from third-party hosts), so a failure there tells you what was missed.
 Network tests (`tests/*_e2e.py`) need root and are listed in the README, "Development".
 
+## Local frontend formatting
+
+Install the pinned development dependency with `npm ci`. Then use `npm run format` to format the JavaScript, CSS, HTML and web manifest in `app/static`, or `npm run format:check` to see which files Prettier would change. The bundled QR code library is excluded.
+
+To format a single file while working on it, pass its path directly to Prettier.
+
+```bash
+npm exec -- prettier --write app/static/js/core.js
+```
+
+Run the Python tests after formatting existing frontend files. Some tests match source snippets from the panel.
+
 ## Pull requests
 
 - Keep one change per pull request, and say what it fixes or adds and how you checked it.
