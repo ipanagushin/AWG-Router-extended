@@ -55,7 +55,7 @@ TO_SRC="${E2E_TO_SRC:-}"
 [ -n "$TO_SRC" ] && LATEST="v${E2E_TO_VERSION:?E2E_TO_VERSION is needed with E2E_TO_SRC}"
 case "$FROM" in
   latest) FROM="$LATEST" ;;
-  previous) FROM="${TAGS[1]:-}"; [ -n "$FROM" ] || fail "no previous release" ;;
+  previous) FROM="${TAGS[1]:-${TAGS[0]}}" ;;  # первый публичный выпуск проверяет повторную установку той же версии
 esac
 ok "from $FROM to $LATEST, AmneziaWG: $MODE"
 

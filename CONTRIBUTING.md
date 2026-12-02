@@ -5,7 +5,7 @@ Thanks for helping. Bug reports, ideas and pull requests are all welcome, in Eng
 
 ## Before you start
 
-- For a question or an early idea, start a thread in [Discussions](https://github.com/r-slashslash/AWG-Router/discussions).
+- For a question or an early idea, use the [fork's issue tracker](https://github.com/ipanagushin/AWG-Router-extended/issues).
 - For a bug or a concrete proposal, open an issue first and use the template. For a larger change,
   describe it in an issue before writing code, so nobody's time is wasted.
 - Vulnerabilities go through the private form, not a public issue: see [SECURITY.md](SECURITY.md).
@@ -18,9 +18,10 @@ New to the code? Start with the [architecture overview](docs/ARCHITECTURE.md).
 - **Every text a user sees exists in four languages: ru, en, zh, fa** (fa is right to left).
   Add the key to all four dictionaries in `app/static/i18n.js` with the same `{placeholders}`.
   Telegram texts live in `notify.TEXTS` and `tgbot.py`.
-- **README changes go to all four files together:** `README.md`, `README.ru.md`, `README.zh.md`,
-  `README.fa.md`. If you only know some of the languages, write the text you can and say so
-  in the pull request; the maintainer will help with the rest.
+- Keep the English and Russian guides and release notes in sync. Update the Chinese and Persian
+  overviews when the basic installation or project description changes.
+- Credit any adapted upstream change with its commit and scope in [docs/UPSTREAM.md](docs/UPSTREAM.md)
+  and in the release notes.
 - Comments and docstrings in `app/`, `tests/` and `tools/` are written in Russian.
   `install.sh` talks only in English.
 - The browser never loads anything from a third-party host: fonts and scripts are served by the panel.
@@ -33,12 +34,10 @@ New to the code? Start with the [architecture overview](docs/ARCHITECTURE.md).
 python3 -m unittest discover tests
 ```
 
-These run without root and must pass, and so do `ruff check .` and `eslint app/static`. Please run them
-yourself: on a pull request GitHub runs only CodeQL, and the maintainer runs these checks and the network tests
-before merging and before every release.
+Run `ruff check .`, `eslint app/static` and `npm run format:check` as well. GitHub runs these checks on pull requests.
 `tests/test_rules.py` checks many of the rules above (translations, saved fields, exit references, pinned
 actions and third-party code, nothing loaded from third-party hosts), so a failure there tells you what was missed.
-Network tests (`tests/*_e2e.py`) need root and are listed in the README, "Development".
+Network tests need a disposable Linux host with root permissions. See the [release guide](docs/RELEASING.md).
 
 ## Local frontend formatting
 

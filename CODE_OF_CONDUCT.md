@@ -23,7 +23,7 @@ expected to keep it a friendly and useful place.
 
 The maintainer may edit or delete comments, close issues and pull requests, and block people
 who break these rules. To report a problem, write privately through the
-[Security tab](https://github.com/r-slashslash/AWG-Router/security/advisories/new) of the
+[Security tab](https://github.com/ipanagushin/AWG-Router-extended/security/advisories/new) of the
 repository and say it concerns conduct.
 
 This text is a short adaptation of the ideas in the

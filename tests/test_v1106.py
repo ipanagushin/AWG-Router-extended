@@ -60,10 +60,10 @@ def opener(release=None, branch=None):
 
 class UpdateCheckTest(unittest.TestCase):
     def test_latest_release_wins(self):
-        urlopen, calls = opener(release="https://github.com/r-slashslash/AWG-Router/releases/tag/v9.1.2",
+        urlopen, calls = opener(release="https://github.com/owner/fork/releases/tag/v2.0.0",
                                 branch="9.9.9")
         with mock.patch("urllib.request.urlopen", urlopen):
-            self.assertEqual(updates.latest_version(), "9.1.2")
+            self.assertEqual(updates.latest_version(), "2.0.0")
         self.assertEqual(calls, [("HEAD", updates.RELEASE_URL)])   # version.py не нужен
 
     def test_no_release_falls_back_to_branch(self):
@@ -74,24 +74,34 @@ class UpdateCheckTest(unittest.TestCase):
                 self.assertEqual(updates.latest_version(), "1.2.3")
 
     def test_other_branch_reads_only_version_py(self):
-        urlopen, calls = opener(release="https://github.com/x/y/releases/tag/v9.0.0", branch="2.0.0")
+        urlopen, calls = opener(release="https://github.com/x/y/releases/tag/v9.0.0", branch="2.0.10")
         with mock.patch("urllib.request.urlopen", urlopen), mock.patch.object(updates, "BRANCH", "dev"):
-            self.assertEqual(updates.latest_version(), "2.0.0")
+            self.assertEqual(updates.latest_version(), "2.0.10")
         self.assertEqual([c[0] for c in calls], ["GET"])
 
+    @mock.patch.object(updates, "VERSION", "2.0.0")
     def test_checker_status(self):
-        urlopen, _ = opener(release="https://github.com/a/b/releases/tag/v999.0.0")
+        urlopen, _ = opener(release="https://github.com/owner/fork/releases/tag/v2.0.1")
         uc = updates.UpdateChecker()
         with mock.patch("urllib.request.urlopen", urlopen):
             uc.check()
-        self.assertEqual(uc.latest, "999.0.0")
+        self.assertEqual(uc.latest, "2.0.1")
         self.assertTrue(uc.available)
         self.assertIsNone(uc.error)
         urlopen, _ = opener()                                   # GitHub не отвечает вовсе
         with mock.patch("urllib.request.urlopen", urlopen):
             uc.check()
         self.assertTrue(uc.error)
-        self.assertEqual(uc.latest, "999.0.0")                  # прежнее значение остаётся
+        self.assertEqual(uc.latest, "2.0.1")
+
+    def test_first_public_release_is_newer_than_development_builds(self):
+        urlopen, _ = opener(release="https://github.com/owner/fork/releases/tag/v2.0.0")
+        for current in ("1.25.0", "1.25.1", "2.0.0"):
+            with self.subTest(current=current), mock.patch.object(updates, "VERSION", current), \
+                    mock.patch("urllib.request.urlopen", urlopen):
+                checker = updates.UpdateChecker()
+                checker.check()
+                self.assertEqual(checker.available, current != "2.0.0")
 
 
 @unittest.skipUnless(shutil.which("bash") and shutil.which("tar"), "needs bash and tar")
@@ -187,8 +197,14 @@ class FetchCodeTest(unittest.TestCase):
         self.assertEqual((rc, urls, ok), (0, [self.REL, self.REL + ".sha256"], True))
 
     def test_branch_only_when_no_release(self):
+        rc, urls, ok = self.run_fetch(codes=f"{self.REL}=404 {self.API}=404")
+        self.assertEqual((rc, urls, ok), (0, [self.REL, self.API, self.MAIN], True))
+
+    def test_published_release_with_missing_archive_never_installs_branch(self):
+        self.write_api_json(assets=())
         rc, urls, ok = self.run_fetch(codes=f"{self.REL}=404")
-        self.assertEqual((rc, urls, ok), (0, [self.REL, self.MAIN], True))
+        self.assertEqual((urls, ok), ([self.REL, self.API], False))
+        self.assertNotEqual(rc, 0)
 
     def test_network_error_never_falls_back_to_branch(self):
         """1.12.2: сбой сети при скачивании релиза — ошибка, а не неопубликованный код из main."""
@@ -229,7 +245,7 @@ class FetchCodeTest(unittest.TestCase):
         self.assertNotEqual(rc, 0)
 
     def test_both_missing(self):
-        rc, urls, ok = self.run_fetch(codes=f"{self.REL}=404 {self.MAIN}=404")
+        rc, urls, ok = self.run_fetch(codes=f"{self.REL}=404 {self.API}=404 {self.MAIN}=404")
         self.assertNotEqual(rc, 0)
         self.assertFalse(ok)
 
@@ -247,8 +263,8 @@ class FetchCodeTest(unittest.TestCase):
         rc, urls, ok = self.run_fetch()
         self.assertEqual(urls, [self.REL, self.REL + ".sha256"])
         self.assertNotEqual(rc, 0)
-        rc, urls, ok = self.run_fetch(codes=f"{self.REL}=404")            # архив ветки тоже проверяется
-        self.assertEqual(urls, [self.REL, self.MAIN])
+        rc, urls, ok = self.run_fetch(codes=f"{self.REL}=404 {self.API}=404")  # архив ветки тоже проверяется
+        self.assertEqual(urls, [self.REL, self.API, self.MAIN])
         self.assertNotEqual(rc, 0)
 
 

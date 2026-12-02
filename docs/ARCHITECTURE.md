@@ -1,4 +1,7 @@
-# Architecture
+# AWG Router Extended architecture
+
+The routing and VPN engine started from upstream 1.24.0. See the [upstream review](UPSTREAM.md)
+for the origin of individual later changes.
 
 A short map of how AWG Router works, for people who want to read or change the code.
 Details live in the code and in the docstrings (written in Russian); numbers live in constants,
@@ -167,16 +170,23 @@ domain rules become a block.
   `text`. Read a text with `Store.list_text`; a backup is `Store.snapshot(texts=True)` (texts inline, as
   before 1.21.0). A new text gets a new file written before `state.json` refers to it; the previous one
   stays while `state.json.bak` needs it.
-- `traffic.json` — counters (`traffic.FORMAT` stays 2 so older panels can still read it).
+- `traffic.json` — counters and bounded speed peaks. The traffic format stays at version 2.
 - `tls.json` — HTTPS settings for this particular server, with the Cloudflare API token when the domain is verified
   through Cloudflare DNS (1.24.0); written `0600`, not part of backups.
-- `/api/state` is polled every few seconds, so keep it small (the clients' live speed, `speeds`, and CPU and memory come with every answer, outside the tag); load big data with separate requests,
+- `/api/state` is polled every few seconds. Speed samples are outside the tag, and the panel requests them only on the Clients tab. Load history with separate requests,
   and read the state once per request (`store.snapshot()` copies all of it). The server keeps connections
   open (HTTP/1.1) and compresses text responses from `web.GZIP_MIN` bytes; static files are compressed once per
   version (`web.gzip_static`). Pages refer to static files as `static/v-<tag>/…` (`App.static_tag`: a hash of the names,
   times and sizes of all of them), sent as `immutable`: the browser keeps them until an update changes the tag. Public routes (`/s/…`) read the state with `store.peek`, without a copy.
 - Requests that change something must come from the panel's own page (`api.auth.same_origin`: `Sec-Fetch-Site`,
   or `Origin`): the `SameSite=Strict` cookie is also sent from other pages of the same site.
+
+## Groups, statistics and administration
+
+- `api/auth.py` authorizes operations by role and owner. Group accounts, client ownership and exit ownership live in the store.
+- `engine/routes.py` evaluates group assignments, fixed exits and fallback policy. `group_access.py` manages timers and records which clients it suspended before changing their enabled state.
+- `balance_journal.py` stores a bounded history for diagnostics. `api/state.py` scopes journal rows and exit activity to the caller. `api/clients.py` serves one client's historical speed peaks on demand.
+- `api/backup.py` preserves group associations and live suspension intent on compatible restores. Treat the full backup as sensitive because it can contain VPN keys.
 
 ## Interface and texts
 

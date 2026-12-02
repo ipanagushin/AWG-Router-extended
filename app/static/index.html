@@ -82,24 +82,11 @@
                 <div class="preferences-row">
                   <span data-i18n="prefs.theme"></span><button type="button" id="theme-btn" class="btn sm"></button>
                 </div>
+                <div class="preferences-actions">
+                  <button type="button" id="preferences-logout" class="btn sm wide" data-i18n="sy.logout"></button>
+                </div>
               </div>
             </details>
-            <button type="button" id="top-logout" class="logout-btn">
-              <svg
-                viewBox="0 0 24 24"
-                width="18"
-                height="18"
-                aria-hidden="true"
-                fill="none"
-                stroke="currentColor"
-                stroke-width="2"
-                stroke-linecap="round"
-                stroke-linejoin="round"
-              >
-                <path d="M10 17l5-5-5-5m5 5H3m11-8h4a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-4" />
-              </svg>
-              <span class="logout-label" data-i18n="sy.logout"></span>
-            </button>
           </div>
         </div>
       </header>
@@ -173,6 +160,9 @@
               <a href="https://github.com/r-slashslash/AWG-Router" target="_blank" rel="noopener noreferrer" dir="ltr"
                 >AWG Router</a
               >
+            </div>
+            <div>
+              <a id="footer-version" target="_blank" rel="noopener noreferrer" hidden></a>
             </div>
           </div>
           <div class="footer-clients" id="footer-clients" role="group" aria-labelledby="footer-clients-label" hidden>

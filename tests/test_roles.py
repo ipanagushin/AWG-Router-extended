@@ -13,7 +13,7 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
 
-from app import balance, checks, nftgen, totp  # noqa: E402
+from app import balance, checks, nftgen, totp, updates  # noqa: E402
 from app.api import auth, backup, clients, exits, state  # noqa: E402
 from app.engine import Engine, sni  # noqa: E402
 from app.engine.common import HelperRT, UpRT  # noqa: E402
@@ -92,6 +92,17 @@ class GroupAccountTest(unittest.TestCase):
             req = self.request("session")
             auth.auth_mw(req)
             self.assertNotIn("accounts", state.get_state(req))
+
+    def test_group_state_shares_installed_release_without_update_status(self):
+        req = self.request("session")
+        auth.auth_mw(req)
+        with mock.patch.object(state, "store", self.store), mock.patch.object(updates, "REPO", "owner/extended"):
+            group = state.get_state(req)["version"]
+            system = state.get_state(None)["version"]
+        self.assertEqual(group, {"current": updates.VERSION,
+                                 "notes_url": f"https://github.com/owner/extended/releases/tag/v{updates.VERSION}"})
+        self.assertEqual(group, {key: system[key] for key in group})
+        self.assertIn("available", system)
 
     def test_group_header_traffic_sums_only_its_clients(self):
         self.store.mutate(lambda st: st.update(client_owners={"first": "anna", "second": "anna", "guest": "boris"}))

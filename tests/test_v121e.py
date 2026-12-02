@@ -1066,6 +1066,17 @@ class PassProcessesTest(unittest.TestCase):
 
 # ============================================================ оптимизация: интерфейс на тысяче клиентов
 class StateTagTest(unittest.TestCase):
+    def test_browser_can_skip_sampling_live_speeds(self):
+        req = Req({})
+        with mock.patch.object(panel.engine, "client_speeds", return_value={"peer": [10, 5]}) as speeds:
+            req.headers = {"X-Speeds": "0"}
+            self.assertEqual(state.get_state(req)["speeds"], {})
+            speeds.assert_not_called()
+            req.headers = {"X-Speeds": "1"}
+            self.assertEqual(state.get_state(req)["speeds"], {"peer": [10, 5]})
+            req.headers = {}
+            self.assertEqual(state.get_state(req)["speeds"], {"peer": [10, 5]})
+
     def test_same_state_short_answer(self):
         now = 2_000_001_000
         peers = [{"ip": "10.8.1.2", "public_key": "client", "enabled": True, "live": {"handshake": now}}]

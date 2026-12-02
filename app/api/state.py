@@ -13,6 +13,7 @@ from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_access, panel_origin, panel_url, store, tls, updates)
 from ..store import Store
 from ..traffic import month_key
+from ..updates import installed_release
 from . import auth, clients, routing, server, telegram
 from ..engine.common import KERNEL_MIN
 
@@ -252,14 +253,15 @@ def get_state(req):
            "system": None if account else {"cpu": 7.0, "cores": 2, "load": [0.14, 0.11, 0.09], "mem": [770 * 2**20, 2 * 2**30]}
            if config.DRY_RUN else hostnet.system_view(),
            # скорость клиентов сейчас (список клиентов, 1.23.0): меняется на каждом замере — вне отпечатка
-           "speeds": engine.client_speeds()}
+           # Браузер вне вкладки «Клиенты» может отказаться от дополнительного опроса AWG.
+           "speeds": {} if headers and headers.get("X-Speeds") == "0" else engine.client_speeds()}
     vol["speed_chart"] = engine.traffic.speed_chart(account, vol["now"])
     cutoff = vol["now"] - 180
     vol["client_online"] = sum(
         1 for c in engine.clients
         if c.get("enabled") and (stamp := (c.get("live") or {}).get("handshake")) and stamp > cutoff
     )
-    if account:
+    if account and vol["speeds"]:
         own = {row["public_key"] for row in out["clients"]}
         vol["speeds"] = {pk: v for pk, v in vol["speeds"].items() if pk in own}
     seen = req.headers.get("X-State-Tag") if req is not None and getattr(req, "headers", None) else None
@@ -389,6 +391,7 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
                 "hosts": hosts, "pool": pool, "pool_active_clients": pool_active,
                 "balance_activity": _balance_overview(st, account, local_day),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
+                "version": installed_release(),
                 "can_create_clients": group_access.can_create(engine, st, account),
                 "group_exit_warning": group_access.warning(st, account, time.time()) if rows else None,
                 "routing": {"default": "block", "rules": []}, "lists": [], "settings": {}}

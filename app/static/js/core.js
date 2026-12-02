@@ -517,9 +517,6 @@ function applyStaticTexts() {
   const preferencesToggle = $("#preferences-toggle");
   preferencesToggle.title = t("prefs.title");
   preferencesToggle.setAttribute("aria-label", preferencesToggle.title);
-  const logout = $("#top-logout");
-  logout.title = t("sy.logout");
-  logout.setAttribute("aria-label", logout.title);
   $("#lang-login").outerHTML = langSelect("lang-login");
   $("#lang-top").outerHTML = langSelect("lang-top");
   bindLang("lang-login");
@@ -584,19 +581,29 @@ $("#login-form").addEventListener("submit", async (e) => {
     }
   }
 });
-async function signOut(e) {
+$("#preferences-logout").onclick = (e) => {
   const button = e.currentTarget;
-  button.disabled = true;
-  try {
-    await api("POST", "logout", {});
-    showLogin();
-  } catch (err) {
-    if (!(err instanceof AuthError)) toast(err.message, true);
-  } finally {
-    button.disabled = false;
-  }
-}
-$("#top-logout").onclick = signOut;
+  $("#panel-preferences").open = false;
+  $("#preferences-toggle").focus();
+  openModal(
+    t("sy.logout"),
+    esc(t("sy.logout_confirm")),
+    `<button type="button" class="btn" data-close autofocus>${esc(t("btn.cancel"))}</button>
+    <button type="button" class="btn danger" id="confirm-logout">${esc(t("sy.logout"))}</button>`
+  );
+  $("#confirm-logout").onclick = async () => {
+    button.disabled = true;
+    closeModal();
+    try {
+      await api("POST", "logout", {});
+      showLogin();
+    } catch (err) {
+      if (!(err instanceof AuthError)) toast(err.message, true);
+    } finally {
+      button.disabled = false;
+    }
+  };
+};
 
 function groupAdmin() {
   return S?.account?.role === "group";
@@ -669,6 +676,7 @@ async function refresh(auto = false) {
     dayStart.setHours(0, 0, 0, 0);
     const headers = {
       "X-AWGR-Day-Start": String(dayStart.getTime() / 1000),
+      "X-Speeds": tab === "clients" ? "1" : "0",
       ...(tagged ? { "X-State-Tag": S.tag } : {})
     };
     const data = await api("GET", "state", undefined, STATE_TIMEOUT_MS, headers);
@@ -906,6 +914,14 @@ function renderStatus() {
     $("#footer-online-count").textContent = fmtNum(S.client_online);
     $("#footer-active .dot").classList.toggle("ok", S.client_online > 0);
   }
+  const v = S.version || {};
+  const release = $("#footer-version");
+  release.hidden = !v.current || !v.notes_url;
+  if (!release.hidden) {
+    const version = `v${v.current}`;
+    release.textContent = t("footer.release_notes", { version });
+    release.href = v.notes_url;
+  }
   // состояние: причина ошибки — во всплывающей подсказке, подробности — в полосах под шапкой (по нажатию)
   const [kind, label, hint] = headerState();
   const problem = kind === "bad";
@@ -918,7 +934,6 @@ function renderStatus() {
     (groupAdmin() ? `<bdi class="status-account">${esc(S.account.username)}</bdi>` : "");
   if (problem) $("#state").onclick = () => window.scrollTo({ top: 0, behavior: "smooth" });
   // новая версия: метка в строке состояния (видна и на телефоне) и точка на вкладке «Система»
-  const v = S.version || {};
   const chip = !updatingTo && v.available ? t("status.update", { version: v.latest }) : ""; // во время обновления говорит сам статус
   if (chip)
     $("#status").insertAdjacentHTML(

@@ -21,6 +21,8 @@ name: Network tests
 on:
   workflow_call:        # из release.yml: перед образами и черновиком релиза
   workflow_dispatch:    # вручную: Actions → Network tests → Run workflow
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -44,12 +46,15 @@ jobs:
       - name: Interface scripts (eslint)
         run: |
           node --version
+          npm ci
+          npm run format:check
           npx --yes eslint@10.1.0 app/static
 
       - name: Unit tests (the image's Python)
         run: python -W always::ResourceWarning -m unittest discover tests
 
   net:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
@@ -123,6 +128,7 @@ jobs:
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/movehost_e2e.py
 
   kernel:
+    if: github.event_name != 'pull_request'
     # Не держит выпуск: сборка DKMS зависит от PPA Amnezia и ядра машины GitHub. Падение видно в прогоне
     # (и в нём же — почему), а черновик всё равно создаётся: по умолчанию панель на amneziawg-go.
     # Две машины: на 24.04 ядро 7.x (модуль PPA может не собраться — проверяется честный отказ команды),

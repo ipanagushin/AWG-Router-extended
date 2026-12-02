@@ -70,7 +70,7 @@ function viewSystem() {
         <div class="field"><span>${esc(t("sy.on_stop"))}</span>
           <div class="seg" id="s-stop"><button type="button" data-v="keep">${esc(t("sy.keep"))}</button><button type="button" data-v="restore">${esc(t("sy.restore"))}</button></div>
           <span class="hint">${esc(t("sy.on_stop_hint"))}</span></div>
-        <div class="actions"><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button><button class="btn sm ghost" id="logout">${esc(t("sy.logout"))}</button></div>
+        <div class="actions"><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></div>
       </div>
     </section>
   </div>
@@ -181,7 +181,6 @@ bind.system = () => {
     toast(t("toast.applying"));
     setTimeout(refresh, 1500);
   };
-  $("#logout").onclick = signOut;
   $("#load-debug").onclick = async () => {
     try {
       const d = await api("GET", "debug");
@@ -483,9 +482,10 @@ function updateNotice() {
   const v = S.version || {},
     u = updState();
   if (updatingTo) return "";
-  const news = v.latest
-    ? `<a href="https://github.com/r-slashslash/AWG-Router/releases/tag/v${esc(v.latest)}" target="_blank" rel="noopener noreferrer">${esc(t("sy.whats_new"))}</a>`
-    : "";
+  const news =
+    v.latest && v.release_url
+      ? `<a href="${esc(v.release_url)}" target="_blank" rel="noopener noreferrer">${esc(t("sy.whats_new"))}</a>`
+      : "";
   if (u.state === "failed" && v.available) {
     const log = updLog.length ? updLog : [];
     return `<div class="notice warn" style="margin:14px 0 0">

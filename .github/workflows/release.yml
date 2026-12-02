@@ -1,7 +1,7 @@
 # Релизы без ручного ввода тега.
 #
 # Каждый push в main: тесты, затем, если версия в app/version.py ещё не выпущена, — черновик
-# релиза v<VERSION> с архивом кода awg-router.tar.gz, его .sha256 и текстом на 4 языках из
+# релиза v<VERSION> с архивом кода awg-router.tar.gz, его .sha256 и текстом на двух языках из
 # release-notes/v<VERSION>.md (нет файла — черновика нет, workflow падает).
 # Новые коммиты с той же версией обновляют этот черновик (архив, текст, коммит тега).
 # Владелец открывает Releases и нажимает Publish: тег создаётся при публикации, вводить его не нужно.
@@ -11,7 +11,7 @@
 #
 # Готовые образы: из того же коммита собираются образ панели (amd64, arm64) и образ сервера AWG
 # (только amd64: базовый amneziavpn/amneziawg-go другим не бывает) и уходят в
-# ghcr.io/<владелец>/awg-router с тегами <VERSION> и server-<VERSION>. Их digest записывается в файл
+# ghcr.io/<владелец>/awg-router-extended с тегами <VERSION> и server-<VERSION>. Их digest записывается в файл
 # IMAGES внутри архива: install.sh скачивает образ по digest вместо сборки на сервере (сборка ходит
 # в dl-cdn.alpinelinux.org и в GitHub по git, а они фильтруются в России, Китае, Иране — issue #8).
 # Архив проверяется по .sha256, digest — сам по себе отпечаток содержимого, так что образ тот же,
@@ -86,7 +86,7 @@ jobs:
           latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo "")
           if [ "$state" = published ]; then
             echo "$tag is already released, nothing to do"
-          elif [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest#v}" "$ver" | sort -V | tail -1)" != "$ver" ]; then
+          elif [ -n "$latest" ] && ! python3 -c 'from app.updates import parse; import sys; raise SystemExit(parse(sys.argv[1]) <= parse(sys.argv[2]))' "$ver" "${latest#v}"; then
             echo "::error::VERSION $ver is not newer than the latest release $latest"; exit 1
           fi
           # ручной запуск: черновик и образы версии — только из main; «check» — только для выпущенной версии
@@ -103,12 +103,12 @@ jobs:
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "state=$state" >> "$GITHUB_OUTPUT"
 
-      - name: Release notes (4 languages)
+      - name: Release notes (English and Russian)
         if: steps.v.outputs.state != 'published'
         run: |
           f="release-notes/${{ steps.v.outputs.tag }}.md"
-          [ -s "$f" ] || { echo "::error::$f is missing: write the release notes in en / ru / zh / fa"; exit 1; }
-          for a in 'id="ru"' 'id="zh"' 'id="fa"'; do
+          [ -s "$f" ] || { echo "::error::$f is missing: write the release notes in en and ru"; exit 1; }
+          for a in 'id="en"' 'id="ru"'; do
             grep -q "$a" "$f" || { echo "::error::$f has no $a section"; exit 1; }
           done
           cp "$f" notes.md
@@ -116,7 +116,7 @@ jobs:
       - name: Image name
         if: steps.v.outputs.state != 'published' || inputs.check
         id: img
-        run: echo "repo=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/awg-router" >> "$GITHUB_OUTPUT"
+        run: echo "repo=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       # binfmt (QEMU для arm64) и BuildKit — тоже чужой код в сборке: по отпечатку, а не по метке по умолчанию
       # (latest, buildx-stable-1), которую можно переставить на другой код (глубокая проверка 1.23.0, Г8).
@@ -283,7 +283,7 @@ jobs:
             gh release upload "$TAG" awg-router.tar.gz awg-router.tar.gz.sha256 --clobber
             for f in sbom-panel.spdx.json sbom-server.spdx.json; do [ -s "$f" ] && gh release upload "$TAG" "$f" --clobber; done || true
           else
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AWG Router $TAG" \
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AWG Router Extended $TAG" \
               --notes-file notes.md awg-router.tar.gz awg-router.tar.gz.sha256
             for f in sbom-panel.spdx.json sbom-server.spdx.json; do [ -s "$f" ] && gh release upload "$TAG" "$f" --clobber; done || true
           fi

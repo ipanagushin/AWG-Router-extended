@@ -34,22 +34,28 @@ read_env() { [ -f "$1" ] && grep -E "^$2=" "$1" | tail -1 | cut -d= -f2- || true
 # Branch main: the archive attached to the latest release (GitHub counts its downloads), checked
 # against its .sha256. If github.com fails to serve it (in Russia /releases/download/ sometimes
 # answers HTTP 504), the same files come through api.github.com, which redirects straight to the
-# file storage. The branch archive is used only when the repository has no release yet (HTTP 404
-# from github.com): a network error or a bad checksum stops here, so an update never installs
+# file storage. The branch archive is used only when both the asset and latest-release API return 404.
+# A missing asset, a network error or a bad checksum stops here, so an update never installs
 # unreleased code instead of the version it announced. Another branch or AWGR_SRC_URL: just that.
 fetch_code() {
-  local tmp url sum_url ok=0 code sum assets api_url api_sum_url urls=()
+  local tmp url sum_url ok=0 code sum assets api_code api_url api_sum_url urls=()
   local accept="Accept: application/octet-stream"
   tmp="$(mktemp -d)" || return 1
   if [ -z "${AWGR_SRC_URL:-}" ] && [ "$BRANCH" = main ]; then
     url="https://github.com/$REPO/releases/latest/download/awg-router.tar.gz"
     sum_url="$url.sha256"
     code=$(curl -sSL --retry 3 --max-time 300 -w '%{http_code}' -o "$tmp/src.tgz" "$url" 2>/dev/null) || true
-    if [ "$code" != 200 ] && [ "$code" != 404 ]; then
+    if [ "$code" != 200 ]; then
       echo "github.com did not serve the release (HTTP ${code:-000}), trying api.github.com …" >&2
+      api_code=$(curl -sSL --retry 2 --max-time 30 -w '%{http_code}' -o "$tmp/release.json" \
+        "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null) || true
+      if [ "$code" = 404 ] && [ "$api_code" != 404 ]; then
+        code=502
+      fi
+    fi
+    if [ "${api_code:-}" = 200 ]; then
       # "name file-url" for each file of the release; grep -o makes it work whatever the JSON layout
-      assets=$(curl -fsSL --retry 2 --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-        | grep -oE '"(url|name)": *"[^"]*"' \
+      assets=$(grep -oE '"(url|name)": *"[^"]*"' "$tmp/release.json" \
         | awk -F'"' '$2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+$/ { u = $4; next }
                      $2 == "name" && u != "" { print $4, u; u = "" }') || true
       api_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz" { print $2; exit }')
@@ -793,12 +799,20 @@ gh_latest() { # $1 owner/repo, $2 tag to use if GitHub does not answer → the l
 
 gh_plugin() { # $1 owner/repo, $2 tag, $3 asset, $4 plugin file — download, check sha256, install
   local tmp sum base="https://github.com/$1/releases/download/$2"
+  GH_WHY=""
   tmp=$(mktemp -d) || return 1
-  if curl -fsSL --retry 3 --max-time 600 -o "$tmp/bin" "$base/$3" 2>/dev/null \
-     && curl -fsSL --retry 3 --max-time 60 -o "$tmp/sums" "$base/checksums.txt" 2>/dev/null; then
+  if ! curl -fsSL --retry 3 --max-time 600 -o "$tmp/bin" "$base/$3" 2>"$tmp/err" \
+     || ! curl -fsSL --retry 3 --max-time 60 -o "$tmp/sums" "$base/checksums.txt" 2>"$tmp/err"; then
+    GH_WHY="$(tail -n 1 "$tmp/err")"
+  else
     sum=$(awk -v f="$3" '{n=$2; sub(/^\*/, "", n)} n == f {print $1}' "$tmp/sums")
     if [ -n "$sum" ] && echo "$sum  $tmp/bin" | sha256sum -c --status 2>/dev/null; then
-      install -D -m 0755 "$tmp/bin" "$PLUGINS/$4"; rm -rf "$tmp"; return 0
+      if install -D -m 0755 "$tmp/bin" "$PLUGINS/$4" 2>"$tmp/err"; then
+        rm -rf "$tmp"; return 0
+      fi
+      GH_WHY="$(tail -n 1 "$tmp/err")"
+    else
+      GH_WHY="missing or incorrect SHA-256 for $3"
     fi
   fi
   rm -rf "$tmp"; return 1
@@ -1303,7 +1317,7 @@ plugin_latest() { # $1 label, $2 owner/repo, $3 tag if GitHub is silent, $4 asse
   { [ -n "$cur" ] && ver_ge "$cur" "${tag#v}"; } && return 0
   echo "  Installing $1 ${tag#v}${cur:+ (installed: $cur)}…"
   gh_plugin "$2" "$tag" "${4//@TAG@/$tag}" "$5" && return 0
-  warn "Could not download $1 ${tag#v} from GitHub"
+  warn "Could not install $1 ${tag#v} from GitHub${GH_WHY:+ ($GH_WHY)}"
   return 1
 }
 dc_ver() { docker compose version --short 2>/dev/null | sed 's/^v//; s/[+-].*//'; }
@@ -1313,14 +1327,20 @@ dc_ver() { docker compose version --short 2>/dev/null | sed 's/^v//; s/[+-].*//'
 if ! docker compose version >/dev/null 2>&1; then
   [ "$PANEL_ONLY" = 0 ] || die "Docker Compose is required to update the installed panel"
   # Ubuntu: docker-compose-v2; Docker's own repo: docker-compose-plugin; Debian 13: docker-compose 2.x
+  dc_pkg=""
   for p in docker-compose-v2 docker-compose-plugin; do
-    apt_has "$p" && apt_install "$p" && docker compose version >/dev/null 2>&1 && break
+    apt_has "$p" && dc_pkg="$p" && apt_install "$p" && docker compose version >/dev/null 2>&1 && break
   done
   if ! docker compose version >/dev/null 2>&1 \
      && LC_ALL=C apt-cache policy docker-compose 2>/dev/null | grep -q 'Candidate: 2\.'; then
-    apt_install docker-compose || true
+    dc_pkg=docker-compose
+    apt_install "$dc_pkg" || true
   fi
-  docker compose version >/dev/null 2>&1 || die "Failed to install Docker Compose"
+  if ! docker compose version >/dev/null 2>&1; then
+    [ -n "$dc_pkg" ] || die "Failed to install Docker Compose: no Compose v2 package in the system repositories"
+    tail -n 15 "$APT_LOG" 2>/dev/null
+    die "Failed to install Docker Compose (package $dc_pkg), see $APT_LOG"
+  fi
 fi
 
 BX_MIN=0.17.0

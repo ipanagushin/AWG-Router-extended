@@ -246,7 +246,7 @@ class WorkflowImagesTest(unittest.TestCase):
         for name in ("Panel image (amd64, arm64)", "AmneziaWG server image (amd64)"):
             self.assertIn("|| inputs.check", self.steps[name])
         for name in ("Anyone can pull the images", "Build the archive", "Create or refresh the draft",
-                     "Release notes (4 languages)"):
+                     "Release notes (English and Russian)"):
             self.assertIn("if: steps.v.outputs.state != 'published'\n", self.steps[name])
             self.assertNotIn("inputs.check", self.steps[name])
 

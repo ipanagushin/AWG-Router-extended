@@ -212,7 +212,9 @@ class ClientSpeedTest(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "..", "app", "api", "state.py"), encoding="utf-8") as f:
             src = f.read()
         i = src.index("vol = {")
-        self.assertIn('"speeds": engine.client_speeds()', src[i:i + 600])
+        volatile = src[i:src.index('vol["speed_chart"]', i)]
+        self.assertIn('"speeds":', volatile)
+        self.assertIn('engine.client_speeds()', volatile)
         from tests import panel_js
         js = panel_js.source()
         self.assertIn("S.speeds = data.speeds", js)
