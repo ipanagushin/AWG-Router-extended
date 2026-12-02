@@ -212,11 +212,14 @@ class ClientSpeedTest(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "..", "app", "api", "state.py"), encoding="utf-8") as f:
             src = f.read()
         i = src.index("vol = {")
-        self.assertIn('"speeds": engine.client_speeds()', src[i:i + 600])
+        volatile = src[i:src.index('vol["speed_chart"]', i)]
+        self.assertIn('"speeds":', volatile)
+        self.assertIn('engine.client_speeds()', volatile)
         from tests import panel_js
         js = panel_js.source()
         self.assertIn("S.speeds = data.speeds", js)
-        self.assertIn('data-speed="${esc(c.public_key)}"></span>', js)  # место в строке пустое — строка та же
+        self.assertIn('data-speed="${esc(c.public_key)}"', js)
+        self.assertIn('class="cl-speed small muted"${speed}>—</span>', js)  # место под скорость есть до первого замера
 
 
 # ------------------------------------------------------------------ бот: запасные пути
@@ -326,7 +329,7 @@ class RuleListsTest(unittest.TestCase):
         self.assertIn("ruleWindow(i === null ?", js)            # свои правила клиента — то же окно
         self.assertIn('okLabel: t("rw.done")', js)
         self.assertIn("dropNewLists(newLists.splice(0))", js)  # окно клиента закрыли без сохранения
-        self.assertIn('if (!dom) { delete r.dns; box.innerHTML = ""; return; }', js)   # свой DNS — только у доменов
+        self.assertRegex(js, r'if \(!dom\) \{\s*delete r\.dns;\s*box\.innerHTML = "";\s*return;\s*\}')
         self.assertNotIn('t("out.via"', js)                     # «Германия», а не «Через «Германия»»
 
     def test_rule_window_audit(self):
@@ -338,7 +341,7 @@ class RuleListsTest(unittest.TestCase):
         self.assertIn("function withRule(rules, i, r) {", js)
         self.assertIn("const keepIds = new Set(r.lists);", js)
         # пока список в правиле скачивается, перерисовка раз в 2,5 с не стирает открытую форму списка
-        self.assertIn("drawLists(true); } }, 2500)", js)
+        self.assertRegex(js, r"drawLists\(true\);\s*\}\s*\}, 2500\)")
         self.assertIn("else if (fb.dataset.key !== `${form.kind}:${form.id || \"\"}`) drawForm();", js)
         # созданные в окне и не попавшие в правило списки удаляются при закрытии окна
         self.assertIn("made.splice(0, made.length, ...made.filter((id) => !keepIds.has(id)));", js)
@@ -350,8 +353,8 @@ class RuleListsTest(unittest.TestCase):
         # «Сервер»: опрос перерисовывает блок «Движок AmneziaWG», когда он изменился (после смены движка)
         self.assertIn('if (auto && tab === "server" && !anyModal()) drawEngine();', js)
         self.assertIn("if (!fresh || fresh.outerHTML === el.outerHTML) return;", js)
-        # окно клиента → «Управление»: «За месяц по выходам» — колонкой рядом с суммами
-        self.assertIn('<div class="c-traffic"><div class="kv">${sums}</div>', js)
+        # Отдельная вкладка статистики клиента содержит суммы и разбивку по выходам.
+        self.assertIn('<div id="c-pane-stats" class="c-pane client-stats">${clientStatsHtml(c)}</div>', js)
         # в «+ Добавить список» окна правила нет группы «Страны — готовые правила»
         self.assertNotIn("re.countries", js)
         self.assertNotIn('value="cc:', js)
@@ -366,10 +369,10 @@ class RuleListsTest(unittest.TestCase):
         from tests import panel_js
         js = panel_js.source()
         # пока переключение или место правила сохраняется, следующее нажатие не проходит (иначе отменяло бы это)
-        self.assertIn("box.inert = true;\n    try { await saveRules(next); }", js)
-        self.assertIn("finally { box.inert = false; }", js)
+        self.assertRegex(js, r"box\.inert = true;\s*try \{\s*await saveRules\(next\);\s*\}")
+        self.assertRegex(js, r"finally \{\s*box\.inert = false;\s*\}")
         # правила поменяли в другой вкладке — опрос перерисовывает строки (старая строка сохранила бы прежний набор)
-        self.assertIn("JSON.stringify(S.routing.rules) !== rulesDrawn)) drawRoutingRules();", js)
+        self.assertRegex(js, r"JSON\.stringify\(S\.routing\.rules\) !== rulesDrawn\)\)\s*drawRoutingRules\(\);")
         self.assertIn("rulesDrawn = JSON.stringify(S.routing.rules);", js)
 
 
@@ -384,7 +387,7 @@ class SmallUiTest(unittest.TestCase):
         self.assertIn(r'"ls.domains_ph": ".net\n.ru\nyoutube.com\ngooglevideo.com\nhttps://example.com/domains.txt"', src)
         with open(os.path.join(root, "app.css"), encoding="utf-8") as f:
             css = f.read()
-        self.assertIn("input[type=search], input[type=date], select, textarea {", css)   # как остальные поля
+        self.assertRegex(css, r'input\[type="?search"?\],\s*input\[type="?date"?\],\s*select,\s*textarea \{')
         self.assertRegex(css, r"\.field \{[^}]*align-content: start")  # поле рядом с высоким не растягивается
 
 
@@ -513,7 +516,10 @@ class ClientIPv6ClosedTest(unittest.TestCase):
         calls = []
 
         class T:
-            key, iface = "k1", "awg0"
+            key, iface, conf_path = "k1", "awg0", "/etc/awg0.conf"
+
+            def read_file(self, path):
+                return "[Interface]\nListenPort = 2098\n"
 
             def ns(self, cmd, check=True, **kw):
                 calls.append(cmd)
@@ -525,7 +531,8 @@ class ClientIPv6ClosedTest(unittest.TestCase):
             self.assertIn("-f", calls[-1])
             e._sync_v6(t)                                               # уже стоит — только проверка
             self.assertEqual(calls[-1][:4], ["nft", "list", "table", "ip6"])
-        text = srv_mod.v6_ruleset("awg0")
+        text = srv_mod.v6_ruleset("awg0", 2098)
+        self.assertIn("udp dport 2098 drop", text)
         self.assertIn('iifname "awg0" reject', text)
         self.assertIn("hook forward", text)
 

@@ -113,7 +113,7 @@ class ShareAtCreateTest(unittest.TestCase):
     def test_route_does_not_clash_with_create(self):
         """Ключ клиента бывает с «/» ({pk:path}), поэтому «обновить» — свой адрес, а не …/shares/<pk>/renew."""
         src = read("app", "api", "clients.py")
-        self.assertIn('@app.post("/api/shares-renew/{pk:path}")', src)
+        self.assertIn('@app.post("/api/shares-renew/{pk:path}", scope="client")', src)
         self.assertIn('"shares-renew/"', read("app", "static", "js", "clients.js"))
 
     def test_invite_needs_bot_name(self):
@@ -127,6 +127,27 @@ class ShareAtCreateTest(unittest.TestCase):
         row = next(r for r in view["clients"] if r.get("share_url"))
         self.assertEqual(row["bot_url"], "https://t.me/my_bot?start=" + row["share_url"].rsplit("/", 1)[1])
 
+    def test_invite_availability_requires_enabled_client_bot_and_known_name(self):
+        configured = cfg(clients=True, control=False)
+        known = {"bot": TOKEN.split(":", 1)[0], "username": "my_bot"}
+        cases = [
+            ({**configured, "enabled": False}, known, False),
+            ({**configured, "token": ""}, known, False),
+            ({**configured, "clients": False, "control": True}, known, False),
+            (configured, {}, False),
+            (configured, known, True),
+        ]
+        for settings, me, available in cases:
+            with (self.subTest(available=available, known_name=bool(me)),
+                  mock.patch.object(telegram.bot, "store") as bot_store,
+                  mock.patch.dict(telegram.bot._st, {"me": me})):
+                bot_store.peek.side_effect = lambda fn: fn({"settings": {"telegram": settings}})
+                for account in (None, "demo-admin"):
+                    view = state._state_view(account)
+                    self.assertIs(view["bot_invites"], available)
+                    if not available:
+                        self.assertFalse(any(row["bot_url"] for row in view["clients"]))
+
     def test_share_info_without_config(self):
         pk = clients.add_user(Req({"name": "share-info"}))["public_key"]
         panel.engine.reconcile()
@@ -137,7 +158,7 @@ class ShareAtCreateTest(unittest.TestCase):
         cfg = clients.share_info(tok)["config"]
         if cfg:                                                       # в демо у клиента панели ключ есть
             self.assertNotIn("name", cfg)
-            self.assertRegex(cfg["filename"], r"^\d{8}\.conf$")
+            self.assertEqual(cfg["filename"], "share-info.conf")
         self.assertIsNone(clients.share_info("y" * 24))
 
 
@@ -478,7 +499,7 @@ class ThemeTest(unittest.TestCase):
 
     def test_mobile_right_column(self):
         css = read("app", "static", "app.css")
-        self.assertRegex(css, r'td\[data-m="right"\] \{[^}]*justify-self: end; text-align: end;')
+        self.assertRegex(css, r'td\[data-m="right"\]\s*\{[^}]*justify-self:\s*end;\s*text-align:\s*end;')
 
 
 class HevTest(unittest.TestCase):
@@ -669,6 +690,8 @@ case "$1" in
   inspect) case "$3" in
              *Mounts*) echo "$MOUNT" ;;
              *Image*) echo sha256:old ;;
+             *ingress-ips*) echo "${INGRESS_IPS:-}" ;;
+             *PortBindings*) echo "${PORT_BINDINGS:-0.0.0.0=41234}" ;;
              *) echo running ;;
            esac ;;
 esac
@@ -720,7 +743,7 @@ class RefreshOwnServerTest(unittest.TestCase):
         out, log = self.run_sh()
         self.assertIn("docker pull ghcr.io/r-slashslash/awg-router@sha256:" + "a" * 64, log)
         self.assertRegex(log, r"docker rename amnezia-awg2 amnezia-awg2-prev-\d{8}-\d{6}")
-        self.assertIn("-p 41234:41234/udp", log)                            # тот же порт — конфиги клиентов те же
+        self.assertIn("-p 0.0.0.0:41234:41234/udp", log)                            # тот же порт — конфиги клиентов те же
         self.assertIn(f"-v {self.tmp}/awg-server/data:/opt/amnezia/awg", log)
         self.assertRegex(log, r"docker rm -f amnezia-awg2-prev-")
         self.assertIn("AmneziaWG runs on the new image", out)
@@ -729,6 +752,18 @@ class RefreshOwnServerTest(unittest.TestCase):
         out, log = self.run_sh(NEW_IMG="sha256:old")
         self.assertNotIn("docker stop", log)
         self.assertNotIn("docker run", log)
+
+    def test_same_image_migrates_wildcard_binding(self):
+        out, log = self.run_sh(NEW_IMG="sha256:old", PORT_BINDINGS="=41234")
+        self.assertIn("-p 0.0.0.0:41234:41234/udp", log)
+        self.assertIn("AmneziaWG runs on the new image", out)
+
+    def test_new_image_keeps_ingress_bindings(self):
+        out, log = self.run_sh(INGRESS_IPS="192.0.2.2,2001:db8::5")
+        self.assertIn("--label io.awg-router.ingress-ips=192.0.2.2 ", log)
+        self.assertIn("-p 192.0.2.2:41234:41234/udp", log)
+        self.assertNotIn("2001:db8::5", log)
+        self.assertIn("AmneziaWG runs on the new image", out)
 
     def test_failure_brings_old_back(self):
         out, log = self.run_sh(UP_RC="1")
@@ -741,10 +776,11 @@ class RefreshOwnServerTest(unittest.TestCase):
         self.assertNotIn("docker pull", log)
         self.assertNotIn("docker stop", log)
 
-    def test_called_on_update(self):
+    def test_server_refresh_is_opt_in(self):
         a = self.sh.index("refresh_own_server() {")
-        self.assertIn("\nrefresh_own_server\n", self.sh[a:])
-        self.assertLess(self.sh.index("\nrefresh_own_server\n"), self.sh.index('step "Starting"'))
+        invocation = '\n[ "$WITH_AWG" = 0 ] || refresh_own_server\n'
+        self.assertIn(invocation, self.sh[a:])
+        self.assertLess(self.sh.index(invocation), self.sh.index('step "Starting"'))
 
 
 
@@ -950,7 +986,7 @@ class ContainerPortTest(unittest.TestCase):
         self.assertEqual(b["Labels"], {"x": "1"})
         self.assertEqual(b["ExposedPorts"], {"40000/udp": {}})
         self.assertEqual(b["HostConfig"]["PortBindings"],
-                         {"40000/udp": [{"HostIp": "", "HostPort": "40000"}, {"HostIp": "::", "HostPort": "40000"}]})
+                         {"40000/udp": [{"HostIp": "0.0.0.0", "HostPort": "40000"}]})
         self.assertTrue(b["HostConfig"]["Privileged"])
         self.assertEqual(system.extra_networks(self.INFO),
                          {"amnezia-dns-net": {"Aliases": ["awg"], "IPAMConfig": {"IPv4Address": "172.29.172.3"}}})
@@ -1067,7 +1103,7 @@ class ContainerPortTest(unittest.TestCase):
 
 
 class ClientLabelTest(unittest.TestCase):
-    """Файл конфига и описание в vpn:// — 8 цифр клиента, а не его имя (1.22.0), и в панели тоже."""
+    """Файл конфига и описание в vpn:// используют имя клиента."""
 
     @classmethod
     def setUpClass(cls):
@@ -1077,16 +1113,14 @@ class ClientLabelTest(unittest.TestCase):
         import base64
         import json as _json
         import zlib
-        from app import users
         pk = clients.add_user(Req({"name": "label-name"}))["public_key"]
         cfg = panel.engine.srv.client_config(pk)
-        self.assertEqual(cfg["filename"], users.conf_filename(pk))
+        self.assertEqual(cfg["filename"], "label-name.conf")
         self.assertEqual(cfg["name"], "label-name")                   # панели имя по-прежнему нужно
         raw = base64.urlsafe_b64decode(cfg["link"][len("vpn://"):] + "==")
         doc = _json.loads(zlib.decompress(raw[4:]))
-        self.assertEqual(doc["description"], users.conf_label(pk))
+        self.assertEqual(doc["description"], "label-name")
         self.assertNotIn("label-name", cfg["conf"])
-        self.assertNotIn("label-name", zlib.decompress(raw[4:]).decode())
 
     def test_no_period_after_a_command(self):
         """Точка сразу за командой копируется вместе с ней — и команда не работает."""

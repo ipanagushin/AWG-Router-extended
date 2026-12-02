@@ -18,7 +18,7 @@ import os
 import sys
 import time
 
-from . import awgconf, awgserver, config, system
+from . import awgconf, awgserver, config, ingress, system
 
 IFACE = "awg0"
 UP_WAIT = 15            # секунд ждать интерфейс после `systemctl enable --now`
@@ -70,6 +70,7 @@ def install(src: str) -> str:
     system.install_host_runtime(t)
     t.write_file(t.conf_path, sc.render())
     t.write_file(t.clients_table_path, table, 0o644)
+    t.change_ingress(sc.port, ())
     # правила «до панели» из контейнера (если они там были) — служба на хосте ставит их до подъёма сервера:
     # иначе до первого прохода панели клиенты шли бы мимо выходов напрямую
     hold = os.path.join(src, system.HOLD_NAME.format(iface=IFACE))
@@ -85,9 +86,8 @@ def install(src: str) -> str:
     else:
         raise MoveError(f"awg-quick@{IFACE} started, but the {IFACE} interface did not come up "
                         f"(journalctl -u awg-quick@{IFACE})")
-    port = int(sc.get("ListenPort"))
-    system.open_firewall_udp(t, port)
-    return f"port={port} clients={len(sc.peers)}"
+    system.open_firewall_udp(t, sc.port)
+    return f"port={sc.port} clients={len(sc.peers)}"
 
 
 def undo() -> None:
@@ -95,8 +95,9 @@ def undo() -> None:
     и контейнер снова главный."""
     t = host_target()
     t.native(["systemctl", "disable", "--now", f"awg-quick@{IFACE}"], check=False, timeout=60)
+    t.native(["nft", "delete", "table", "inet", ingress.host_table(IFACE)], check=False)
     stamp = time.strftime("%Y%m%d-%H%M%S")
-    for p in (t.conf_path, t.clients_table_path):
+    for p in (t.conf_path, t.clients_table_path, t.ingress_path):
         hp = t.host_path(p)
         if os.path.exists(hp):
             os.replace(hp, f"{hp}.failed-{stamp}")

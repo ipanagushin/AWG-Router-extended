@@ -4,16 +4,31 @@
 /* ================================================================ система */
 function viewSystem() {
   const tg = S.target;
-  const P = S.panel || {}, T = P.tls || {};
+  const P = S.panel || {},
+    T = P.tls || {};
+  const accessLabel =
+    P.access === "ssh" ? "sy.access_ssh" : P.access === "proxy" ? "sy.access_proxy" : "sy.access_public";
   const pub = P.access !== "ssh" && (T.mode === "letsencrypt" || T.mode === "selfsigned");
-  const tlsLine = P.access === "ssh" ? t("sy.tls_ssh")
-    : T.busy ? t("sy.tls_busy")
-    : T.active === "letsencrypt" ? t(T.challenge === "cloudflare" ? "sy.tls_le_cf" : "sy.tls_le", { date: fmtTime(T.expires) })
-    : T.active === "custom" ? t("sy.tls_custom", { date: fmtTime(T.expires) })
-    : T.active === "selfsigned" ? t("sy.tls_self") : t("sy.tls_off");
+  const tlsLine =
+    P.access === "ssh"
+      ? t("sy.tls_ssh")
+      : P.access === "proxy"
+        ? t("sy.tls_proxy")
+        : T.busy
+          ? t("sy.tls_busy")
+          : T.active === "letsencrypt"
+            ? t(T.challenge === "cloudflare" ? "sy.tls_le_cf" : "sy.tls_le", { date: fmtTime(T.expires) })
+            : T.active === "custom"
+              ? t("sy.tls_custom", { date: fmtTime(T.expires) })
+              : T.active === "selfsigned"
+                ? t("sy.tls_self")
+                : t("sy.tls_off");
   const W = T.web;
-  const webLine = !W ? "" : W.kind === "manual" ? t("web.manual_set", { server: webLabel(W) })
-    : t("sy.tls_web_file", { server: webLabel(W) });
+  const webLine = !W
+    ? ""
+    : W.kind === "manual"
+      ? t("web.manual_set", { server: webLabel(W) })
+      : t("sy.tls_web_file", { server: webLabel(W) });
   const fallback = T.error && T.active !== T.source && !T.busy;
   return `
   <section class="section">
@@ -21,7 +36,7 @@ function viewSystem() {
     <div class="panel panel-pad">
       <div class="kv">
         <div><span>${esc(t("sy.url"))}</span><b><bdi>${esc(P.url || "—")}</bdi></b></div>
-        <div><span>${esc(t("sy.access_mode"))}</span><b>${esc(t(P.access === "ssh" ? "sy.access_ssh" : "sy.access_public"))}</b></div>
+        <div><span>${esc(t("sy.access_mode"))}</span><b>${esc(t(accessLabel))}</b></div>
         <div><span>${esc(t("sy.cert"))}</span><b>${esc(tlsLine)}</b></div>
         ${pub && W && T.source === "letsencrypt" && T.challenge !== "cloudflare" ? `<div><span>${esc(t("sy.tls_web"))}</span><b style="word-break:normal">${esc(webLine)}</b>${W.file ? `<span class="muted small" dir="ltr" style="display:block;overflow-wrap:anywhere">${esc(W.file)}</span>` : ""}</div>` : ""}
         <div><span>${esc(t("sy.version"))}</span><b>${esc((S.version || {}).current || "—")}</b></div>
@@ -47,10 +62,15 @@ function viewSystem() {
         <label class="field"><span>${esc(t("lang"))}</span>${langSelect("lang-sys")}</label>
         <label class="field"><span>${esc(t("sy.panel_name"))}</span><input type="text" id="s-name" maxlength="40" data-field="panel_name" value="${esc(S.settings.panel_name || "")}" placeholder="${esc(S.panel.ip || "")}" dir="auto">
           <span class="hint">${esc(t("sy.panel_name_hint"))}</span></label>
+        <label class="field"><span>${esc(t("sy.awg_domain"))}</span><input type="text" id="s-awg-domain" maxlength="254" data-field="awg_domain" value="${esc(S.settings.awg_domain || "")}" placeholder="vpn.example.com" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <span class="hint">${esc(t("sy.awg_domain_hint"))}</span></label>
+        <label class="field"><span>${esc(t("sy.group_exit_days"))}</span>
+          <input type="number" id="s-group-exit-days" data-field="group_exit_days" min="1" max="365" step="1" required value="${esc(S.settings.group_exit_days)}">
+          <span class="hint">${esc(t("sy.group_exit_days_hint"))}</span></label>
         <div class="field"><span>${esc(t("sy.on_stop"))}</span>
           <div class="seg" id="s-stop"><button type="button" data-v="keep">${esc(t("sy.keep"))}</button><button type="button" data-v="restore">${esc(t("sy.restore"))}</button></div>
           <span class="hint">${esc(t("sy.on_stop_hint"))}</span></div>
-        <div class="actions"><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button><button class="btn sm ghost" id="logout">${esc(t("sy.logout"))}</button></div>
+        <div class="actions"><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></div>
       </div>
     </section>
   </div>
@@ -82,42 +102,85 @@ bind.system = () => {
   bindUpdate();
   let onStop = S.settings.on_stop || "keep";
   const seg = () => $$("#s-stop button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === onStop));
-  $$("#s-stop button").forEach((b) => b.onclick = () => { onStop = b.dataset.v; seg(); });
+  $$("#s-stop button").forEach(
+    (b) =>
+      (b.onclick = () => {
+        onStop = b.dataset.v;
+        seg();
+      })
+  );
   seg();
-  $("#s-save").onclick = async () => {
+  const save = $("#s-save"),
+    domain = $("#s-awg-domain");
+  const groupDays = $("#s-group-exit-days"),
+    savedDays = groupDays.value;
+  const savedDomain = domain.value;
+  save.onclick = async () => {
+    if (!groupDays.reportValidity()) return;
+    const body = { on_stop: onStop, panel_name: $("#s-name").value.trim() };
+    if (domain.value.trim() !== savedDomain) body.awg_domain = domain.value.trim();
+    if (groupDays.value !== savedDays) body.group_exit_days = groupDays.valueAsNumber;
+    save.disabled = true;
     try {
-      await api("PUT", "settings", { on_stop: onStop, panel_name: $("#s-name").value.trim() });
-      toast(t("toast.settings_saved")); refreshKeep($("#s-save"));
+      const r = await api("PUT", "settings", body);
+      toast(t(r.awg_domain_changed ? "toast.reimport" : "toast.settings_saved"));
+      await refreshKeep(save);
+    } catch (e) {
+      if (!(e instanceof AuthError)) {
+        toast(e.message, true);
+        markField(e, save.closest(".panel"));
+      }
+    } finally {
+      save.disabled = false;
     }
-    catch (e) { toast(e.message, true); }
   };
   const rn = $("#tls-renew");
-  if (rn) rn.onclick = async () => {
-    rn.disabled = true; toast(t("toast.applying"));
-    try { const r = await api("POST", "tls/renew", {}); toast(t(r.ok ? "toast.tls_ok" : "toast.tls_fail"), !r.ok); }
-    catch (e) { toast(e.message, true); }
-    refresh();
-  };
+  if (rn)
+    rn.onclick = async () => {
+      rn.disabled = true;
+      toast(t("toast.applying"));
+      try {
+        const r = await api("POST", "tls/renew", {});
+        toast(t(r.ok ? "toast.tls_ok" : "toast.tls_fail"), !r.ok);
+      } catch (e) {
+        toast(e.message, true);
+      }
+      refresh();
+    };
   const ts = $("#tls-setup");
   if (ts) ts.onclick = tlsModal;
   const tw = $("#tls-web");
-  if (tw) tw.onclick = async () => {
-    tw.disabled = true;
-    try { webModal(await api("GET", "tls/web")); } catch (e) { toast(e.message, true); }
-    tw.disabled = false;
-  };
+  if (tw)
+    tw.onclick = async () => {
+      tw.disabled = true;
+      try {
+        webModal(await api("GET", "tls/web"));
+      } catch (e) {
+        toast(e.message, true);
+      }
+      tw.disabled = false;
+    };
   const tr = $("#tls-web-rm");
-  if (tr) tr.onclick = async () => {
-    const W = S.panel.tls.web;
-    if (!confirm(t("web.remove_confirm", { file: W.file || webLabel(W), server: webLabel(W) }))) return;
-    try { await api("POST", "tls/web", { action: "remove" }); toast(t("web.removed")); } catch (e) { toast(e.message, true); }
-    refresh();
-  };
+  if (tr)
+    tr.onclick = async () => {
+      const W = S.panel.tls.web;
+      if (!confirm(t("web.remove_confirm", { file: W.file || webLabel(W), server: webLabel(W) }))) return;
+      try {
+        await api("POST", "tls/web", { action: "remove" });
+        toast(t("web.removed"));
+      } catch (e) {
+        toast(e.message, true);
+      }
+      refresh();
+    };
   bindTelegram();
   bindSecurity();
   bindBackup();
-  $("#reapply").onclick = async () => { await api("POST", "reapply", {}); toast(t("toast.applying")); setTimeout(refresh, 1500); };
-  $("#logout").onclick = async () => { await api("POST", "logout", {}); showLogin(); };
+  $("#reapply").onclick = async () => {
+    await api("POST", "reapply", {});
+    toast(t("toast.applying"));
+    setTimeout(refresh, 1500);
+  };
   $("#load-debug").onclick = async () => {
     try {
       const d = await api("GET", "debug");
@@ -126,7 +189,9 @@ bind.system = () => {
         ${d.routes ? `<h3 style="margin:16px 0 8px">${esc(t("sy.exit_tables"))}</h3><pre class="code" dir="ltr">${esc(d.routes)}</pre>` : ""}
         ${d.commands && d.commands.length ? `<h3 style="margin:0 0 8px">${esc(t("sy.commands"))}</h3><pre class="code" dir="ltr">${esc(d.commands.join("\n"))}</pre>` : ""}
         <h3 style="margin:16px 0 8px">nftables</h3><pre class="code" dir="ltr">${esc(d.ruleset || t("sy.not_applied"))}</pre>`;
-    } catch (e) { toast(e.message, true); }
+    } catch (e) {
+      toast(e.message, true);
+    }
   };
 };
 
@@ -134,7 +199,9 @@ bind.system = () => {
 /** «nginx на этом сервере» / «nginx в контейнере web» — кто держит порт 80. */
 function webLabel(w) {
   const name = w.process || "?";
-  return w.where === "docker" ? t("web.in_docker", { name, container: w.container || "?" }) : t("web.on_host", { name });
+  return w.where === "docker"
+    ? t("web.in_docker", { name, container: w.container || "?" })
+    : t("web.on_host", { name });
 }
 function tlsModal() {
   const T = S.panel.tls || {};
@@ -142,7 +209,8 @@ function tlsModal() {
   let src = T.source === "custom" ? "custom" : "letsencrypt";
   // как Let's Encrypt проверяет домен (1.24.0): порт 80 (или веб-сервер на нём) либо запись в DNS через API Cloudflare
   let ch = T.challenge === "cloudflare" ? "cloudflare" : "http";
-  const certPh = "/etc/letsencrypt/live/example.com/fullchain.pem", keyPh = "/etc/letsencrypt/live/example.com/privkey.pem";
+  const certPh = "/etc/letsencrypt/live/example.com/fullchain.pem",
+    keyPh = "/etc/letsencrypt/live/example.com/privkey.pem";
   const body = `
     <label class="field"><span>${esc(t("tls.domain"))}</span><input type="text" id="tls-domain" data-field="tls_domain" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(T.domain || "")}" placeholder="panel.example.com">
       <span class="hint">${esc(t("tls.domain_hint", { ip: ip || "IP" }))}</span></label>
@@ -159,13 +227,20 @@ function tlsModal() {
       <label class="field"><span>${esc(t("tls.cert"))}</span><input type="text" id="tls-cert" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(T.cert || "")}" placeholder="${esc(certPh)}"></label>
       <label class="field"><span>${esc(t("tls.key"))}</span><input type="text" id="tls-key" dir="ltr" autocomplete="off" spellcheck="false" value="${esc(T.key || "")}" placeholder="${esc(keyPh)}"></label>
     </div>`;
-  openModal(t("tls.title"), body, `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="tls-apply">${esc(t("tls.apply"))}</button>`);
+  openModal(
+    t("tls.title"),
+    body,
+    `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="tls-apply">${esc(t("tls.apply"))}</button>`
+  );
   const paths = () => {
     const d = $("#tls-domain").value.trim().toLowerCase() || "example.com";
     return { cert: `/etc/letsencrypt/live/${d}/fullchain.pem`, key: `/etc/letsencrypt/live/${d}/privkey.pem` };
   };
   // через Cloudflare подтверждается только домен: IP (с точками или «:») — только порт 80
-  const domainOnly = () => { const d = $("#tls-domain").value.trim(); return !!d && !/^[\d.]+$/.test(d) && !d.includes(":"); };
+  const domainOnly = () => {
+    const d = $("#tls-domain").value.trim();
+    return !!d && !/^[\d.]+$/.test(d) && !d.includes(":");
+  };
   const viaCf = () => src === "letsencrypt" && domainOnly() && ch === "cloudflare";
   const seg = () => {
     $$("#tls-src button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === src));
@@ -174,20 +249,46 @@ function tlsModal() {
     $("#tls-ch-box").hidden = !(src === "letsencrypt" && domainOnly());
     $("#tls-cf-box").hidden = !viaCf();
     const p = paths();
-    $("#tls-src-hint").innerHTML = src === "custom" ? th("tls.custom_hint", { cert: `<bdi dir="ltr">${esc(p.cert)}</bdi>`, key: `<bdi dir="ltr">${esc(p.key)}</bdi>` }) : esc(t(viaCf() ? "tls.le_cf_hint" : "tls.le_hint"));
-    $("#tls-cert").placeholder = p.cert; $("#tls-key").placeholder = p.key;
+    $("#tls-src-hint").innerHTML =
+      src === "custom"
+        ? th("tls.custom_hint", {
+            cert: `<bdi dir="ltr">${esc(p.cert)}</bdi>`,
+            key: `<bdi dir="ltr">${esc(p.key)}</bdi>`
+          })
+        : esc(t(viaCf() ? "tls.le_cf_hint" : "tls.le_hint"));
+    $("#tls-cert").placeholder = p.cert;
+    $("#tls-key").placeholder = p.key;
   };
-  $$("#tls-src button").forEach((b) => b.onclick = () => { src = b.dataset.v; seg(); });
-  $$("#tls-ch button").forEach((b) => b.onclick = () => { ch = b.dataset.v; seg(); });
+  $$("#tls-src button").forEach(
+    (b) =>
+      (b.onclick = () => {
+        src = b.dataset.v;
+        seg();
+      })
+  );
+  $$("#tls-ch button").forEach(
+    (b) =>
+      (b.onclick = () => {
+        ch = b.dataset.v;
+        seg();
+      })
+  );
   $("#tls-domain").oninput = seg;
   seg();
   const apply = async (force) => {
-    const btn = $("#tls-apply"); btn.disabled = true;
+    const btn = $("#tls-apply");
+    btn.disabled = true;
     const before = S.panel.url;
     try {
-      const r = await api("PUT", "tls", { domain: $("#tls-domain").value.trim(), source: src,
-        cert: $("#tls-cert").value.trim(), key: $("#tls-key").value.trim(), force: !!force,
-        challenge: viaCf() ? "cloudflare" : "http", cf_token: viaCf() ? $("#tls-cf").value.trim() : "" });
+      const r = await api("PUT", "tls", {
+        domain: $("#tls-domain").value.trim(),
+        source: src,
+        cert: $("#tls-cert").value.trim(),
+        key: $("#tls-key").value.trim(),
+        force: !!force,
+        challenge: viaCf() ? "cloudflare" : "http",
+        cf_token: viaCf() ? $("#tls-cf").value.trim() : ""
+      });
       if (r.confirm) {
         btn.disabled = false;
         if (confirm(tm(r.confirm) + "\n\n" + t("tls.dns_force"))) return apply(true);
@@ -198,15 +299,25 @@ function tlsModal() {
       if (r.web && r.web.kind !== "none") webModal(r.web);
       else closeModal();
       refresh();
-    } catch (e) { toast(e.message, true); markField(e, $("#modal")); btn.disabled = false; }
+    } catch (e) {
+      toast(e.message, true);
+      markField(e, $("#modal"));
+      btn.disabled = false;
+    }
   };
   $("#tls-apply").onclick = () => apply(false);
 }
 /** Порт 80 занят веб-сервером: добавить наш файл (auto) или показать текст для вставки вручную. */
 function webModal(w) {
-  if (!w || w.kind === "none") { toast(t("web.free")); closeModal(); refresh(); return; }
+  if (!w || w.kind === "none") {
+    toast(t("web.free"));
+    closeModal();
+    refresh();
+    return;
+  }
   const server = webLabel(w);
-  const text = w.auto ? t("web.auto", { file: w.file || "", host: w.host || "" })
+  const text = w.auto
+    ? t("web.auto", { file: w.file || "", host: w.host || "" })
     : `${tm(w.reason)}. ${t("web.manual", { dir: "/var/lib/awg-router/acme" })}`;
   const body = `<p>${esc(t("web.busy", { server }))}</p><p>${esc(text)}</p>
     <pre class="code" dir="ltr" id="web-snippet">${esc(w.snippet || "")}</pre>`;
@@ -216,26 +327,42 @@ function webModal(w) {
   openModal(t("web.title"), body, foot);
   $("#web-copy").onclick = () => copyText(w.snippet || "");
   $("#web-go").onclick = async () => {
-    const b = $("#web-go"); b.disabled = true; toast(t("toast.applying"));
+    const b = $("#web-go");
+    b.disabled = true;
+    toast(t("toast.applying"));
     try {
       await api("POST", "tls/web", { action: w.auto ? "add" : "manual" });
-      closeModal(); toast(t("web.added", { server }));
-    } catch (e) { toast(e.message, true); b.disabled = false; }
+      closeModal();
+      toast(t("web.added", { server }));
+    } catch (e) {
+      toast(e.message, true);
+      b.disabled = false;
+    }
     refresh();
   };
 }
 
 /* ============================================ иконка на главный экран телефона */
-let installPrompt = null;   // Chrome/Edge: событие, которое показывает системное окно установки
-window.addEventListener("beforeinstallprompt", (e) => { e.preventDefault(); installPrompt = e; if (S && tab === "system") render(); });
-window.addEventListener("appinstalled", () => { installPrompt = null; if (S && tab === "system") render(); });
-function standalone() { return matchMedia("(display-mode: standalone)").matches || navigator.standalone === true; }
+let installPrompt = null; // Chrome/Edge: событие, которое показывает системное окно установки
+window.addEventListener("beforeinstallprompt", (e) => {
+  e.preventDefault();
+  installPrompt = e;
+  if (S && tab === "system") render();
+});
+window.addEventListener("appinstalled", () => {
+  installPrompt = null;
+  if (S && tab === "system") render();
+});
+function standalone() {
+  return matchMedia("(display-mode: standalone)").matches || navigator.standalone === true;
+}
 /** «Установить на телефон»: на телефоне — системное окно установки (Chrome) или как добавить вручную;
  *  на компьютере — QR-код адреса панели, чтобы открыть её на телефоне. */
 function installApp() {
   const P = S.panel || {};
   const phone = matchMedia("(pointer: coarse)").matches;
-  const ios = /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
+  const ios =
+    /iPhone|iPad|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
   const steps = `<ul class="small" style="margin:0 0 10px;padding-inline-start:20px">
       ${!phone || !ios ? `<li>${esc(t("app.android"))}</li>` : ""}
       ${!phone || ios ? `<li>${esc(t("app.ios"))}</li>` : ""}</ul>`;
@@ -252,59 +379,113 @@ function installApp() {
         <div><p class="small" style="margin:0 0 6px">${esc(t("app.scan"))}</p>${steps}</div>
       </div>`;
   }
-  if (P.access !== "ssh" && (P.tls || {}).active === "selfsigned") body += `<p class="muted small" style="margin:10px 0 0">${esc(t("app.selfsigned"))}</p>`;
+  if (P.access !== "ssh" && (P.tls || {}).active === "selfsigned")
+    body += `<p class="muted small" style="margin:10px 0 0">${esc(t("app.selfsigned"))}</p>`;
   const go = phone && installPrompt && P.access !== "ssh";
-  openModal(t("app.title"), body,
-    go ? `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="app-install">${esc(t("app.install"))}</button>`
-       : `<button class="btn primary" data-close>${esc(t("btn.close"))}</button>`);
-  if (go) $("#app-install").onclick = async () => {
-    closeModal();
-    installPrompt.prompt();
-    try { await installPrompt.userChoice; } catch { /* окно закрыли */ }
-    installPrompt = null; render();
-  };
+  openModal(
+    t("app.title"),
+    body,
+    go
+      ? `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="app-install">${esc(t("app.install"))}</button>`
+      : `<button class="btn primary" data-close>${esc(t("btn.close"))}</button>`
+  );
+  if (go)
+    $("#app-install").onclick = async () => {
+      closeModal();
+      installPrompt.prompt();
+      try {
+        await installPrompt.userChoice;
+      } catch {
+        /* окно закрыли */
+      }
+      installPrompt = null;
+      render();
+    };
 }
 
 /* ===================================================== обновление панели */
 // версия, до которой идёт обновление (переживает перезагрузку страницы и перезапуск панели)
-let updatingTo = (() => { try { return sessionStorage.getItem("awgr.updating") || ""; } catch { return ""; } })();
-let updLine = "", updLog = [];
+let updatingTo = (() => {
+  try {
+    return sessionStorage.getItem("awgr.updating") || "";
+  } catch {
+    return "";
+  }
+})();
+let updLine = "",
+  updLog = [];
 function setUpdating(v) {
-  updatingTo = v || ""; updLine = "";
-  try { if (v) sessionStorage.setItem("awgr.updating", v); else sessionStorage.removeItem("awgr.updating"); } catch { /* нет хранилища */ }
+  updatingTo = v || "";
+  updLine = "";
+  try {
+    if (v) sessionStorage.setItem("awgr.updating", v);
+    else sessionStorage.removeItem("awgr.updating");
+  } catch {
+    /* нет хранилища */
+  }
 }
-function setUpdLine(text) { updLine = text; const el = $("#upd-line"); if (el) el.textContent = text; }
-function updState() { return (S && S.version && S.version.update) || { state: "idle" }; }
+function setUpdLine(text) {
+  updLine = text;
+  const el = $("#upd-line");
+  if (el) el.textContent = text;
+}
+function updState() {
+  return (S && S.version && S.version.update) || { state: "idle" };
+}
 /** после ответа /api/state: обновление закончилось — перезагрузить страницу (новые скрипты) */
 // обновление запущено не из панели (`awg-router update` в консоли): версии, до которой идёт, страница не знает
 const CLI_UPDATE = "-";
 function followUpdate() {
-  const u = updState(), v = S.version || {};
-  if (!updatingTo && u.state === "running") setUpdating(u.cli ? CLI_UPDATE : (u.to || v.latest || "…"));   // начато в другом окне или в консоли
+  const u = updState(),
+    v = S.version || {};
+  if (!updatingTo && u.state === "running") setUpdating(u.cli ? CLI_UPDATE : u.to || v.latest || "…"); // начато в другом окне или в консоли
   if (!updatingTo) return false;
   const cli = updatingTo === CLI_UPDATE;
-  if (cli ? u.state !== "running" : (u.state === "done" || (v.current && v.current === updatingTo))) {
-    if (cli) { setUpdating(""); location.reload(); return true; }
-    try { sessionStorage.setItem("awgr.updated", v.current || updatingTo); } catch { /* нет хранилища */ }
+  if (cli ? u.state !== "running" : u.state === "done" || (v.current && v.current === updatingTo)) {
+    if (cli) {
+      setUpdating("");
+      location.reload();
+      return true;
+    }
+    try {
+      sessionStorage.setItem("awgr.updated", v.current || updatingTo);
+    } catch {
+      /* нет хранилища */
+    }
     setUpdating("");
     location.reload();
     return true;
   }
-  if (u.state === "failed") { setUpdating(""); loadUpdateLog(); return false; }
+  if (u.state === "failed") {
+    setUpdating("");
+    loadUpdateLog();
+    return false;
+  }
   if (cli) return false;
-  api("GET", "update/status").then((r) => {
-    const last = (r.log || []).filter((l) => !/^(exit=|Update from the panel)/.test(l)).slice(-1)[0];
-    if (last) setUpdLine(last.trim());
-  }).catch(() => {});
+  api("GET", "update/status")
+    .then((r) => {
+      const last = (r.log || []).filter((l) => !/^(exit=|Update from the panel)/.test(l)).slice(-1)[0];
+      if (last) setUpdLine(last.trim());
+    })
+    .catch(() => {});
   return false;
 }
 async function loadUpdateLog() {
-  try { updLog = (await api("GET", "update/status")).log || []; if (tab === "system") render(); } catch { /* панель недоступна */ }
+  try {
+    updLog = (await api("GET", "update/status")).log || [];
+    if (tab === "system") render();
+  } catch {
+    /* панель недоступна */
+  }
 }
 function updateNotice() {
-  const v = S.version || {}, u = updState();
+  const v = S.version || {},
+    u = updState();
   if (updatingTo) return "";
-  const news = v.latest ? `<a href="https://github.com/r-slashslash/AWG-Router/releases/tag/v${esc(v.latest)}" target="_blank" rel="noopener noreferrer">${esc(t("sy.whats_new"))}</a>` : "";
+  const news =
+    v.latest && v.release_url
+      ? `<a href="${esc(v.release_url)}" target="_blank" rel="noopener noreferrer">${esc(t("sy.whats_new"))}</a>`
+      : "";
   if (u.state === "failed" && v.available) {
     const log = updLog.length ? updLog : [];
     return `<div class="notice warn" style="margin:14px 0 0">
@@ -324,25 +505,36 @@ function bindUpdate() {
   if (ph) ph.onclick = installApp;
   if (updState().state === "failed" && !updLog.length && (S.version || {}).available) loadUpdateLog();
   $("#upd-check").onclick = async () => {
-    const b = $("#upd-check"); b.disabled = true;
+    const b = $("#upd-check");
+    b.disabled = true;
     try {
       const r = await api("POST", "update/check", {});
       S.version = { ...S.version, ...r };
       if (r.error) toast(t("sy.check_failed", { error: r.error }), true);
       else if (!r.available) toast(t("sy.up_to_date"));
       render();
-    } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); b.disabled = false; }
+    } catch (e) {
+      if (!(e instanceof AuthError)) toast(e.message, true);
+      b.disabled = false;
+    }
   };
-  $$("[data-update]").forEach((b) => b.onclick = async () => {
-    const v = S.version || {};
-    const stop = (S.settings.on_stop || "keep") === "restore" ? "sy.update_confirm_restore" : "sy.update_confirm_keep";
-    if (!confirm(t(stop, { version: v.latest || "?", setting: t("sy.on_stop") }))) return;
-    b.disabled = true;
-    try {
-      const r = await api("POST", "update/run", {});
-      updLog = [];
-      setUpdating(r.to || v.latest || "…");
-      render();
-    } catch (e) { if (!(e instanceof AuthError)) toast(e.message, true); b.disabled = false; }
-  });
+  $$("[data-update]").forEach(
+    (b) =>
+      (b.onclick = async () => {
+        const v = S.version || {};
+        const stop =
+          (S.settings.on_stop || "keep") === "restore" ? "sy.update_confirm_restore" : "sy.update_confirm_keep";
+        if (!confirm(t(stop, { version: v.latest || "?", setting: t("sy.on_stop") }))) return;
+        b.disabled = true;
+        try {
+          const r = await api("POST", "update/run", {});
+          updLog = [];
+          setUpdating(r.to || v.latest || "…");
+          render();
+        } catch (e) {
+          if (!(e instanceof AuthError)) toast(e.message, true);
+          b.disabled = false;
+        }
+      })
+  );
 }

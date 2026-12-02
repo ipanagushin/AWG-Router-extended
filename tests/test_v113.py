@@ -94,7 +94,7 @@ class PanelHeaderTest(unittest.TestCase):
         self.assertNotIn("status.applied", body)
         self.assertIn("renderBrandTraffic()", body)
         with open(os.path.join(STATIC, "index.html"), encoding="utf-8") as f:
-            self.assertIn('AWG Router<span id="brand-traffic"', f.read())       # справа от названия
+            self.assertRegex(f.read(), r'AWG Router(?: Extended</span\s*>)?\s*</div>\s*<span id="brand-traffic"')
 
     def test_client_month_on_phone(self):
         """Трафик клиента за месяц виден и в карточке на телефоне (раньше ячейка там пряталась)."""
@@ -194,10 +194,11 @@ class BotMenuV113Test(unittest.TestCase):
         self.assertEqual(self.cbs(p)[-2:], ["st", "sv"])
         with mock.patch.object(tgcard, "status", side_effect=tgcard.CardError("no atlas")):
             p = self.press("st")
-        for line in ("Panel › Server", "Panel version:", "AWG version:", "IPv4:", "IPv6:",
+        for line in ("Panel › Server", "Panel version:", "AWG version:", "IPv4:",
                      "Server uptime:", "RAM:", "Clients online:", "Traffic this month:", "Status:"):
             self.assertIn(line, p["text"])
         self.assertNotIn("Host:", p["text"])
+        self.assertNotIn("IPv6:", p["text"])
         self.assertEqual(self.cbs(p)[-2:], ["st", "sv"])
 
     def test_exits_list_and_exit_screen(self):

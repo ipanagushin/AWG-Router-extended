@@ -8,16 +8,18 @@ import json
 import logging
 import os
 import re
+import secrets
 import threading
 import time
 
-from .. import (awgconf, awgserver, checks, cps, notify,
+from .. import (awgconf, awgserver, checks, cps, group_access, notify,
                 system, users)
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
 from ..store import DEFAULT_STATE, Store
 from ..version import VERSION
+from . import auth
 
 log = logging.getLogger("awgr")
 # ------------------------------------------------------- резервная копия
@@ -43,17 +45,49 @@ def get_backup_encrypted(req):
 
 
 def make_backup() -> dict:
-    st = store.snapshot(texts=True)          # тексты ручных списков — в самой копии, как до 1.21.0
     srv = None
-    t = engine.target
-    if t and t.exists:
-        files = {}
-        with engine.lock:
-            for name in (os.path.basename(t.conf_path),) + SERVER_FILES:
-                text = t.read_file(f"{t.dir}/{name}")
-                if text is not None:
-                    files[name] = text
-        srv = {"kind": t.kind, "conf": os.path.basename(t.conf_path), "files": files}
+    with engine.lock:
+        st = store.snapshot(texts=True)      # тексты ручных списков — в самой копии, как до 1.21.0
+        t = engine.target
+        if t and t.exists:
+            conf = os.path.basename(t.conf_path)
+            files = {name: text for name in (conf,) + SERVER_FILES
+                     if (text := t.read_file(f"{t.dir}/{name}")) is not None}
+            srv = {"kind": t.kind, "conf": conf, "files": files}
+    accounts = st.pop("panel_accounts", {})
+    st.pop("group_exit_outages", None)
+    owners = st.pop("client_owners", {})
+    groups = {name: {"clients": [], "exits": []} for name in sorted(accounts)}
+    for pk, name in sorted(owners.items()):
+        if name in groups:
+            groups[name]["clients"].append(pk)
+    scopes = {}
+    if any((u.get("pool_access") or {}).get("scope") == "owner" for u in st["upstreams"]):
+        keys = set(owners) | set(st["keys"]) | set(st["clients"])
+        if srv and (text := srv["files"].get(srv["conf"])):
+            keys.update(p.public_key for p in awgserver.parse(text).peers if awgconf.KEY_RE.fullmatch(p.public_key))
+        for u in st["upstreams"]:
+            if (u.get("pool_access") or {}).get("scope") != "owner":
+                continue
+            owner = u.get("owner")
+            scopes[u["id"]] = {"group": owner is not None, "clients": sorted(pk for pk in keys if owners.get(pk) == owner)}
+    for u in st["upstreams"]:
+        owner = u.pop("owner", None)
+        if owner in groups:
+            groups[owner]["exits"].append(u["id"])
+        u.pop("verified", None)
+    for name, group in groups.items():
+        account = accounts[name]
+        if account.get("primary_exit") in group["exits"]:
+            group["primary_exit"] = account["primary_exit"]
+        if account.get("last_rates"):
+            group["last_rates"] = account["last_rates"]
+        if "allow_no_exit" in account:
+            group["allow_no_exit"] = account["allow_no_exit"]
+    st["groups"] = groups
+    if scopes:
+        # Older panels use these allowlists when they cannot restore group ownership.
+        st["pool_access_backup"] = {"group_clients": sorted(owners), "exits": scopes}
     return {"format": BACKUP_FORMAT, "version": 1, "panel_version": VERSION, "created": time.time(),
             "host": engine.srv.public_host(st), "state": st, "traffic": engine.traffic.export(),
             "server": srv}
@@ -134,19 +168,138 @@ def decrypt_backup(req):
     return {"backup": b}
 
 
-def restore_state(st: dict, new: dict) -> None:
+def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) -> None:
     """Состояние из копии вместо текущего. Адреса и название этого сервера важнее, чем в копии (переезд): и свои из
     панели, и отсутствие своих — тогда остаётся PUBLIC_HOST из .env, а не IP старого сервера в конфигах, ссылке
     и сертификате. Адрес клиента из копии (#37) остаётся, только если он есть и у этого сервера."""
-    own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "extra_hosts", "panel_name")}
+    own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "awg_domain", "extra_hosts", "panel_name")}
+    accounts = st.get("panel_accounts", {})
+    paused = {pk for pk, limit in st.get("limits", {}).items() if limit.get("auto_off") == group_access.AUTO_OFF} \
+        if keep_live_group_pauses else set()
+    if "groups" not in new:
+        for name, rates in Store.group_default_rates(st).items():
+            if name in accounts and rates:
+                accounts[name]["last_rates"] = rates
+    owners = st.get("client_owners", {})
+    exits = {u["id"]: u for u in st.get("upstreams", [])}
     st.clear()
     st.update(new)
+    groups = st.pop("groups", None)
+    pool_backup = st.pop("pool_access_backup", {})
+    if groups is None:
+        restore_legacy_groups(st, accounts, owners, exits, pool_backup)
+    else:
+        restore_groups(st, accounts, exits, groups)
+    if accounts:
+        st["panel_accounts"] = accounts
+    if keep_live_group_pauses:
+        limits = st.setdefault("limits", {})
+        for limit in limits.values():
+            if limit.get("auto_off") == group_access.AUTO_OFF:
+                limit["auto_off"] = None
+        for pk in paused:
+            limits.setdefault(pk, {})["auto_off"] = group_access.AUTO_OFF
     for k, v in own.items():
         st["settings"].pop(k, None)
         if v:
             st["settings"][k] = v
     ok = set(engine.srv.host_choices(st))
     st["chost"] = {k: v for k, v in (st.get("chost") or {}).items() if v in ok}
+
+
+def restore_groups(st: dict, accounts: dict, exits: dict, groups: dict) -> None:
+    owned_exits = {}
+    owned_clients = {}
+    for name, group in groups.items():
+        if name not in accounts:
+            accounts[name] = {"enabled": False, "generation": secrets.token_hex(16)}
+        account = accounts[name]
+        for field in ("primary_exit", "last_rates"):
+            account.pop(field, None)
+            if field in group:
+                account[field] = group[field]
+        if "allow_no_exit" in group:
+            account["allow_no_exit"] = group["allow_no_exit"]
+        owned_clients.update(dict.fromkeys(group["clients"], name))
+        owned_exits.update(dict.fromkeys(group["exits"], name))
+    if owned_clients:
+        st["client_owners"] = owned_clients
+    for u in st["upstreams"]:
+        if owner := owned_exits.get(u["id"]):
+            u["owner"] = owner
+            previous = exits.get(u["id"], {})
+            if previous.get("owner") == owner and previous.get("verified") and previous.get("config") == u["config"]:
+                u["verified"] = True
+
+
+def restore_legacy_groups(st: dict, accounts: dict, owners: dict, exits: dict, pool_backup: dict) -> None:
+    owned = {pk: name for pk, name in owners.items() if pk in st.get("keys", {}) and name in accounts}
+    if owned:
+        st["client_owners"] = owned
+    archived_groups = set(pool_backup.get("group_clients", []))
+    lost_group = (archived_groups | owners.keys()) - owned.keys()
+    for u in st.get("upstreams", []):
+        previous = exits.get(u["id"], {})
+        if previous.get("owner") in accounts:
+            u["owner"] = previous["owner"]
+            if previous.get("verified") and previous.get("config") == u["config"]:
+                u["verified"] = True
+        access = u.get("pool_access")
+        if access and access["scope"] == "owner":
+            saved = pool_backup.get("exits", {}).get(u["id"])
+            owner = u.get("owner")
+            if saved is None:
+                context_changed = not previous or bool(lost_group)
+            else:
+                current_members = {pk for pk in archived_groups if owner and owned.get(pk) == owner}
+                context_changed = lost_group or saved["group"] != bool(owner) or current_members - set(saved["clients"])
+            if context_changed:
+                # У копии нет аккаунтов. При переносе сохраняем круг разрешённых клиентов по ключам.
+                access["scope"] = "selected"
+                access["clients"] = sorted(set(access["clients"]) | set((saved or {}).get("clients", [])))
+
+
+def clean_backup_groups(groups: dict, st: dict) -> dict:
+    at = checks.backup_field
+    known_exits = {u["id"] for u in st["upstreams"]}
+    seen_exits, seen_clients = set(), set()
+    result = {}
+
+    def fail(path: str):
+        bad(Msg("err.backup_field", field=path))
+
+    for name, group in groups.items():
+        path = f"groups.{name[:32]}"
+        if name == auth.SYSTEM_ACCOUNT:
+            bad(Msg("err.backup_group_conflict", name=name))
+        at(path, lambda: auth.group_username(name))
+        if not isinstance(group, dict):
+            fail(path)
+        clients = at(path + ".clients", lambda: checks.client_keys(group.get("clients")))
+        if seen_clients.intersection(clients):
+            fail(path + ".clients")
+        seen_clients.update(clients)
+        exits = group.get("exits")
+        if not isinstance(exits, list) or any(not isinstance(uid, str) or uid not in known_exits for uid in exits):
+            fail(path + ".exits")
+        if seen_exits.intersection(exits):
+            fail(path + ".exits")
+        seen_exits.update(exits)
+        entry = {"clients": clients, "exits": list(dict.fromkeys(exits))}
+        if "allow_no_exit" in group:
+            entry["allow_no_exit"] = at(path + ".allow_no_exit", lambda: checks.flag(group["allow_no_exit"]))
+        if "primary_exit" in group:
+            if group["primary_exit"] not in exits:
+                fail(path + ".primary_exit")
+            entry["primary_exit"] = group["primary_exit"]
+        if "last_rates" in group:
+            rates = group["last_rates"]
+            if not isinstance(rates, dict):
+                fail(path + ".last_rates")
+            if caps := at(path + ".last_rates", lambda: checks.rates(rates)):
+                entry["last_rates"] = {key: value for key, value in caps.items() if value is not None}
+        result[name] = entry
+    return result
 
 
 def clean_backup_state(new: dict) -> dict:
@@ -202,6 +355,12 @@ def clean_backup_state(new: dict) -> dict:
         for k in ("rate_down", "rate_up"):
             if u.get(k) not in (None, "") and (v := at(f"{f}.{k}", lambda: checks.rate(u[k]))):
                 e[k] = v
+        if "group_preference" in u:
+            preference = at(f + ".group_preference", lambda: checks.group_preference(u["group_preference"]))
+            if preference != "normal":
+                e["group_preference"] = preference
+        if u.get("pool_access") is not None:
+            e["pool_access"] = at(f + ".pool_access", lambda: checks.pool_access(u["pool_access"]))
         if "quic" in u and soft(lambda: checks.quic(u["quic"]), False) and pc.kind == "socks5":
             e["quic"] = True
         # свой список сайтов выхода (окно выхода): только если это список доменов из этой же
@@ -235,6 +394,25 @@ def clean_backup_state(new: dict) -> dict:
     if soft(lambda: checks.strict(r.get("strict")), None):
         st["routing"]["strict"] = True
 
+    if "pool_access_backup" in new:
+        snapshot = obj("pool_access_backup")
+        scopes = snapshot.get("exits")
+        if not isinstance(scopes, dict):
+            fail("pool_access_backup.exits")
+        clean_scopes = {}
+        for uid, saved in scopes.items():
+            path = f"pool_access_backup.exits.{uid}"
+            u = Store.upstream(st, uid)
+            if not u or (u.get("pool_access") or {}).get("scope") != "owner" or not isinstance(saved, dict) \
+                    or type(saved.get("group")) is not bool:
+                fail(path)
+            clients = at(path + ".clients", lambda: checks.client_keys(saved.get("clients")))
+            clean_scopes[uid] = {"group": saved["group"], "clients": clients}
+        group = at("pool_access_backup.group_clients", lambda: checks.client_keys(snapshot.get("group_clients")))
+        st["pool_access_backup"] = {"group_clients": group, "exits": clean_scopes}
+    if "groups" in new:
+        st["groups"] = clean_backup_groups(obj("groups"), st)
+
     # политики клиентов
     for pk, c in obj("clients").items():
         f = f"clients.{pk[:12]}"
@@ -242,6 +420,14 @@ def clean_backup_state(new: dict) -> dict:
         if not isinstance(c, dict):
             fail(f)
         st["clients"][pk] = {**at(f, lambda: checks.client_policy(st, c)), "name": str(c.get("name") or "")[:60]}
+        if c.get("fixed_exit") is not None:
+            uid = c["fixed_exit"]
+            if not isinstance(uid, str) or not checks.ID_RE.fullmatch(uid):
+                fail(f + ".fixed_exit")
+            st["clients"][pk]["fixed_exit"] = uid
+            if "fixed_fallback" in c:
+                st["clients"][pk]["fixed_fallback"] = at(f + ".fixed_fallback",
+                                                         lambda: checks.fixed_fallback(c["fixed_fallback"]))
 
     # закрытые ключи клиентов
     for pk, priv in obj("keys").items():
@@ -258,7 +444,7 @@ def clean_backup_state(new: dict) -> dict:
             "expires": soft(lambda: checks.expires(L.get("expires")), None),
             "quota": soft(lambda: checks.quota(L.get("quota")), None),
             "period": soft(lambda: checks.period(L.get("period")), "month"),
-            "auto_off": ao if ao == "exp" or (isinstance(ao, str) and ao.startswith("quota:")
+            "auto_off": ao if ao in ("exp", group_access.AUTO_OFF) or (isinstance(ao, str) and ao.startswith("quota:")
                                               and checks.quota_key(ao[6:])) else None,
             "exp_done": soft(lambda: checks.expires(L.get("exp_done")), None),
             "quota_done": checks.quota_key(L.get("quota_done")),
@@ -298,6 +484,8 @@ def clean_backup_state(new: dict) -> dict:
     if "list_update_hours" in s:
         out["list_update_hours"] = at("settings.list_update_hours",
                                       lambda: checks.list_update_hours(s["list_update_hours"]))
+    if "group_exit_days" in s:
+        out["group_exit_days"] = at("settings.group_exit_days", lambda: checks.group_exit_days(s["group_exit_days"]))
     if v := soft(lambda: checks.on_stop(s.get("on_stop")), None):
         out["on_stop"] = v
     if s.get("shaping") is not None and (v := at("settings.shaping", lambda: checks.shaping_limits(s["shaping"]))):
@@ -305,6 +493,9 @@ def clean_backup_state(new: dict) -> dict:
     if s.get("client_dns") is not None:
         # IPv6 DNS из копий до 1.6.0 не берём: в туннеле только IPv4
         out["client_dns"] = at("settings.client_dns", lambda: users.check_client_dns(s["client_dns"], old_v6=True))
+    if dns := {pk: at(f"client_dns.{pk}", lambda: users.check_client_dns(value, old_v6=True))
+               for pk, value in obj("client_dns").items() if pk in st["keys"]}:
+        st["client_dns"] = dns
     for k in ("panel_dns", "dom_filter"):
         if (v := soft(lambda: users.check_flag(s.get(k)), None)) is not None:
             out[k] = v
@@ -382,11 +573,11 @@ def restore_backup(req):
             bad("err.backup_kind")
         sc, srv_files = clean_server_files(srv, t.kind)
 
-    store.mutate(lambda st: restore_state(st, new))
-    engine.traffic.replace(b.get("traffic") or {})
     restarted = False
-    if sc is not None:
-        with engine.lock:
+    with engine.lock:
+        store.mutate(lambda st: restore_state(st, new, keep_live_group_pauses=sc is None))
+        engine.traffic.replace(b.get("traffic") or {})
+        if sc is not None:
             cur = engine.srv.load(t)[0] if t.read_file(t.conf_path) else None
             if t.kind != "host" and cur is not None:
                 sc.set("ListenPort", str(cur.port))   # порт контейнера задан Docker'ом
@@ -398,6 +589,7 @@ def restore_backup(req):
                 system.open_firewall_udp(t, sc.port)
             t.restart()
             restarted = True
+    if restarted:
         engine.event("warn", Msg("ev.restored_server"))
     else:
         engine.event("info", Msg("ev.restored"))

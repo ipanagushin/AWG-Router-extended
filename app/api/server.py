@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 import time
 
-from .. import (config, hostnet, kernelmod, selfupdate, system, tlsconf, tlsmgr, webfront)
+from .. import (config, kernelmod, selfupdate, system, tlsconf, tlsmgr, webfront)
 from ..checks import bad
 from ..i18n import Msg, MsgError, msg_of
 from ..panel import (app, engine, panel_url, store, tls, updates,
@@ -80,6 +80,11 @@ def put_server(req):
     if tls.names() != names:
         tls.reconfigure()              # адрес панели или второй адрес сертификата сменился
     return res
+
+
+@app.put("/api/server/ingress")
+def put_server_ingress(req):
+    return user_errors(lambda: engine.srv.update_ingress(req.json().get("ips")))
 
 
 # ------------------------------------------------------- модуль ядра (рекомендуемый движок)
@@ -192,10 +197,9 @@ def tls_renew(req):
 
 
 def _server_ips() -> list[str]:
-    """Адреса этого сервера: внешний IPv4 (проверка «напрямую»), адрес из настроек, IPv6 интерфейсов."""
+    """Внешний IPv4 сервера и IPv4 из настроек."""
     ips = [engine.public_v4, engine.srv.public_host(store.snapshot()), config.PUBLIC_HOST]
-    ips += hostnet.global_ipv6()
-    return [a for a in ips if a and tlsmgr._is_ip(a)]
+    return [a for a in ips if a and ":" not in a and tlsmgr._is_ip(a)]
 
 
 def _need_web(host: str) -> dict | None:
@@ -215,8 +219,7 @@ def tls_set(req):
         bad("tls.off")
     body = req.json()
     domain = str(body.get("domain") or "").strip().lower().rstrip(".")
-    # «%» — зона IPv6 (fe80::1%eth0): ipaddress принимает в ней любой текст, а домен уходит в настройки веб-сервера
-    if domain and ("%" in domain or not (checks.HOSTNAME_RE.fullmatch(domain) or tlsmgr._is_ip(domain))):
+    if domain and (":" in domain or not (checks.HOSTNAME_RE.fullmatch(domain) or tlsmgr._is_ip(domain))):
         bad("tls.bad_domain")
     src = body.get("source")
     if src not in tlsconf.SOURCES:

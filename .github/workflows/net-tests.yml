@@ -21,6 +21,8 @@ name: Network tests
 on:
   workflow_call:        # из release.yml: перед образами и черновиком релиза
   workflow_dispatch:    # вручную: Actions → Network tests → Run workflow
+  pull_request:
+    branches: [main]
 
 permissions:
   contents: read
@@ -31,6 +33,8 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
@@ -41,19 +45,29 @@ jobs:
           python -m pip install -q ruff==0.16.9
           ruff check . --output-format github
 
-      - name: Interface scripts (eslint)
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce  # v7.2.0
+        with:
+          node-version: "24"
+          package-manager-cache: false
+
+      - name: Interface scripts (Prettier and ESLint)
         run: |
           node --version
+          npm ci
+          npm run format:check
           npx --yes eslint@10.1.0 app/static
 
       - name: Unit tests (the image's Python)
         run: python -W always::ResourceWarning -m unittest discover tests
 
   net:
+    if: github.event_name != 'pull_request'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
@@ -123,6 +137,7 @@ jobs:
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/movehost_e2e.py
 
   kernel:
+    if: github.event_name != 'pull_request'
     # Не держит выпуск: сборка DKMS зависит от PPA Amnezia и ядра машины GitHub. Падение видно в прогоне
     # (и в нём же — почему), а черновик всё равно создаётся: по умолчанию панель на amneziawg-go.
     # Две машины: на 24.04 ядро 7.x (модуль PPA может не собраться — проверяется честный отказ команды),
@@ -136,6 +151,8 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:

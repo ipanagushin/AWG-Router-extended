@@ -49,7 +49,7 @@ class DiagMixin:
         → (IPv4, выход: "direct" | "up:<id>"). Блок или нет сервера — исключение (вызывающий берёт резолвер хоста)."""
         st = self.store.snapshot()
         out = self.default_out(st, pk)
-        eff = self.resolve(out, st)
+        eff = self.resolve_client(out, st, pk)
         t = self.target
         if config.DRY_RUN or eff == "block" or not t or not t.exists:
             raise system.SysError(Msg("tr.no_dns_path"))
@@ -77,14 +77,22 @@ class DiagMixin:
                 if f"up:{u['id']}" != via and u.get("enabled", True)
                 and (self.health.get(u["id"]) or {}).get("healthy")]
 
-    def probe(self, out: str) -> dict:
+    def probe(self, out: str, *, owner: str | None = None) -> dict:
         """Проверка выхода: внешний IP, страна, задержка."""
         t = self.target
         if not t:
             raise system.SysError(self.target_error if isinstance(self.target_error, Msg)
                                   else Msg("sys.no_container"))
         st = self.store.snapshot()
-        eff = self.resolve(out, st)
+        iface = None
+        if owner:
+            u = Store.upstream(st, out[3:]) if out.startswith("up:") else None
+            r = self.rt.get(u["id"]) if u and u.get("owner") == owner and u.get("enabled", True) else None
+            if not r or r.num != u["num"]:
+                return {"ok": False, "error": Msg("probe.blocked")}
+            eff, iface = r.num, r.iface
+        else:
+            eff = self.resolve(out, st)
         if eff == "block":
             return {"ok": False, "error": Msg("probe.blocked")}
         mark = 0 if eff == "direct" else nftgen.mark_for(eff)
@@ -102,7 +110,8 @@ class DiagMixin:
             return {**res, "udp": False} if socks else res
         # имена разбираем в сети панели — в сети контейнера может не быть DNS
         hosts = [f"{h}={ip}" for h, ip in awgconf.resolve_many(PROBE_HOSTS, 4).items()]
-        p = t.ns(["python3", PROBE, str(mark), *(["--udp"] if socks else []), *hosts],
+        p = t.ns(["python3", PROBE, str(mark), *(["--interface", iface] if iface else []),
+                  *(["--udp"] if socks else []), *hosts],
                  check=False, timeout=35)
         try:
             res = json.loads(p.stdout)
@@ -143,7 +152,7 @@ class DiagMixin:
                 if dom:
                     steps.append(Msg("tr.match_domain", list=lid, domain=dom))
                     out = out_of(r)
-                    return {"result": out, "effective": self.resolve(out, st), "steps": steps,
+                    return {"result": out, "effective": self.resolve_client(out, st, pk), "steps": steps,
                             "rule": r.get("comment") or r["id"], "domain": dom}
         for r in pol["rules"]:
             for lid in r["lists"]:
@@ -153,14 +162,14 @@ class DiagMixin:
                 if hit:
                     steps.append(Msg("tr.match", list=lid, net=hit))
                     out = out_of(r)
-                    return {"result": out, "effective": self.resolve(out, st), "steps": steps,
+                    return {"result": out, "effective": self.resolve_client(out, st, pk), "steps": steps,
                             "rule": r.get("comment") or r["id"]}
         out = self.default_out(st, pk, pol)
-        if out != pol["default"]:
+        if out != pol["default"] and not pol.get("fixed_exit"):
             steps.append(Msg("tr.balance" if pk else "tr.balance_new",
                              exit=(Store.upstream(st, out[3:]) or {}).get("name", out)))
         else:
             steps.append(Msg("tr.default_client" if pk and st["clients"].get(pk, {}).get(
                 "outbound", "inherit") != "inherit" else "tr.balance_down" if pol.get("balanced")
                 else "tr.default"))
-        return {"result": out, "effective": self.resolve(out, st), "steps": steps}
+        return {"result": out, "effective": self.resolve_client(out, st, pk), "steps": steps}

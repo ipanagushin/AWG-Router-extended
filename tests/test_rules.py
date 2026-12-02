@@ -25,7 +25,11 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # tests/panel
 import panel_js  # noqa: E402
 
 LANGS = ("ru", "en", "zh", "fa")
-STR = r'"((?:[^"\\]|\\.)*)"'
+JS_STRING = r'"(?:[^"\\]|\\.)*"'
+I18N_ENTRY = re.compile(
+    rf'(?:"(?P<quoted>[a-z][\w.]*)"|\b(?P<bare>[a-z]\w*)):\s*'
+    rf'(?:(?P<text>{JS_STRING})|\{{(?:{JS_STRING}|[^"{{}}])*\}})'
+)
 
 
 def read(*path) -> str:
@@ -44,8 +48,9 @@ def i18n() -> dict[str, dict[str, str | None]]:
     for m in re.finditer(r"Object\.assign\(I18N\.(\w+), \{(.*?)\n\}\);", js, re.S):
         blocks.append((m.group(1), m.group(2)))
     for lang, body in blocks:
-        for k, v in re.findall(rf'"([a-z][\w.]*)":\s*(?:{STR}|\{{)', body):
-            out[lang][k] = v if v or not body.split(f'"{k}":', 1)[1].lstrip().startswith("{") else None
+        for match in I18N_ENTRY.finditer(body):
+            key = match["quoted"] or match["bare"]
+            out[lang][key] = match["text"][1:-1] if match["text"] is not None else None
     return out
 
 
@@ -73,7 +78,7 @@ class I18nTest(unittest.TestCase):
         """Ключи из t("…") / th("…") в браузере и из Msg("…") / bad("…") на сервере."""
         keys = set(self.d["en"])
                 # только целые ключи: t("cl.sort_" + x) собирается на лету и здесь не проверяется
-        lit = r'\bth?\("([a-z][\w.]*)"\s*[,)]'
+        lit = r'\bth?\(\s*"([a-z][\w.]*)"\s*[,)]'
         used = set(re.findall(lit, panel_js.source() + read("app", "static", "share.js")))
         files = [os.path.relpath(os.path.join(d, n), ROOT) for d, _, names in os.walk(os.path.join(ROOT, "app"))
                  for n in names if n.endswith(".py")]

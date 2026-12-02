@@ -20,8 +20,10 @@ import os
 import signal
 import threading
 import time
+from contextlib import contextmanager
 
-from .. import awgconf, balance, config, domains, hostnet, limits, lists, nftgen, system
+from .. import awgconf, balance, config, domains, group_access, hostnet, limits, lists, nftgen, system
+from ..balance_journal import BalanceJournal, utc_stamp
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
@@ -30,7 +32,7 @@ from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
 from .diag import DiagMixin
 from .dns import DnsMixin
 from .routes import RoutesMixin
-from .server import ServerMixin
+from .server import ServerMixin, V6_TABLE
 from .sni import SniMixin
 from .speed import SpeedMixin
 from .tunnels import TunnelsMixin
@@ -56,6 +58,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.rt: dict[str, UpRT] = {}
         self.health: dict[str, dict] = {}
         self.clients: list[dict] = []
+        self.recent_client_exits: dict[str, list[str]] = {}
         self.applied_hash: str | None = None
         self._hold_key: tuple | None = None      # с чем записан файл правил «до панели» (_save_hold)
         self._hold_ok: dict[str, bool] = {}      # контейнер сервера сам ставит эти правила при запуске
@@ -129,6 +132,17 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._rr_busy: set[str] = set()          # выходы, у которых сейчас заново разбирается имя
         self._up_fail: dict[str, dict] = {}     # uid → {"n", "next", "sig", "err"}: неудачные запуски
         self.balancer = balance.Balancer()      # скорости выходов и распределение клиентов
+        self.group_balancer = balance.GroupBalancer()
+        self.group_access_ready_at = 0
+        self.balance_journal = BalanceJournal(os.path.join(os.path.dirname(store.path), "balance-journal"))
+        self.group_balance_owners: dict[str, str | None] = {}
+        self._group_applied: dict[str, str | None] = {}
+        self._group_applied_exits: dict[str, dict] = {}
+        self._group_current_exits: dict[str, dict] = {}
+        self._group_pending: dict[str, dict] = {}
+        self._group_failed: set[str] = set()
+        self._group_plan_ready = False
+        self._group_probe_slots = threading.BoundedSemaphore(16)
         self.bal: dict[str, str] = {}           # балансировка: клиент → id выхода (пусто — выключена)
         self.bal_new: str | None = None         # выход для нового клиента (ещё не в self.bal)
         self.bal_nums: set[int] = set()         # номера рабочих выходов балансировки
@@ -384,12 +398,87 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     s["alert"] = False
                     self.event("info", Msg(f"ev.{kind}_ok", pct=round(v)))
 
+    @contextmanager
+    def _group_apply_attempt(self):
+        self._group_plan_ready = False
+        try:
+            yield
+        except Exception as exc:
+            self._finish_group_balance("failed", str(msg_of(exc))[:300])
+            raise
+
+    def _prepare_group_balance(self, st: dict) -> None:
+        now = time.time()
+        pending = {}
+        clients = {c["public_key"]: c for c in self.clients}
+        exits = {u["id"]: u for u in st["upstreams"]}
+        self._group_current_exits = {uid: {"name": u.get("name") or uid, "owner": u.get("owner")} for uid, u in exits.items()}
+        options = st["routing"].get("balance") or {}
+        skipped = set(options.get("skip") or [])
+        for pk, group in self.group_balance_owners.items():
+            src, dst = self._group_applied.get(pk), self.group_bal.get(pk)
+            if src == dst:
+                continue
+            previous = self._group_pending.get(pk)
+            if previous and previous["from"] == src and previous["to"] == dst and previous["group"] == group:
+                pending[pk] = previous
+                continue
+            decision = dict(self.group_balancer.decisions.get(pk) or {})
+            cause_source = decision.pop("from", None)
+            decision.pop("to", None)
+            reason = decision.pop("reason", "route_changed")
+            source = self._group_current_exits.get(src) or self._group_applied_exits.get(src, {})
+            destination = self._group_current_exits.get(dst, {})
+            health = self.health.get(cause_source or src, {})
+            target_health = self.health.get(dst, {})
+            if reason == "unavailable":
+                previous_exit = exits.get(cause_source or src)
+                if previous_exit is None:
+                    reason = "exit_removed"
+                elif not previous_exit.get("enabled", True):
+                    reason = "exit_disabled"
+                elif previous_exit["id"] in skipped:
+                    reason = "pool_excluded"
+            if reason == "initial" and pk in self._group_applied:
+                reason = "route_recovered"
+            pending[pk] = {"scope": "group", "decided_at": now, "client": pk,
+                           "client_name": clients[pk].get("name") or clients[pk].get("ip") or pk[:8],
+                           "group": group, "from": src, "from_name": source.get("name"), "from_owner": source.get("owner"),
+                           "to": dst, "to_name": destination.get("name"), "to_owner": destination.get("owner"),
+                           "reason": reason, "decision_from": cause_source,
+                           "source_latency_ms": health.get("group_latency_ms"),
+                           "destination_latency_ms": target_health.get("group_latency_ms"),
+                           "latency_threshold_ms": options.get("group_latency", balance.GROUP_DEFAULTS["group_latency"]),
+                           **decision}
+        self._group_failed = {pk for pk in self._group_failed if pending.get(pk) is self._group_pending.get(pk) and pk in pending}
+        self._group_pending = pending
+        self._group_plan_ready = True
+
+    def _finish_group_balance(self, status: str, error: str | None = None) -> None:
+        if not self._group_plan_ready:
+            return
+        self._group_plan_ready = False
+        now, batch = time.time(), str(time.time_ns())
+        rows = [{**decision, "at": now, "utc": utc_stamp(now), "batch": batch, "status": status, "error": error}
+                for pk, decision in self._group_pending.items() if status == "applied" or pk not in self._group_failed]
+        try:
+            self.balance_journal.append(rows, now)
+        except Exception:  # noqa: BLE001
+            log.exception("group balance journal")
+        if status == "applied":
+            self._group_applied = {pk: self.group_bal.get(pk) for pk in self.group_balance_owners}
+            self._group_applied_exits = self._group_current_exits
+            self._group_pending = {}
+            self._group_failed.clear()
+        else:
+            self._group_failed.update(self._group_pending)
+
     def reconcile(self) -> None:
         try:
             self._watch_resources()
         except Exception:  # noqa: BLE001  — тревога по ресурсам не должна мешать применению правил
             log.exception("resources")
-        with self.lock:
+        with self.lock, self._group_apply_attempt():
             st = self.store.snapshot()
             try:
                 t = self._fake if config.DRY_RUN else system.discover()
@@ -419,6 +508,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.target_error = Msg("sys.host_no_server")
                 self.clients = []
                 return
+            try:
+                self._sync_v6(t)
+            except Exception:  # noqa: BLE001
+                log.exception("ipv6 table")
             if self._watch_server(t):
                 # сервер только что перезапущен: у контейнера новый PID, а интерфейс поднимается не сразу —
                 # этот проход не применяет ничего к старой цели, следующий (RECONCILE_INTERVAL) найдёт новую
@@ -440,6 +533,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._stop_sni()
                 self._stop_dns()
                 self.target = t
+                self.group_access_ready_at = time.time() + group_access.STARTUP_GRACE
                 self.applied_hash = None
                 self._shape = {}
                 self._sysctl(t)
@@ -480,6 +574,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     limits.first_seen(self)
                 except Exception:  # noqa: BLE001
                     log.exception("traffic/limits")
+                try:
+                    self.traffic.sample_speed(self.clients, t.key, st.get("client_owners", {}))
+                except Exception:  # noqa: BLE001
+                    log.exception("speed sample")
             try:
                 self._account(t, st)
                 self._account_rules(t, st)
@@ -490,17 +588,37 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._monthly_report(st)
             except Exception:  # noqa: BLE001
                 log.exception("exit traffic")
-            self.balancer.feed(self.traffic.take_recent(), time.time())
+            recent = self.traffic.take_recent()
+            client_exits: dict[str, list[str]] = {}
+            enabled = {c["public_key"] for c in self.clients if c.get("enabled", True)}
+            for (uid, pk), delta in recent.items():
+                if pk in enabled and any(delta):
+                    client_exits.setdefault(pk, []).append(uid)
+            self.recent_client_exits = client_exits
+            self.balancer.feed(recent, time.time())
 
             self._sync_upstreams(t, st)
             # ip rule запущенных выходов — сразу, до DNS на сервере и правил nftables с их метками
             self._sync_rules(t, add_only=True)
             self._update_health(t, st)
             try:
+                self._update_group_health(t, st)
+                self._verify_owned_exits(st)
+                if listed and (st.get("panel_accounts") or st.get("limits")):
+                    try:
+                        group_access.reconcile(self)
+                    except Exception:  # noqa: BLE001
+                        log.exception("group exit access")
                 self._balance(st)
             except Exception:  # noqa: BLE001
                 log.exception("balance")
                 self.bal, self.bal_new, self.bal_nums = {}, None, set()
+                self.group_bal = {}
+            else:
+                try:
+                    self._prepare_group_balance(st)
+                except Exception:  # noqa: BLE001
+                    log.exception("group balance journal preparation")
             try:
                 sniff = self._sync_sni(t, st)
             except Exception as e:  # noqa: BLE001
@@ -571,12 +689,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                         self.dns.proc.send_signal(signal.SIGUSR1)
                     except OSError:
                         pass
+            self._finish_group_balance("applied")
             self._save_hold(t, st)
             self._sync_rules(t)
-            try:
-                self._sync_v6(t)
-            except Exception:  # noqa: BLE001
-                log.exception("ipv6 table")
             try:
                 self._sync_shaping(t, st)
             except Exception as e:  # noqa: BLE001
@@ -615,21 +730,24 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         if getattr(self, "_srv_up", True):
             self._settle = None
 
-    def teardown(self) -> None:
-        """Полностью убирает следы панели (как будто её не было)."""
+    def teardown(self, *, keep_ipv4_only: bool = False) -> None:
+        """Убирает правила панели. При остановке сохраняет ограничение AWG на IPv4."""
         with self.lock:
             t = self.target
             self._stop_all()
             self._stop_sni()
             self._stop_dns()
+            if not keep_ipv4_only and not config.DRY_RUN:
+                self._sync_docker_v6(())
             if t:
                 self._clear_shaping(t)
                 self._drop_hold(t)
                 t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.ACCT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.RACCT_TABLE], check=False)   # учёт по правилам (1.24.0)
-                t.ns(["nft", "delete", "table", "ip6", "awgr6"], check=False)      # server.V6_TABLE
-                self._v6_key = None
+                if not keep_ipv4_only:
+                    t.ns(["nft", "delete", "table", "ip6", V6_TABLE], check=False)
+                    self._v6_key = None
                 self._input_rule(t, "del")
                 self._input_rule(t, "del", [("udp", DNS_PORT), ("tcp", DNS_PORT)])
                 self._acct_key = None
@@ -652,7 +770,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.traffic.save()
         st = self.store.snapshot()
         if st["settings"].get("on_stop") == "restore":
-            self.teardown()
+            self.teardown(keep_ipv4_only=True)
         else:
             with self.lock:
                 self._stop_all()

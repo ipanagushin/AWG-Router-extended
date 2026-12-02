@@ -10,7 +10,7 @@ from .. import (checks, config, hostnet, notify,
                 selfupdate, tgbot)
 from ..checks import bad
 from ..i18n import Msg, msg_of
-from ..panel import (app, engine, notifier, panel_url, store, tls, updates,
+from ..panel import (app, engine, notifier, panel_access, panel_url, store, tls, updates,
                      user_errors)
 from ..store import Store
 from ..version import VERSION
@@ -128,18 +128,18 @@ def _bot_status() -> dict:
 
 def _bot_host_info() -> dict:
     """Экран бота «Сервер › Состояние»: версия AWG, адреса, время работы и память хоста."""
-    awg, v4, v6 = "", None, []
+    awg, v4 = "", None
     try:
         sv = engine.srv.server_view()
         awg = sv.get("version") or ""
         addrs = sv.get("addrs") or {}
-        v4, v6 = addrs.get("v4"), addrs.get("v6") or []
+        v4 = addrs.get("v4")
     except Exception as e:  # noqa: BLE001 — сервер не найден: показываем то, что есть
         log.info("bot host info: %s", e)
     m = engine.module_info()
     return {"awg": awg, "v4": v4 or engine.public_v4, "v4_state": engine.public_v4_state,
             "engine": {"server": engine.server_engine, "version": m.get("version") if m.get("loaded") else None},
-            "v6": v6[0] if v6 else None, "dns": engine.dns_view(),
+            "dns": engine.dns_view(),
             "uptime": hostnet.uptime(), "memory": hostnet.memory()}
 
 
@@ -173,7 +173,7 @@ bot_ops = SimpleNamespace(
     add_client=lambda name: user_errors(lambda: engine.srv.add_client(name)),
     delete_client=clients.delete_user,
     vpn_host=lambda: store.peek(engine.srv.client_host),   # «VPN-сервер» на картинке меню — адрес из конфигов
-    panel=lambda: {"url": panel_url(), "ssh": config.PANEL_HOST.startswith("127."), "port": config.PANEL_PORT,
+    panel=lambda: {"url": panel_url(), "ssh": panel_access() == "ssh", "port": config.PANEL_PORT,
                    "host": engine.srv.public_host(store.snapshot()),
                    "user": config.SSH_USER, "sport": config.SSH_PORT},
     client_config=lambda pk: user_errors(lambda: engine.srv.client_config(pk)),

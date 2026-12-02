@@ -2,11 +2,9 @@
 обновлений (updates) и веб-приложение (app), к которому модули app/api добавляют свои адреса."""
 from __future__ import annotations
 
-import ipaddress
 import json
 import logging
 import os
-import re
 import time
 
 from . import config, lists, notify, tgbot
@@ -30,23 +28,7 @@ store = Store()
 engine = Engine(store)
 
 
-def _tls_alt() -> list[str]:
-    """Второй адрес сервера для сертификата панели, если IPv6 в ходу: у IPv6 во «Внешнем адресе» — внешний
-    IPv4, у IPv4 — IPv6, выбранный в «Адрес в конфигах». Иначе [] — сертификат на один адрес, как раньше:
-    лишняя проверка Let's Encrypt по IPv6, до которого порт 80 закрыт, только тратила бы попытки."""
-    # без копии всего состояния (store.peek): на тысяче клиентов копия — десятки миллисекунд на каждый вопрос
-    host, ch = store.peek(lambda s: (engine.srv.public_host(s), s["settings"].get("client_host") or ""))
-    try:
-        a = ipaddress.ip_address(host)
-    except ValueError:
-        return []                      # домен — сертификат на него
-    if a.version == 6:
-        v4 = config.PUBLIC_HOST if re.fullmatch(r"[0-9.]+", config.PUBLIC_HOST or "") else engine.public_v4
-        return [v4] if v4 else []
-    return [ch] if ":" in ch else []
-
-
-tls = TLSManager(lambda: store.peek(engine.srv.public_host), _tls_alt)
+tls = TLSManager(lambda: store.peek(engine.srv.public_host))
 notifier = notify.Notifier(store, lambda st: tls.host() if tls.enabled else engine.srv.public_host(st))
 notifier.buttons_fn = tgbot.notify_buttons
 engine.notifier = notifier
@@ -95,11 +77,11 @@ tls.on_fail = lambda exp: notifier.event(
     "tls", "tls_fail", cooldown=12 * 3600,
     date=time.strftime("%Y-%m-%d %H:%M UTC", time.gmtime(exp or 0)))
 updates = UpdateChecker(lambda v: notifier.event("update", "update_available", cooldown=86400, version=v))
-app = App(BASE)
+app = App(BASE, proxy=bool(config.PANEL_PUBLIC_URL))
 app.static = (BASE + "/static", STATIC)
 app.public_static = ("/s/assets", STATIC)   # для личных страниц клиентов (без секретного пути)
 app.public_files = {"share.js", "i18n.js", "theme.js", "qrcode.js", "app.css", "fonts/GolosText.woff",
-                    "fonts/JetBrainsMono.woff2", "fonts/Vazirmatn.woff2"}
+                    "fonts/JetBrainsMono.woff2", "fonts/Vazirmatn.woff2", "icons/extended.svg"}
 app.index_file = os.path.join(STATIC, "index.html")
 
 
@@ -122,14 +104,20 @@ def user_errors(fn):
 
 
 def panel_url() -> str:
+    if config.PANEL_PUBLIC_URL:
+        return config.PANEL_PUBLIC_URL + "/"
     if config.PANEL_HOST.startswith("127."):
         host = "127.0.0.1"
     else:
         host = tls.host() if tls.enabled else (store.peek(engine.srv.public_host) or "SERVER_IP")
-    if ":" in host:
-        host = f"[{host}]"
     scheme = "https" if tls.context() else "http"
     return f"{scheme}://{host}:{config.PANEL_PORT}{BASE}/"
+
+
+def panel_access() -> str:
+    if config.PANEL_PUBLIC_URL:
+        return "proxy"
+    return "ssh" if config.PANEL_HOST.startswith("127.") else "public"
 
 
 def write_status() -> None:

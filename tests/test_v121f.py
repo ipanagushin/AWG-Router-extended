@@ -66,7 +66,9 @@ class ReconcileOrderTest(unittest.TestCase):
         ok = lambda out="", rc=0: subprocess.CompletedProcess(cmd, rc, out, "")  # noqa: E731
         if cmd[:2] == ["nft", "-f"]:
             with open(cmd[2]) as f:
-                self.log.append(("nft", "chain o_u1 {" in f.read()))
+                rules = f.read()
+                if "table ip6 awgr6" not in rules:
+                    self.log.append(("nft", "chain o_u1 {" in rules))
             self.table["present"] = True
         elif cmd[:3] == ["nft", "list", "chain"]:
             return ok(rc=0 if self.table["present"] else 1)
@@ -919,11 +921,11 @@ leftovers"""
 
 class ReleaseWorkflowTest(unittest.TestCase):
     def test_manual_run_guarded(self):
-        """Н54. Ручной запуск выпуска: черновик — только из main, «check» — только для выпущенной версии."""
+        """Ручной запуск публикует только из main, а check пропускает обращения к API релизов."""
         with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
             y = f.read()
-        self.assertIn('if [ "$CHECK" = true ] && [ "$state" != published ]; then', y)
-        self.assertIn('if [ "$CHECK" != true ] && [ "$GITHUB_REF" != refs/heads/main ]; then', y)
+        self.assertIn('[ "$CHECK" != true ] && [ "$GITHUB_REF" != refs/heads/main ]; then', y)
+        self.assertIn('if [ "$CHECK" != true ]; then\n            releases=$(gh api', y)
         self.assertFalse("cache-from:" in y or "cache-to:" in y)       # Н10: без общего кэша
 
 
@@ -978,7 +980,7 @@ class SpeedTest(unittest.TestCase):
             self.assertIn('engine.traffic.view(c["public_key"], history=False)', f.read())
         with mock.patch.object(panel.store, "snapshot", side_effect=AssertionError("full copy")):
             self.assertTrue(panel.panel_url().endswith("/"))
-            panel._tls_alt()
+            panel.tls.host()
 
     def test_formatters_reused(self):
         """Н49. Числа и даты — через общие форматировщики Intl, а не новый на каждое значение."""

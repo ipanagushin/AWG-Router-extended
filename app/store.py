@@ -361,8 +361,38 @@ class Store:
 
     # --- вспомогательные ---------------------------------------------------
     @staticmethod
+    def can_add_client(state: dict, account: str, available=None) -> bool:
+        return state.get("panel_accounts", {}).get(account, {}).get("allow_no_exit") is True or any(
+            u.get("owner") == account and u.get("verified") and u.get("enabled", True)
+            and (available is None or available(u)) for u in state["upstreams"])
+
+    @staticmethod
+    def group_primary_exits(state: dict) -> dict[str, dict]:
+        accounts = state.get("panel_accounts", {})
+        primary = {}
+        for u in state.get("upstreams", []):
+            if owner := u.get("owner"):
+                if owner not in primary or u["id"] == accounts.get(owner, {}).get("primary_exit"):
+                    primary[owner] = u
+        return primary
+
+    @staticmethod
+    def group_default_rates(state: dict, primary: dict | None = None) -> dict[str, dict]:
+        primary = Store.group_primary_exits(state) if primary is None else primary
+        sources = {name: a["last_rates"] for name, a in state.get("panel_accounts", {}).items() if a.get("last_rates")}
+        sources.update(primary)
+        return {name: {k: u[k] for k in ("rate_down", "rate_up") if u.get(k)} for name, u in sources.items()}
+
+    @staticmethod
     def upstream(state: dict, uid: str) -> dict | None:
         return next((u for u in state["upstreams"] if u["id"] == uid), None)
+
+    @staticmethod
+    def pool_allows(u: dict, pk: str | None, owner: str | None) -> bool:
+        access = u.get("pool_access")
+        return not access or pk is not None and (
+            pk in access["clients"] or access["scope"] == "owner" and owner == u.get("owner")
+        )
 
     @staticmethod
     def lst(state: dict, lid: str) -> dict | None:

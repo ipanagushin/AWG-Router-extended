@@ -9,6 +9,7 @@ import sys
 import tempfile
 import unittest
 import zlib
+from unittest import mock
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -382,6 +383,83 @@ class TrafficTest(unittest.TestCase):
         tr.update([{"public_key": "K", "enabled": True, "live": {"rx": 10 ** 12 + 7, "tx": 10 ** 12}}], now=3)
         self.assertEqual(tr.total("K"), [7, 0])
 
+    def test_speed_samples_keep_directional_peaks_and_group_totals(self):
+        from app.traffic import Traffic
+
+        tr = self._tr()
+        start = 1_767_225_600
+        owners = {"phone": "anna", "laptop": "boris"}
+
+        def sample(seconds, phone, laptop, target="awg"):
+            peers = [{"public_key": pk, "enabled": True, "live": {"tx": tx, "rx": rx}}
+                     for pk, (tx, rx) in zip(owners, (phone, laptop))]
+            tr.sample_speed(peers, target, owners, now=start + seconds, monotonic=seconds)
+
+        sample(0, (0, 0), (0, 0))
+        sample(10, (2900, 400), (5000, 60))   # A reconciliation before the next speed sample.
+        sample(30, (3000, 600), (6000, 90))
+        sample(60, (3300, 2400), (5, 2))      # The laptop's counters reset.
+        sample(90, (50_000, 50_000), (50_000, 50_000), target="new-awg")
+        self.assertEqual(tr.speed_chart("anna", start + 90)["points"],
+                         [[start + 30, 100, 20], [start + 60, 10, 60]])
+        self.assertEqual(tr.speed_chart("boris", start + 90)["points"], [[start + 30, 200, 3]])
+        self.assertEqual(tr.speed_chart(None, start + 90)["points"],
+                         [[start + 30, 300, 23], [start + 60, 10, 60]])
+        self.assertEqual(tr.speed_chart(None, start + 960)["points"], [])
+        self.assertEqual(tr.speed_days("phone", now=start + 90), [["2026-01-01", 100, 60]])
+        self.assertEqual(tr.speed_hours("phone", start + 90)["points"], [[start, 100, 60]])
+        tr.save()
+        with mock.patch("app.traffic.time.time", return_value=start + 90):
+            reloaded = Traffic(tr.path)
+            self.assertEqual(reloaded.view("phone")["speed_peak"], [100, 60])
+            self.assertEqual(reloaded.speed_hours("phone", start + 90)["points"], [[start, 100, 60]])
+            self.assertEqual(reloaded.speed_chart("anna", start + 90)["points"], [])
+            tr.replace(reloaded.export())
+            self.assertEqual(tr.speed_days("phone"), [["2026-01-01", 100, 60]])
+            self.assertEqual(tr.speed_hours("phone", start + 90)["points"], [[start, 100, 60]])
+            self.assertEqual(tr.speed_chart("anna", start + 90)["points"], [])
+
+    def test_hourly_speed_retains_only_recent_nonzero_buckets(self):
+        tr = self._tr()
+        start = 1_767_225_600
+        peer = {"public_key": "K", "enabled": True}
+
+        for hour in range(26):
+            ts = start + hour * 3600
+            peer["live"] = {"tx": 0, "rx": 0}
+            tr.sample_speed([peer], "awg", {}, now=ts, monotonic=ts)
+            if hour != 5:
+                peer["live"] = {"tx": 300 + 30 * hour, "rx": 1200}
+            tr.sample_speed([peer], "awg", {}, now=ts + 30, monotonic=ts + 30)
+
+        chart = tr.speed_hours("K", ts + 30)
+        self.assertEqual((chart["start"], chart["end"], chart["step"]), (start + 7200, ts, 3600))
+        self.assertEqual(chart["points"], [[start + h * 3600, 10 + h, 40] for h in range(2, 26) if h != 5])
+        record = tr.export()["clients"]["K"]
+        self.assertEqual(len(record["speed_hours"]), 23)
+        self.assertEqual(tr.speed_hours("K", ts + 24 * 3600)["points"], [])
+        self.assertEqual(tr.speed_days("K", now=ts + 30), [["2026-01-02", 35, 40], ["2026-01-01", 33, 40]])
+
+    def test_daily_speed_retention_and_monthly_rollover(self):
+        tr = self._tr()
+        start = 1_767_225_600
+        peer = {"public_key": "K", "enabled": True}
+        owners = {"K": "anna"}
+
+        for day in (*range(16), 31):
+            now = start + day * 86400
+            peer["live"] = {"tx": 0, "rx": 0}
+            tr.sample_speed([peer], "awg", owners, now=now, monotonic=now)
+            peer["live"] = {"tx": 300, "rx": 1200}
+            tr.sample_speed([peer], "awg", owners, now=now + 30, monotonic=now + 30)
+            if day == 15:
+                self.assertEqual(len(tr.speed_days("K", now=now + 30)), 14)
+                self.assertEqual(min(tr.export()["clients"]["K"]["speed_days"]), "2026-01-03")
+
+        record = tr.export()["clients"]["K"]
+        self.assertEqual(record["speed_days"], {"2026-02-01": [10, 40]})
+        self.assertEqual(record["speed_peaks"], {"2026-02": [10, 40]})
+
     def test_old_format_starts_over(self):
         from app.traffic import Traffic
         path = os.path.join(tempfile.mkdtemp(), "t.json")
@@ -442,7 +520,8 @@ class LimitsTest(unittest.TestCase):
         lim.enforce(e, now=1_000_000)
         self.assertFalse(e.clients[0]["enabled"])
         self.assertTrue(e.store.st["limits"]["K"]["auto_off"].startswith("quota:"))
-        lim.enforce(e, now=1_000_000 + 40 * 86400)           # следующий месяц
+        with mock.patch.object(e.traffic, "used", return_value=0):
+            lim.enforce(e, now=1_000_000 + 40 * 86400)       # новый месяц, счётчик пуст
         self.assertTrue(e.clients[0]["enabled"])
         self.assertIn("ev.client_quota_reset", e.events)
 

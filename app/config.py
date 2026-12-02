@@ -1,6 +1,7 @@
 """Настройки из переменных окружения."""
 import os
 import re
+from urllib.parse import urlsplit
 
 
 def _bool(name: str, default: bool = False) -> bool:
@@ -10,8 +11,26 @@ def _bool(name: str, default: bool = False) -> bool:
     return v.strip().lower() in ("1", "true", "yes", "on")
 
 
+def panel_public_origin(value: str) -> str:
+    """Публичный адрес панели за прокси, нормализованный как Origin браузера."""
+    if not value:
+        return ""
+    try:
+        if not re.fullmatch(r"https?://[a-z0-9._-]+(?::[0-9]+)?/?", value, re.I | re.ASCII):
+            raise ValueError
+        url = urlsplit(value)
+        port = url.port
+        if port == 0:
+            raise ValueError
+    except ValueError:
+        raise ValueError("PANEL_PUBLIC_URL must be an HTTP(S) origin, for example https://panel.example.com") from None
+    default_port = 443 if url.scheme == "https" else 80
+    return f"{url.scheme}://{url.hostname}" + (f":{port}" if port and port != default_port else "")
+
+
 DATA_DIR = os.environ.get("DATA_DIR", "/data")
 DRY_RUN = _bool("DRY_RUN")
+PANEL_PUBLIC_URL = panel_public_origin(os.environ.get("PANEL_PUBLIC_URL", "").strip())
 
 # Где сервер AWG: auto (контейнер Amnezia, если есть, иначе хост) | container | host
 AWG_MODE = os.environ.get("AWG_MODE", "auto").strip().lower() or "auto"
@@ -25,7 +44,7 @@ AWG_INIT_SUBNET = os.environ.get("AWG_INIT_SUBNET", "10.8.1.0/24")
 PUBLIC_HOST = os.environ.get("PUBLIC_HOST", "").strip()
 
 # HTTPS панели: letsencrypt | selfsigned | off
-TLS_MODE = os.environ.get("TLS_MODE", "off").strip().lower() or "off"
+TLS_MODE = "off" if PANEL_PUBLIC_URL else os.environ.get("TLS_MODE", "off").strip().lower() or "off"
 TLS_DOMAIN = os.environ.get("TLS_DOMAIN", "").strip()       # пусто = PUBLIC_HOST
 ACME_EMAIL = os.environ.get("ACME_EMAIL", "").strip()
 ACME_SERVER = os.environ.get("ACME_SERVER", "https://acme-v02.api.letsencrypt.org/directory")
@@ -48,12 +67,19 @@ EXIT_ENGINE = os.environ.get("EXIT_ENGINE", "auto").strip().lower()
 if EXIT_ENGINE not in ("auto", "go", "kernel"):
     EXIT_ENGINE = "auto"
 
-PANEL_HOST = os.environ.get("PANEL_HOST", "0.0.0.0")
+PANEL_HOST = "127.0.0.1" if PANEL_PUBLIC_URL else os.environ.get("PANEL_HOST", "0.0.0.0")
+if PANEL_HOST == "::":
+    PANEL_HOST = "0.0.0.0"
+elif ":" in PANEL_HOST:
+    PANEL_HOST = "127.0.0.1"  # прежняя привязка к конкретному IPv6 не должна открыть панель на всех IPv4
 PANEL_PORT = int(os.environ.get("PANEL_PORT", "8080"))
+DEFAULT_PANEL_USERNAME = "admin"
+PANEL_USERNAME = os.environ.get("PANEL_USERNAME", "") or DEFAULT_PANEL_USERNAME
 PANEL_PASSWORD = os.environ.get("PANEL_PASSWORD", "")
+PANEL_PASSWORD_HASH = os.environ.get("PANEL_PASSWORD_HASH", "")
 # Секретный префикс URL, например /my-secret-path
 PANEL_BASE_PATH = "/" + os.environ.get("PANEL_BASE_PATH", "").strip("/")
-if PANEL_BASE_PATH == "/":
+if PANEL_PUBLIC_URL or PANEL_BASE_PATH == "/":
     PANEL_BASE_PATH = ""
 
 # Команда SSH-туннеля в боте (панель только через SSH): кто входит и порт сервера SSH, если не 22. Их пишет

@@ -1066,17 +1066,35 @@ class PassProcessesTest(unittest.TestCase):
 
 # ============================================================ оптимизация: интерфейс на тысяче клиентов
 class StateTagTest(unittest.TestCase):
+    def test_browser_can_skip_sampling_live_speeds(self):
+        req = Req({})
+        with mock.patch.object(panel.engine, "client_speeds", return_value={"peer": [10, 5]}) as speeds:
+            req.headers = {"X-Speeds": "0"}
+            self.assertEqual(state.get_state(req)["speeds"], {})
+            speeds.assert_not_called()
+            req.headers = {"X-Speeds": "1"}
+            self.assertEqual(state.get_state(req)["speeds"], {"peer": [10, 5]})
+            req.headers = {}
+            self.assertEqual(state.get_state(req)["speeds"], {"peer": [10, 5]})
+
     def test_same_state_short_answer(self):
-        full = state.get_state(None)
-        self.assertIn("tag", full)
-        self.assertIn("now", full)
-        self.assertIn("system", full)
-        r = Req({})
-        r.headers = {"X-State-Tag": full["tag"]}
-        short = state.get_state(r)
-        self.assertEqual(sorted(short), ["last_reconcile", "now", "same", "speeds", "system", "tag"])   # speeds — 1.23.0
-        r.headers = {"X-State-Tag": "other"}
-        self.assertIn("clients", state.get_state(r))
+        now = 2_000_001_000
+        peers = [{"ip": "10.8.1.2", "public_key": "client", "enabled": True, "live": {"handshake": now}}]
+        with mock.patch.object(panel.engine, "clients", peers), mock.patch.object(time, "time", return_value=now) as clock:
+            full = state.get_state(None)
+            self.assertIn("tag", full)
+            self.assertIn("now", full)
+            self.assertIn("system", full)
+            self.assertEqual(full["client_online"], 1)
+            r = Req({})
+            r.headers = {"X-State-Tag": full["tag"]}
+            clock.return_value += 180
+            short = state.get_state(r)
+            self.assertEqual(sorted(short),
+                             ["client_online", "last_reconcile", "now", "same", "speed_chart", "speeds", "system", "tag"])
+            self.assertEqual(short["client_online"], 0)
+            r.headers = {"X-State-Tag": "other"}
+            self.assertIn("clients", state.get_state(r))
 
     def test_tag_ignores_time(self):
         a = state.get_state(None)
@@ -1156,10 +1174,11 @@ class ErrorFieldTest(unittest.TestCase):
 
     def test_browser_marks_fields(self):
         js = panel_js.source()
-        for fld in ("config", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}"):
+        for fld in ("config", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}", "awg_domain"):
             self.assertIn(f'data-field="{fld}"', js)
         # и свой DNS правила: общие и клиента (1.22.0), окно правила (1.23.0), окно сертификата (1.24.0, токен Cloudflare)
-        self.assertEqual(js.count("markField(e, "), 7)
+        self.assertEqual(js.count("markField(e, "), 9)
+        self.assertIn("markField(e, form)", js)  # одна форма для создания администратора и смены пароля
         self.assertIn("pendingS = data", js)
 
 

@@ -6,7 +6,6 @@ digest и собирает его сам, только если скачать �
 
 python3 -m unittest discover tests
 """
-import json
 import os
 import re
 import shutil
@@ -145,14 +144,14 @@ class InstallerImagesTest(unittest.TestCase):
     # ---------------------------------------------------------- скачать или собрать
     def run_section(self, **env):
         stubs = textwrap.dedent("""\
-            IMAGE=awg-router:latest
+            IMAGE=awg-router:latest; NAME=awg-router; PANEL_RECONF=0; RECONF=0; _update=0
             step() { echo "STEP $1"; }; ok() { echo "OK $1"; }; warn() { echo "WARN $1"; }
             die() { echo "DIE $1"; exit 1; }; buildx_ver() { echo 0.38.1; }
             """)
         body = stubs + "".join(func(n) for n in ("build_image", "image_ref", "no_ready_image", "pull_image",
                                                  "last_line", "with_spinner")) + image_section()
         r, calls = self.bash(body, **env)
-        return r, [c.split()[1] for c in calls if c.split()[1] != "image"]
+        return r, [c.split()[1] for c in calls if c.split()[1] not in ("image", "inspect")]
 
     def test_ready_image_is_used(self):
         self.images(f"PANEL_IMAGE={PANEL}\n")
@@ -225,9 +224,13 @@ class WorkflowImagesTest(unittest.TestCase):
             m = re.match(r"(?:name|uses): (.+)", block)
             cls.steps[m.group(1).strip()] = block
 
-    def test_may_push_packages(self):
+    def test_only_draft_job_may_push_packages(self):
         perms = self.text[self.text.index("permissions:"):self.text.index("concurrency:")]
-        self.assertRegex(perms, r"\n  packages: write")
+        draft = self.text[self.text.index("  draft:"):self.text.index("    steps:", self.text.index("  draft:"))]
+        self.assertIn("contents: read", perms)
+        self.assertNotIn("packages: write", perms)
+        self.assertIn("packages: write", draft)
+        self.assertNotIn("packages: write", self.published_job())
 
     def test_images_and_platforms(self):
         panel = self.steps["Panel image (amd64, arm64)"]
@@ -238,7 +241,7 @@ class WorkflowImagesTest(unittest.TestCase):
         self.assertIn("context: awg-server\n", server)
         self.assertIn("platforms: linux/amd64\n", server)
         for b in (panel, server):
-            self.assertIn("push: ${{ steps.v.outputs.state != 'published' }}", b)
+            self.assertIn("push: ${{ steps.v.outputs.publish == 'true' }}", b)
 
     def test_check_run_publishes_nothing(self):
         """Ручной запуск check собирает образы, но не пушит их и не трогает архив и черновик."""
@@ -246,9 +249,10 @@ class WorkflowImagesTest(unittest.TestCase):
         for name in ("Panel image (amd64, arm64)", "AmneziaWG server image (amd64)"):
             self.assertIn("|| inputs.check", self.steps[name])
         for name in ("Anyone can pull the images", "Build the archive", "Create or refresh the draft",
-                     "Release notes (4 languages)"):
-            self.assertIn("if: steps.v.outputs.state != 'published'\n", self.steps[name])
+                     "Attest the archive (provenance)"):
+            self.assertIn("if: steps.v.outputs.publish == 'true'\n", self.steps[name])
             self.assertNotIn("inputs.check", self.steps[name])
+        self.assertIn('[ "$CHECK" != true ]; then publish=true; fi', self.steps["Version"])
 
     def test_archive_after_images_and_carries_them(self):
         names = list(self.steps)
@@ -269,22 +273,13 @@ class WorkflowImagesTest(unittest.TestCase):
     def published_job(self) -> str:
         return self.text[self.text.index("  published:"):]
 
-    @unittest.skipUnless(shutil.which("jq"), "needs jq")
     def test_published_job_keeps_the_draft_archive(self):
-        """1.17.1: при публикации архив черновика (с IMAGES) не перезаливается (#8). До этого case
-        требовал два пробела между именами, никогда не срабатывал, и архив заменялся архивом без IMAGES."""
-        flt = re.search(r"ASSETS_PRESENT: '(.+)'", self.published_job()).group(1)
-
-        def present(*names):
-            doc = json.dumps({"assets": [{"name": n} for n in names]})
-            return subprocess.run(["jq", "-r", flt], input=doc, capture_output=True, text=True,
-                                  check=True).stdout.strip()
-        self.assertEqual(present("awg-router.tar.gz", "awg-router.tar.gz.sha256"), "true")
-        self.assertEqual(present("awg-router.tar.gz.sha256", "awg-router.tar.gz"), "true")
-        self.assertEqual(present("awg-router.tar.gz"), "false")
-        self.assertEqual(present("awg-router.tar.gz.sha256"), "false")       # не путать с префиксом
-        self.assertEqual(present(), "false")
-        self.assertNotIn('case " $have "', self.published_job())
+        job = self.published_job()
+        self.assertNotIn("gh release upload", job)
+        self.assertNotIn("contents: write", job)
+        self.assertIn("-p awg-router.tar.gz -p awg-router.tar.gz.sha256", job)
+        self.assertIn("| sha256sum -c", job)
+        self.assertIn('archive.pax_headers.get("comment") != sys.argv[1]', job)
 
     def test_published_job_checks_images(self):
         job = self.published_job()

@@ -22,9 +22,12 @@ def main() -> int:
     try:
         eng.target = system.discover()
     except Exception as e:  # noqa: BLE001
+        eng.teardown()
         print(f"AWG server not found, nothing to clean ({e})")
         return 0
     if not eng.target.exists:
+        eng.target = None
+        eng.teardown()
         print("AWG server not found, nothing to clean")
         return 0
     eng.teardown()

@@ -1,49 +1,65 @@
 #!/usr/bin/env bash
 # AWG Router installer — a control panel for AmneziaWG.
-#   curl -fsSL https://raw.githubusercontent.com/r-slashslash/AWG-Router/main/install.sh | bash
+#   curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh | bash
 #   bash install.sh                — install or update (settings are kept)
-#   bash install.sh --update       — download the latest version from GitHub and update
+#   AWGR_TAG=v2.0.0 bash install.sh selects a specific published release
+#   bash install.sh --update       — download and update the installed panel
+#   bash install.sh --update --local — update from the checkout beside this script
+#   bash install.sh --update --with-awg — also update the installer-managed AWG container
 #   bash install.sh --reconfigure  — choose the server mode and access method again
-#   bash install.sh --info         — show the panel link and password
+#   bash install.sh --reconfigure-panel — change only how the panel is reached
+#   bash install.sh --info         — show the panel URL and login details
 #   bash install.sh --install-kernel — build and load the AmneziaWG kernel module (awg-router install-kernel)
 #   bash install.sh --uninstall    — remove the panel; asks whether to remove the AWG server and the panel settings too (awg-router uninstall)
 # Non-interactive:
-#   AWGR_MODE=container|host  AWGR_ACCESS=public|ssh  bash install.sh
+#   AWGR_MODE=container|host  AWGR_ACCESS=public|ssh|proxy  bash install.sh
+#   panel behind a reverse proxy: AWGR_PANEL_URL=https://panel.example.com
+#   system administrator: AWGR_ADMIN_USER=owner; AWGR_ADMIN_PASSWORD on first install
 #   if AmneziaWG is missing:   AWGR_INSTALL=container|host  AWGR_AWG_PORT=4782 (empty — a random free 4-digit one)
 #   move the Amnezia container's server to the host (same keys, port, clients): AWGR_MODE=host AWGR_MOVE=yes
 #   replace the AmneziaWG server found on the host with a new one (new keys): AWGR_REPLACE=yes
 #   panel port:                AWGR_PORT=4821 (empty — a random free 4-digit one)
 #   panel domain:              AWGR_DOMAIN=panel.example.com (empty — by IP)
-#   panel domain in client configs instead of the IP: AWGR_CLIENT_DOMAIN=yes|no
+#   public AWG endpoint for client configs: AWGR_PUBLIC_HOST=203.0.113.5 (IPv4 or domain with an A record)
+#   use the panel domain for client configs: AWGR_CLIENT_DOMAIN=yes|no
 #   port 80 taken by nginx or Apache: AWGR_WEB=yes adds the Let's Encrypt validation file to it
 #   build the images here instead of downloading the ready ones: AWGR_BUILD=1
 #   how long to wait for a ready image before building it here: AWGR_PULL_TIMEOUT=600 (seconds)
 set -uo pipefail
 
-REPO="${AWGR_REPO:-r-slashslash/AWG-Router}"
-BRANCH="${AWGR_BRANCH:-main}"
+DEFAULT_REPO="ipanagushin/AWG-Router-extended"
 INSTALL_DIR="${AWGR_DIR:-/opt/awg-router}"
+read_env() { [ -f "$1" ] && grep -E "^$2=" "$1" | tail -1 | cut -d= -f2- || true; }
 
 # Downloads the code from GitHub into $1 (settings in .env and data/ are kept).
-# Branch main: the archive attached to the latest release (GitHub counts its downloads), checked
+# Branch main or an explicit tag: the archive attached to the release, checked
 # against its .sha256. If github.com fails to serve it (in Russia /releases/download/ sometimes
 # answers HTTP 504), the same files come through api.github.com, which redirects straight to the
-# file storage. The branch archive is used only when the repository has no release yet (HTTP 404
-# from github.com): a network error or a bad checksum stops here, so an update never installs
+# file storage. Without a tag, the branch archive is used only when both the asset and latest-release API return 404.
+# A missing asset, a network error or a bad checksum stops here, so an update never installs
 # unreleased code instead of the version it announced. Another branch or AWGR_SRC_URL: just that.
 fetch_code() {
-  local tmp url sum_url ok=0 code sum assets api_url api_sum_url urls=()
+  local tmp url sum_url ok=0 code sum assets api_code api_url api_sum_url urls=()
+  local tag="${AWGR_TAG:-}" release="latest release" release_api="https://api.github.com/repos/$REPO/releases/latest"
   local accept="Accept: application/octet-stream"
   tmp="$(mktemp -d)" || return 1
-  if [ -z "${AWGR_SRC_URL:-}" ] && [ "$BRANCH" = main ]; then
+  if [ -n "$tag" ] || { [ -z "${AWGR_SRC_URL:-}" ] && [ "$BRANCH" = main ]; }; then
     url="https://github.com/$REPO/releases/latest/download/awg-router.tar.gz"
+    if [ -n "$tag" ]; then
+      release="release $tag"
+      url="https://github.com/$REPO/releases/download/$tag/awg-router.tar.gz"
+      release_api="https://api.github.com/repos/$REPO/releases/tags/$tag"
+    fi
     sum_url="$url.sha256"
     code=$(curl -sSL --retry 3 --max-time 300 -w '%{http_code}' -o "$tmp/src.tgz" "$url" 2>/dev/null) || true
-    if [ "$code" != 200 ] && [ "$code" != 404 ]; then
+    if [ "$code" != 200 ]; then
       echo "github.com did not serve the release (HTTP ${code:-000}), trying api.github.com …" >&2
+      api_code=$(curl -sSL --retry 2 --max-time 30 -w '%{http_code}' -o "$tmp/release.json" \
+        "$release_api" 2>/dev/null) || true
+    fi
+    if [ "${api_code:-}" = 200 ]; then
       # "name file-url" for each file of the release; grep -o makes it work whatever the JSON layout
-      assets=$(curl -fsSL --retry 2 --max-time 30 "https://api.github.com/repos/$REPO/releases/latest" 2>/dev/null \
-        | grep -oE '"(url|name)": *"[^"]*"' \
+      assets=$(grep -oE '"(url|name)": *"[^"]*"' "$tmp/release.json" \
         | awk -F'"' '$2 == "url" && $4 ~ /\/releases\/assets\/[0-9]+$/ { u = $4; next }
                      $2 == "name" && u != "" { print $4, u; u = "" }') || true
       api_url=$(printf '%s\n' "$assets" | awk '$1 == "awg-router.tar.gz" { print $2; exit }')
@@ -61,8 +77,10 @@ fetch_code() {
         rm -rf "$tmp"; echo "The release archive failed its checksum check. Try again later." >&2; return 1
       fi
       ok=1
-    elif [ "$code" != 404 ]; then
-      rm -rf "$tmp"; echo "Could not download the latest release (HTTP ${code:-000}). Try again later." >&2; return 1
+    elif [ -n "$tag" ] || [ "$code" != 404 ] || [ "$api_code" != 404 ]; then
+      rm -rf "$tmp"
+      echo "Could not download $release (archive HTTP ${code:-000}, API HTTP ${api_code:-000})." >&2
+      return 1
     fi
   fi
   if [ "$ok" != 1 ]; then
@@ -78,8 +96,23 @@ fetch_code() {
   if [ "$ok" != 1 ]; then
     rm -rf "$tmp"; echo "Could not download https://github.com/$REPO" >&2; return 1
   fi
-  # IMAGES of an earlier release must not outlive it: a branch archive has none, so it is built here
-  mkdir -p "$1" && rm -f "$1/IMAGES" && tar -xzf "$tmp/src.tgz" --strip-components=1 -C "$1"
+  # Validate the unpacked release before touching the installation. Keep local settings and VPN files
+  # even when AWGR_SRC_URL points at an archive of another checkout that included them.
+  local src="$tmp/src"
+  mkdir "$src" && tar -xzf "$tmp/src.tgz" --strip-components=1 -C "$src" \
+    --exclude='*/.env' --exclude='*/.env.bak' --exclude='*/.git' \
+    --exclude='*/data' --exclude='*/awg-server/data' || { rm -rf "$tmp"; return 1; }
+  if [ ! -f "$src/install.sh" ] || [ ! -f "$src/docker-compose.yml" ] || [ ! -f "$src/Dockerfile" ] || [ ! -d "$src/app" ]; then
+    rm -rf "$tmp"; echo "The archive does not contain an AWG Router installation." >&2; return 1
+  fi
+  if [ -n "$tag" ] && ! grep -Fxq -- "VERSION = \"${tag#v}\"" "$src/app/version.py" 2>/dev/null; then
+    rm -rf "$tmp"; echo "The archive version does not match $tag." >&2; return 1
+  fi
+  if [ "${_update:-0}" = 1 ] && ! grep -Fq -- '--apply-update' "$src/install.sh"; then
+    rm -rf "$tmp"; echo "The downloaded installer has no panel-only update mode. Choose a newer fork release or use --update --local." >&2; return 1
+  fi
+  # IMAGES of an earlier release must not outlive it: a branch archive has none, so it is built here.
+  mkdir -p "$1" && cp -a "$src/." "$1/" && { [ -f "$src/IMAGES" ] || rm -f "$1/IMAGES"; }
   local rc=$?; rm -rf "$tmp"; return $rc
 }
 
@@ -88,24 +121,69 @@ fetch_code() {
   _src="${BASH_SOURCE[0]:-}"
   _here=""
   [ -n "$_src" ] && [ -f "$_src" ] && _here="$(cd "$(dirname "$_src")" && pwd)"
-  _update=0
-  for a in "$@"; do [ "$a" = "--update" ] && _update=1; done
-  if [ -z "$_here" ] || [ ! -f "$_here/docker-compose.yml" ] || [ "$_update" = 1 ]; then
+  _update=0; _local=0; _downloaded=0; _reconf=0; _writes=1
+  for a in "$@"; do
+    case "$a" in
+      --update) _update=1 ;;
+      --local) _local=1 ;;
+      --apply-update) _update=1; _downloaded=1 ;;
+      --downloaded) _downloaded=1 ;;
+      --reconfigure) _reconf=1 ;;
+      --info) _writes=0 ;;
+      --reconfigure-panel|--with-awg|--install-kernel|--uninstall) ;;
+      -h|--help) echo 'Usage: bash install.sh [--update [--local] [--with-awg] | --reconfigure-panel | --reconfigure | --info | --install-kernel | --uninstall]'; exit 0 ;;
+      *) echo "Unknown option: $a" >&2; exit 2 ;;
+    esac
+  done
+  if [ "$_update" = 1 ] && [ "$_reconf" = 1 ]; then
+    echo "Use --reconfigure separately to change the AmneziaWG server." >&2; exit 1
+  fi
+  if [ -n "${AWGR_TAG:-}" ]; then
+    [[ "$AWGR_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "Use a release tag such as AWGR_TAG=v2.0.0." >&2; exit 2; }
+    if [ "$_local" = 1 ] || [ -n "${AWGR_SRC_URL:-}" ]; then
+      echo "AWGR_TAG cannot be combined with --local or AWGR_SRC_URL." >&2; exit 2
+    fi
+  fi
+  _target="${_here:-$INSTALL_DIR}"
+  if [ "$_update" = 1 ] && [ "$_local" = 0 ] && [ "$_downloaded" = 0 ] \
+      && { [ -n "${AWGR_DIR:-}" ] || [ ! -s "$_target/.env" ]; }; then
+    _target="$INSTALL_DIR"
+  elif [ "$_local" = 0 ] && [ "$_downloaded" = 0 ] \
+      && { [ -n "${AWGR_TAG:-}" ] || [ ! -f "$_target/docker-compose.yml" ]; }; then
+    _target="$INSTALL_DIR"
+  fi
+  if [ "$_update" = 1 ] && [ ! -s "$_target/.env" ]; then
+    echo "No existing AWG Router configuration in $_target/.env. Run the installer without --update for a new installation." >&2
+    exit 1
+  fi
+  if [ "$_local" = 1 ] && { [ -z "$_here" ] || [ ! -f "$_here/docker-compose.yml" ]; }; then
+    echo "--local requires a complete checkout beside install.sh." >&2; exit 1
+  fi
+  if [ "$_writes" = 1 ] && [ "$_downloaded" = 0 ]; then
+    [ "$(id -u)" = 0 ] || { echo "Run as root: sudo bash install.sh" >&2; exit 1; }
+    (umask 077; mkdir -p "$_target/data") || exit 1
+    exec 9>"$_target/data/install.lock" || exit 1
+    command -v flock >/dev/null || { echo "flock (util-linux) is required by the installer." >&2; exit 1; }
+    flock -n 9 || { echo "Another AWG Router installation or update is running in $_target." >&2; exit 1; }
+  fi
+  REPO="${AWGR_REPO:-$(read_env "$_target/.env" AWGR_REPO)}"; REPO="${REPO:-$DEFAULT_REPO}"
+  BRANCH="${AWGR_BRANCH:-$(read_env "$_target/.env" AWGR_BRANCH)}"; BRANCH="${BRANCH:-main}"
+  if [ "$_local" = 0 ] && [ "$_downloaded" = 0 ] \
+      && { [ -n "${AWGR_TAG:-}" ] || [ -z "$_here" ] || [ ! -f "$_here/docker-compose.yml" ] || [ "$_update" = 1 ]; }; then
     [ "$(id -u)" = 0 ] || { echo "Run as root: sudo bash install.sh" >&2; exit 1; }
     for b in curl tar; do
       command -v "$b" >/dev/null || { apt-get update -qq >/dev/null 2>&1; apt-get install -y -qq "$b" >/dev/null 2>&1; }
     done
-    _target="${_here:-$INSTALL_DIR}"
-    [ -f "$_target/docker-compose.yml" ] || _target="$INSTALL_DIR"
     echo "Downloading AWG Router from github.com/$REPO into $_target …"
     fetch_code "$_target" || exit 1
     _args=()
     for a in "$@"; do [ "$a" = "--update" ] || _args+=("$a"); done
+    if [ "$_update" = 1 ]; then _args+=(--apply-update); else _args+=(--downloaded); fi
     # curl | bash: read the rest of this script off the pipe first, or curl ends the install with
     # "curl: (23) Failure writing output to destination" (bash parsed this whole block already).
     # Not from a terminal: under bash -c "$(curl ...)" there is no pipe, and cat would wait for input
     [ -n "$_src" ] || [ -t 0 ] || cat >/dev/null
-    exec bash "$_target/install.sh" ${_args[@]+"${_args[@]}"} </dev/null
+    AWGR_REPO="$REPO" AWGR_BRANCH="$BRANCH" exec bash "$_target/install.sh" "${_args[@]}" </dev/null
   fi
 }
 
@@ -119,10 +197,13 @@ SRV_DATA="$DIR/awg-server/data"
 HOSTCONF="/etc/amnezia/amneziawg/awg0.conf"
 HOST_UNIT="/etc/systemd/system/awg-quick@.service"   # written by the panel (system.UNIT_TEXT)
 HOST_BIN="/usr/local/bin"                            # the panel's awg, awg-quick, amneziawg-go
-RECONF=0; INFO_ONLY=0; KERNEL_ONLY=0; UNINSTALL=0
+RECONF=0; PANEL_RECONF=0; WITH_AWG=0; INFO_ONLY=0; KERNEL_ONLY=0; UNINSTALL=0
 for a in "$@"; do
   case "$a" in
-    --reconfigure) RECONF=1 ;;
+    --reconfigure) RECONF=1; PANEL_RECONF=1 ;;
+    --reconfigure-panel) PANEL_RECONF=1 ;;
+    --with-awg) WITH_AWG=1 ;;
+    --local) AWGR_BUILD=1 ;;
     --info) INFO_ONLY=1 ;;
     --install-kernel) KERNEL_ONLY=1 ;;
     --uninstall) UNINSTALL=1 ;;
@@ -136,6 +217,10 @@ warn() { printf '  %s!%s %s\n' "$Y" "$N" "$1"; }
 die()  { printf '\n%s✗ %s%s\n' "$R" "$1" "$N"; exit 1; }
 
 envget() { [ -f "$ENV_FILE" ] && grep -E "^$1=" "$ENV_FILE" | tail -1 | cut -d= -f2- || true; }
+PANEL_ONLY=0
+if [ -s "$ENV_FILE" ] && [ "$RECONF" = 0 ]; then PANEL_ONLY=1; fi
+if [ "$PANEL_RECONF" = 1 ] && [ "$RECONF" = 0 ] && [ "$PANEL_ONLY" = 0 ]; then die "No existing panel to reconfigure."; fi
+if [ "$WITH_AWG" = 1 ] && { [ "$PANEL_ONLY" = 0 ] || [ "$PANEL_RECONF" = 1 ]; }; then die "--with-awg needs an existing installation and cannot be combined with --reconfigure."; fi
 SNI_PORT="$(envget SNI_PROXY_PORT)"   # where the panel's handler for domain rules listens (10443 unless set)
 
 # Reads an answer from the terminal; without a terminal returns the default.
@@ -143,6 +228,56 @@ ask() { # $1 prompt, $2 default → REPLY
   printf '%s' "$1"
   if ! read -r REPLY 2>/dev/null </dev/tty; then REPLY=""; echo "$2"; fi
   REPLY="${REPLY:-$2}"
+}
+
+valid_admin_user() { local LC_ALL=C; [[ "$1" =~ ^[a-z0-9][a-z0-9_-]{1,31}$ ]]; }
+valid_admin_password() {
+  [ "${#1}" -ge 10 ] && [ "${#1}" -le 128 ] && [[ "$1" != *$'\n'* && "$1" != *$'\r'* ]]
+}
+prepare_panel_credentials() {
+  local password confirm entered_user
+  PANEL_USERNAME="$(envget PANEL_USERNAME)"
+  PANEL_PASSWORD="$(envget PANEL_PASSWORD)"
+  PANEL_PASSWORD_HASH="$(envget PANEL_PASSWORD_HASH)"
+  entered_user="${AWGR_ADMIN_USER:-}"
+  password="${AWGR_ADMIN_PASSWORD:-}"
+  unset AWGR_ADMIN_PASSWORD
+  if [ -z "$entered_user" ] && [ ! -s "$ENV_FILE" ]; then
+    while true; do
+      ask "System administrator login [admin]: " admin
+      entered_user="$REPLY"
+      valid_admin_user "$entered_user" && break
+      warn "Use 2–32 lowercase letters, digits, hyphens or underscores."
+    done
+  fi
+  PANEL_USERNAME="${entered_user:-${PANEL_USERNAME:-admin}}"
+  valid_admin_user "$PANEL_USERNAME" || die "Invalid system administrator login. Use 2–32 lowercase letters, digits, hyphens or underscores."
+  if [ ! -s "$ENV_FILE" ]; then
+    if [ -z "$password" ] && ( : </dev/tty ) 2>/dev/null; then
+      while true; do
+        IFS= read -r -s -p "System administrator password (Enter to generate): " password </dev/tty || password=""
+        printf '\n'
+        [ -n "$password" ] || break
+        if ! valid_admin_password "$password"; then warn "Use a password of 10–128 characters."; continue; fi
+        IFS= read -r -s -p "Repeat the password: " confirm </dev/tty || confirm=""
+        printf '\n'
+        [ "$password" = "$confirm" ] && break
+        warn "Passwords do not match."
+      done
+    fi
+    if [ -n "$password" ]; then
+      valid_admin_password "$password" || die "Use a password of 10–128 characters on one line."
+      PANEL_PASSWORD_HASH="$(printf '%s' "$password" | python3 -c '
+import hashlib, secrets, sys
+salt = secrets.token_bytes(16)
+digest = hashlib.pbkdf2_hmac("sha256", sys.stdin.buffer.read(), salt, 200_000)
+print(f"200000:{salt.hex()}:{digest.hex()}")
+')" || die "Could not prepare the administrator password"
+    fi
+  fi
+  if [ -z "$PANEL_PASSWORD$PANEL_PASSWORD_HASH" ]; then
+    PANEL_PASSWORD="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)"
+  fi
 }
 
 choose() { # $1 question, then options; answer number in CHOICE
@@ -247,12 +382,14 @@ ssh_port() {
 }
 
 print_info() {
-  local url pass access port tls_line sport
+  local url pass username access port tls_line sport
+  username="$(envget PANEL_USERNAME)"
   pass="$(envget PANEL_PASSWORD)"
   access="$(envget PANEL_ACCESS)"
   port="$(envget PANEL_PORT)"
   url=""
   [ -f "$DIR/data/status.json" ] && url=$(python3 -c "import json;print(json.load(open('$DIR/data/status.json'))['url'])" 2>/dev/null || true)
+  if [ "$access" = proxy ]; then url="$(envget PANEL_PUBLIC_URL)"; fi
   [ -n "$url" ] || url="?"
   printf '\n%s════════════════════════════════════════════════════════%s\n' "$G" "$N"
   printf '%s  AWG Router is ready%s\n' "$B" "$N"
@@ -267,9 +404,15 @@ print_info() {
     printf '     %s%s%s\n' "$C$B" "$url" "$N"
   else
     printf '  Link:     %s%s%s\n' "$C$B" "$url" "$N"
+    if [ "$access" = proxy ]; then
+      echo "  Nginx upstream: http://127.0.0.1:$port (the HTTPS vhost serves the panel at /)"
+    fi
   fi
+  printf '  Login:    %s%s%s\n' "$B" "${username:-admin}" "$N"
   if [ -f "$DIR/data/panel_password.json" ]; then
     echo "  Password: changed in the panel (forgot it? run: awg-router password)"
+  elif [ -n "$(envget PANEL_PASSWORD_HASH)" ]; then
+    echo "  Password: set during installation (forgot it? run: awg-router password)"
   else
     printf '  Password: %s%s%s\n' "$B" "$pass" "$N"
   fi
@@ -567,12 +710,34 @@ leftovers() {
   printf '  - %s\n' "${l[@]}"
 }
 if [ "$UNINSTALL" = 1 ]; then uninstall; exit $?; fi
+prepare_panel_credentials
 
 # ------------------------------------------------------------------ system
 step "Checking the system"
 mkdir -p "$DIR/data"; chmod 700 "$DIR/data"
 # While this runs, an open panel page says "Updating…" instead of "No connection" when the panel is replaced
-date +%s > "$DIR/data/installing"; trap 'rm -f "$DIR/data/installing"' EXIT
+ENV_NEW=""; ENV_WRITTEN=0
+restore_env() {
+  [ "$ENV_WRITTEN" = 1 ] || return 0
+  if [ "$HAD_ENV" = 1 ]; then
+    local saved
+    saved="$(mktemp "$ENV_FILE.rollback.XXXXXX")" || return 1
+    cp "$ENV_FILE.bak" "$saved" && mv -f "$saved" "$ENV_FILE" || { rm -f "$saved"; return 1; }
+  else
+    rm -f "$ENV_FILE" || return 1
+  fi
+  ENV_WRITTEN=0
+}
+cleanup_install() {
+  local rc=$?
+  if [ "$rc" != 0 ]; then restore_env || warn "Could not restore $ENV_FILE from the backup"; fi
+  [ -z "$ENV_NEW" ] || rm -f "$ENV_NEW"
+  rm -f "$DIR/data/installing"
+}
+date +%s > "$DIR/data/installing" || die "Could not write the update marker"
+trap cleanup_install EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 APT_LOG="$DIR/data/apt.log"
 APT_UPDATED=0
 apt_update() {
@@ -602,7 +767,9 @@ case "$OS_ID" in
 esac
 
 for b in curl openssl ss python3; do
-  command -v "$b" >/dev/null || case "$b" in
+  command -v "$b" >/dev/null && continue
+  [ "$PANEL_ONLY" = 0 ] || die "$b is required to update the panel"
+  case "$b" in
     ss) apt_install iproute2 ;; *) apt_install "$b" ;;
   esac
 done
@@ -621,7 +788,8 @@ ensure_ifb() {
   [ "$flavour" != "$kr" ] && apt_has "linux-modules-extra-$flavour" && pkgs+=("linux-modules-extra-$flavour")
   [ "${#pkgs[@]}" -gt 0 ] && apt_install "${pkgs[@]}" && ifb_ok
 }
-if ensure_ifb; then ok "Kernel module ifb (speed limits)"
+if [ "${PANEL_ONLY:-0}" = 1 ]; then :
+elif ensure_ifb; then ok "Kernel module ifb (speed limits)"
 else warn "Kernel module ifb is not available: client upload and exit download speed limits will not work"; fi
 
 # Binaries from GitHub releases: the names differ between buildx and compose
@@ -647,12 +815,20 @@ gh_latest() { # $1 owner/repo, $2 tag to use if GitHub does not answer → the l
 
 gh_plugin() { # $1 owner/repo, $2 tag, $3 asset, $4 plugin file — download, check sha256, install
   local tmp sum base="https://github.com/$1/releases/download/$2"
+  GH_WHY=""
   tmp=$(mktemp -d) || return 1
-  if curl -fsSL --retry 3 --max-time 600 -o "$tmp/bin" "$base/$3" 2>/dev/null \
-     && curl -fsSL --retry 3 --max-time 60 -o "$tmp/sums" "$base/checksums.txt" 2>/dev/null; then
+  if ! curl -fsSL --retry 3 --max-time 600 -o "$tmp/bin" "$base/$3" 2>"$tmp/err" \
+     || ! curl -fsSL --retry 3 --max-time 60 -o "$tmp/sums" "$base/checksums.txt" 2>"$tmp/err"; then
+    GH_WHY="$(tail -n 1 "$tmp/err")"
+  else
     sum=$(awk -v f="$3" '{n=$2; sub(/^\*/, "", n)} n == f {print $1}' "$tmp/sums")
     if [ -n "$sum" ] && echo "$sum  $tmp/bin" | sha256sum -c --status 2>/dev/null; then
-      install -D -m 0755 "$tmp/bin" "$PLUGINS/$4"; rm -rf "$tmp"; return 0
+      if install -D -m 0755 "$tmp/bin" "$PLUGINS/$4" 2>"$tmp/err"; then
+        rm -rf "$tmp"; return 0
+      fi
+      GH_WHY="$(tail -n 1 "$tmp/err")"
+    else
+      GH_WHY="missing or incorrect SHA-256 for $3"
     fi
   fi
   rm -rf "$tmp"; return 1
@@ -679,18 +855,20 @@ HAVE_DOCKER=0
 if command -v docker >/dev/null; then
   HAVE_DOCKER=1; ensure_daemon
 else
+  [ "$PANEL_ONLY" = 0 ] || die "Docker is required to update the installed panel"
   ok "Docker will be installed after a few questions (the panel runs in a container in every mode)"
 fi
 
 # ------------------------------------------------------------------ AmneziaWG server
 AWG_MODE="$(envget AWG_MODE)"; ACCESS="$(envget PANEL_ACCESS)"
 AWG_INIT_PORT=""; INSTALL_AWG=""; AWG_PORT=""
+AMN=""; BROKEN=""
 
 find_amnezia() { [ "$HAVE_DOCKER" = 1 ] && docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' | sort -r | head -1; }
 # A move to the host cut off between the rename and the host config (move_server) leaves the server with its clients
 # stopped as $SRV_NAME-moved-<time>: with no container of the usual name and no server on the host, bring it back
 # before anything is decided — otherwise a new server would be offered and the clients' one would lie forgotten
-if [ "$HAVE_DOCKER" = 1 ] && [ ! -f "${HOSTCONF:-/etc/amnezia/amneziawg/awg0.conf}" ] && ! docker inspect "${SRV_NAME:-amnezia-awg2}" >/dev/null 2>&1; then
+if [ "$PANEL_ONLY" = 0 ] && [ "$HAVE_DOCKER" = 1 ] && [ ! -f "${HOSTCONF:-/etc/amnezia/amneziawg/awg0.conf}" ] && ! docker inspect "${SRV_NAME:-amnezia-awg2}" >/dev/null 2>&1; then
   MOVED="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${SRV_NAME:-amnezia-awg2}-moved-[0-9]{8}-[0-9]{6}\$" | sort | tail -1)"
   if [ -n "$MOVED" ] && docker rename "$MOVED" "${SRV_NAME:-amnezia-awg2}" >/dev/null 2>&1; then
     docker update --restart always "${SRV_NAME:-amnezia-awg2}" >/dev/null 2>&1
@@ -698,8 +876,8 @@ if [ "$HAVE_DOCKER" = 1 ] && [ ! -f "${HOSTCONF:-/etc/amnezia/amneziawg/awg0.con
     ok "Container $MOVED (a move to the host that was cut off) is ${SRV_NAME:-amnezia-awg2} again and running"
   fi
 fi
-AMN="$(find_amnezia)"
-if [ -z "$AMN" ] && [ "$HAVE_DOCKER" = 1 ]; then   # the container exists but is stopped — start it
+if [ "$PANEL_ONLY" = 0 ] || [ "$WITH_AWG" = 1 ]; then AMN="$(find_amnezia)"; fi
+if [ "$PANEL_ONLY" = 0 ] && [ -z "$AMN" ] && [ "$HAVE_DOCKER" = 1 ]; then   # the container exists but is stopped — start it
   STOPPED="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' | sort -r | head -1)"
   if [ -n "$STOPPED" ]; then
     docker start "$STOPPED" >/dev/null 2>&1 && sleep 3
@@ -710,8 +888,7 @@ fi
 # A container without a config is no server: its folder was deleted (the server installed by this script
 # keeps its config in $SRV_DATA, so removing $DIR removes it). It still holds the UDP port and the name, so
 # it is stopped and kept under another name, and a new server is offered below.
-BROKEN=""
-if [ -n "$AMN" ]; then
+if [ "$PANEL_ONLY" = 0 ] && [ -n "$AMN" ]; then
   # 125-127: docker exec itself failed (the daemon or the container hiccuped) — that is not "no config": a new server
   # with new keys would cut every client off. Ask again; still failing — stop and change nothing
   for _try in 1 2 3; do
@@ -790,8 +967,11 @@ ask_install() { # AmneziaWG not found: offer to install it
   [ "$how" = host ] && AWG_INIT_PORT="$AWG_PORT"
 }
 
+if [ "$PANEL_ONLY" = 1 ]; then
+  AWG_MODE="${AWG_MODE:-auto}"
+  ok "Updating only the installed panel (AmneziaWG settings are kept)"
+else
 [ -n "${AWGR_MODE:-}" ] && AWG_MODE="$AWGR_MODE"
-[ -n "${AWGR_ACCESS:-}" ] && ACCESS="$AWGR_ACCESS"
 if { [ "$RECONF" = 1 ] && [ -z "${AWGR_MODE:-}" ]; } || [ -z "$AWG_MODE" ]; then
   if [ -n "$AMN" ] && [ -f "$HOSTCONF" ]; then
     choose "Found an AmneziaWG server in the Docker container $AMN. What should the panel manage?" \
@@ -853,23 +1033,38 @@ case "$INSTALL_AWG" in
      elif [ "$AWG_MODE" = host ]; then ok "AmneziaWG server on the host: $HOSTCONF"
      else ok "Amnezia container: $AMN"; fi ;;
 esac
+fi
 
 # ------------------------------------------------------------------ panel access
+access_override="${AWGR_ACCESS:-}"
+if [ -z "$access_override" ] && [ -n "${AWGR_PANEL_URL:-}" ]; then access_override=proxy; fi
+[ -z "$access_override" ] || ACCESS="$access_override"
 ASK_DOMAIN=0
-if { [ "$RECONF" = 1 ] && [ -z "${AWGR_ACCESS:-}" ]; } || [ -z "$ACCESS" ]; then
+if [ "$PANEL_ONLY" = 1 ] && [ -z "$ACCESS" ]; then
+  if [ -n "$(envget PANEL_PUBLIC_URL)" ]; then ACCESS=proxy
+  elif [[ "$(envget PANEL_HOST)" =~ ^(127\.|::1$) ]]; then ACCESS=ssh
+  else ACCESS=public; fi
+fi
+if { [ "$PANEL_RECONF" = 1 ] && [ -z "$access_override" ]; } || [ -z "$ACCESS" ]; then
   choose "How will you open the panel?" \
          "In a browser over HTTPS with a Let's Encrypt certificate (recommended)" \
-         "Only through an SSH tunnel — the panel is hidden from the internet"
-  [ "$CHOICE" = 1 ] && ACCESS=public || ACCESS=ssh
+         "Only through an SSH tunnel — the panel is hidden from the internet" \
+         "Behind nginx or another HTTPS reverse proxy on this host (panel only)"
+  case "$CHOICE" in
+    1) ACCESS=public ;;
+    2) ACCESS=ssh ;;
+    3) ACCESS=proxy ;;
+  esac
   ASK_DOMAIN=1
 fi
-[ -z "$(envget PANEL_ACCESS)" ] && ASK_DOMAIN=1    # a new install
+case "$ACCESS" in public|ssh|proxy) ;; *) die "AWGR_ACCESS must be public, ssh or proxy" ;; esac
+[ "$PANEL_ONLY" = 0 ] && [ -z "$(envget PANEL_ACCESS)" ] && ASK_DOMAIN=1    # a new install
 
 # ------------------------------------------------------------------ AmneziaWG engine
 # A new install or reconfigure (never an update) on a server that can take the module: the kernel module is
 # recommended. AWGR_ENGINE=kernel|go answers without the question; without a terminal — the module.
 WANT_KERNEL=0
-if [ "$RECONF" = 1 ] || [ -z "$(envget PANEL_ACCESS)" ]; then
+if [ "$PANEL_ONLY" = 0 ]; then
   KV=$(module_version)
   if [ -n "$KV" ] && module_new_enough "$KV"; then
     :                                               # already on the module
@@ -888,10 +1083,25 @@ fi
 # ------------------------------------------------------------------ settings
 step "Preparing settings"
 # PUBLIC_HOST is the address in client configs: the server's IP or a domain.
-# SERVER_IP is always the IP: the domain check compares DNS answers with it.
-is_ipv4() { [[ "$1" =~ ^[0-9]+(\.[0-9]+){3}$ ]]; }
+# SERVER_IP also provides the address for the panel's DNS check.
+is_ipv4() {
+  local octet='(0|[1-9][0-9]?|1[0-9]{2}|2[0-4][0-9]|25[0-5])'
+  [[ "$1" =~ ^$octet(\.$octet){3}$ ]]
+}
+valid_domain() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$ ]]; }
 PUBLIC_HOST="$(envget PUBLIC_HOST)"
-if [ -n "$PUBLIC_HOST" ] && is_ipv4 "$PUBLIC_HOST" && [ "$RECONF" = 0 ]; then
+[[ "$PUBLIC_HOST" != *:* ]] || PUBLIC_HOST=""
+host_override="${AWGR_PUBLIC_HOST:-}"
+if [ -n "$host_override" ]; then
+  host_override="${host_override,,}"
+  if ! is_ipv4 "$host_override" && { [ "${#host_override}" -gt 253 ] || ! valid_domain "$host_override"; }; then
+    die "Set AWGR_PUBLIC_HOST to an IPv4 address or a domain with an A record"
+  fi
+  PUBLIC_HOST="$host_override"
+fi
+if [ "$PANEL_ONLY" = 1 ] && [ -n "$PUBLIC_HOST" ]; then
+  SERVER_IP="$PUBLIC_HOST"
+elif is_ipv4 "$PUBLIC_HOST" && { [ "$RECONF" = 0 ] || [ -n "$host_override" ]; }; then
   SERVER_IP="$PUBLIC_HOST"
 else
   SERVER_IP="$(public_ip)"
@@ -902,15 +1112,15 @@ ok "Public address: $SERVER_IP"
 
 PANEL_PORT="$(envget PANEL_PORT)"
 CUR_PORT="$PANEL_PORT"
-# the first version listened on 8080 — move to a random 4-digit port
+# the first version listened on 8080 — move to a random 4-digit port for direct installs
 # browsers block some ports (6697 etc.) — pick another one
-if [ -z "$PANEL_PORT" ] || [ -z "$(envget AWGR_VERSION)" ] || [ "$PANEL_PORT" = 8080 ] || unsafe_port "$PANEL_PORT"; then
+if [ -z "$PANEL_PORT" ] || { [ "$PANEL_ONLY" = 0 ] && [ -z "$(envget AWGR_VERSION)" ]; }; then
   PANEL_PORT="$(random_port 1000 9999 panel_port_problem)"
   [ -n "$PANEL_PORT" ] || die "No free port from 1000 to 9999 for the panel"
 fi
 # Asked on a new install and with --reconfigure (Enter — the random one above, or the current one);
 # an update keeps the port. Without a terminal: AWGR_PORT, or the default.
-if [ -z "$CUR_PORT" ] || [ "$RECONF" = 1 ]; then
+if [ -z "$CUR_PORT" ] || [ "$PANEL_RECONF" = 1 ] || [ -n "${AWGR_PORT:-}" ]; then
   if [ -n "${AWGR_PORT:-}" ]; then
     why="$(panel_port_problem "$AWGR_PORT" "$CUR_PORT")"
     [ -z "$why" ] || die "AWGR_PORT=$AWGR_PORT: $why"
@@ -927,17 +1137,35 @@ if [ -z "$CUR_PORT" ] || [ "$RECONF" = 1 ]; then
   fi
 fi
 TLS_DOMAIN="$(envget TLS_DOMAIN)"; ACME_EMAIL="$(envget ACME_EMAIL)"
-PANEL_PASSWORD="$(envget PANEL_PASSWORD)"
-[ -n "$PANEL_PASSWORD" ] || PANEL_PASSWORD="$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)"
 PANEL_BASE_PATH="$(envget PANEL_BASE_PATH)"
-[ -n "$PANEL_BASE_PATH" ] || PANEL_BASE_PATH="/$(openssl rand -hex 6)"
+PANEL_PUBLIC_URL=""
+if [ "$ACCESS" = proxy ]; then
+  PANEL_PUBLIC_URL="${AWGR_PANEL_URL:-$(envget PANEL_PUBLIC_URL)}"
+  if [ -z "$PANEL_PUBLIC_URL" ] || { [ "${PANEL_RECONF:-$RECONF}" = 1 ] && [ -z "${AWGR_PANEL_URL:-}" ]; }; then
+    ask "Public HTTPS URL for the panel [$PANEL_PUBLIC_URL]: " "$PANEL_PUBLIC_URL"
+    PANEL_PUBLIC_URL="$REPLY"
+  fi
+  [[ "$PANEL_PUBLIC_URL" =~ ^https://([a-zA-Z0-9._-]+)(:([0-9]{1,5}))?/?$ ]] \
+    || die "Set AWGR_PANEL_URL to an HTTPS origin, for example https://panel.example.com"
+  if [ -n "${BASH_REMATCH[3]:-}" ]; then
+    (( 10#${BASH_REMATCH[3]} > 0 && 10#${BASH_REMATCH[3]} <= 65535 )) || die "Invalid port in AWGR_PANEL_URL"
+  fi
+  PANEL_BASE_PATH=""
+else
+  [ -n "$PANEL_BASE_PATH" ] || PANEL_BASE_PATH="/$(openssl rand -hex 6)"
+fi
 
-if [ "$ACCESS" = ssh ]; then PANEL_HOST=127.0.0.1; TLS_MODE=off; else PANEL_HOST=0.0.0.0; TLS_MODE=letsencrypt; fi
+if [ "$ACCESS" = public ]; then PANEL_HOST=0.0.0.0; TLS_MODE=letsencrypt; else PANEL_HOST=127.0.0.1; TLS_MODE=off; fi
 # Values set by hand in .env stay while the access method does: another listen address, selfsigned, or
 # TLS off behind a reverse proxy. An .env of the first version (no AWGR_VERSION) is migrated as before.
 if [ "$ACCESS" = public ] && [ "$(envget PANEL_ACCESS)" = public ] && [ -n "$(envget AWGR_VERSION)" ]; then
   old="$(envget TLS_MODE)"; [[ "$old" =~ ^(selfsigned|off)$ ]] && TLS_MODE="$old"
-  old="$(envget PANEL_HOST)"; [ -n "$old" ] && [[ "$old" != 127.* ]] && PANEL_HOST="$old"
+  old="$(envget PANEL_HOST)"
+  if [[ "$old" = *:* && "$old" != :: ]]; then
+    PANEL_HOST=127.0.0.1
+  elif [ -n "$old" ] && [[ "$old" != 127.* && "$old" != :: ]]; then
+    PANEL_HOST="$old"
+  fi
 fi
 RECONCILE_INTERVAL="$(envget RECONCILE_INTERVAL)"
 [[ "$RECONCILE_INTERVAL" =~ ^[0-9]+$ ]] && [ "$RECONCILE_INTERVAL" -ge 1 ] || RECONCILE_INTERVAL=10
@@ -949,9 +1177,9 @@ cur_domain() {
   local d=""
   [ -f "$DIR/data/tls.json" ] && d=$(sed -n 's/.*"domain": *"\([^"]*\)".*/\1/p' "$DIR/data/tls.json" | head -1)
   [ -f "$DIR/data/tls.json" ] && grep -q '"domain"' "$DIR/data/tls.json" || d="$TLS_DOMAIN"
+  [[ "$d" != *:* ]] || d=""
   echo "$d"
 }
-valid_domain() { [[ "$1" =~ ^([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]$ ]]; }
 PANEL_DOMAIN="$(cur_domain)"; SET_DOMAIN=0
 if [ "$ACCESS" = public ] && [ -n "${AWGR_DOMAIN+x}" ]; then
   PANEL_DOMAIN="$(echo "$AWGR_DOMAIN" | tr 'A-Z' 'a-z')"; SET_DOMAIN=1
@@ -971,7 +1199,7 @@ elif [ "$ACCESS" = public ] && [ "$ASK_DOMAIN" = 1 ]; then
   SET_DOMAIN=1
 fi
 DNS_OK=0
-if [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ]; then
+if [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ] && [ "$SET_DOMAIN" = 1 ]; then
   dns=$(getent ahostsv4 "$PANEL_DOMAIN" 2>/dev/null | awk '{print $1}' | sort -u | tr '\n' ' ')
   if [ -z "$dns" ]; then
     warn "$PANEL_DOMAIN is not found in DNS yet — the panel uses a temporary certificate until it is"
@@ -983,20 +1211,20 @@ if [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ]; then
   ok "Panel domain: $PANEL_DOMAIN"
 fi
 
-# Client configs: the panel domain instead of the IP keeps them working when the IP changes.
+# Resolve the selected domain to IPv4 each time a client config is exported.
 OLD_DOMAIN="$(cur_domain)"
-if [ -n "$OLD_DOMAIN" ] && [ "$PUBLIC_HOST" = "$OLD_DOMAIN" ] && [ "$PANEL_DOMAIN" != "$OLD_DOMAIN" ]; then
+if [ -z "$host_override" ] && [ -n "$OLD_DOMAIN" ] && [ "$PUBLIC_HOST" = "$OLD_DOMAIN" ] && [ "$PANEL_DOMAIN" != "$OLD_DOMAIN" ]; then
   PUBLIC_HOST="$SERVER_IP"    # configs used the old panel domain — ask again below
 fi
 # Asked whenever the domain is (re)entered, also when configs already use it: AWGR_CLIENT_DOMAIN=no
 # and the second answer must be able to return them to the IP.
-if [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ] \
+if [ -z "$host_override" ] && [ "$ACCESS" = public ] && [ -n "$PANEL_DOMAIN" ] \
    && { [ "$SET_DOMAIN" = 1 ] || [ -n "${AWGR_CLIENT_DOMAIN:-}" ]; }; then
   ip_host="$PUBLIC_HOST"; [ "$PUBLIC_HOST" = "$PANEL_DOMAIN" ] && ip_host="$SERVER_IP"
   ans="${AWGR_CLIENT_DOMAIN:-}"
   if [ -z "$ans" ]; then
     q="Which address should client configs use?"
-    use_domain="$PANEL_DOMAIN — configs keep working if the IP changes"
+    use_domain="$PANEL_DOMAIN — use its current IPv4 in new configs"
     if [ "$PUBLIC_HOST" = "$PANEL_DOMAIN" ]; then
       choose "$q" "$use_domain (current)" "$ip_host"
       [ "$CHOICE" = 1 ] && ans=yes || ans=no
@@ -1015,14 +1243,15 @@ ok "Address in client configs: $PUBLIC_HOST"
 # Server → Server public address in the panel is kept in data/state.json and overrides PUBLIC_HOST
 PANEL_HOST_SET=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["settings"].get("public_host") or "")' \
   "$DIR/data/state.json" 2>/dev/null || true)
-if [ -n "$PANEL_HOST_SET" ] && [ "$PANEL_HOST_SET" != "$PUBLIC_HOST" ]; then
+if [ -n "$PANEL_HOST_SET" ] && [[ "$PANEL_HOST_SET" != *:* ]] && [ "$PANEL_HOST_SET" != "$PUBLIC_HOST" ]; then
   warn "The panel has its own server address $PANEL_HOST_SET, so client configs use it, not $PUBLIC_HOST."
   warn "To use $PUBLIC_HOST, change it in the panel: Server → Server public address"
 fi
 TLS_HOST="${PANEL_DOMAIN:-$PUBLIC_HOST}"
 
 # ------------------------------------------------------------------ firewall
-if command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
+if { [ "$PANEL_ONLY" = 0 ] || [ "$ACCESS" != "$(envget PANEL_ACCESS)" ] || [ "$PANEL_PORT" != "$CUR_PORT" ]; } \
+    && command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q "Status: active"; then
   [ "$ACCESS" = public ] && { ufw allow "$PANEL_PORT/tcp" >/dev/null; ufw allow 80/tcp >/dev/null; }
   [ -n "$AWG_PORT" ] && ufw allow "$AWG_PORT/udp" >/dev/null
   ok "ufw rules added"
@@ -1032,15 +1261,23 @@ fi
 HAD_ENV=0
 SSH_USER="$(ssh_user 2>/dev/null)"   # for the ssh tunnel command in --info, which may run without sudo later,
 SSH_PORT="$(ssh_port 2>/dev/null)"   # and in the Telegram bot (the panel can't see who logs in over ssh)
-[ -f "$ENV_FILE" ] && cp "$ENV_FILE" "$ENV_FILE.bak" && HAD_ENV=1
-umask 077
-cat > "$ENV_FILE" <<EOF
+if [ -f "$ENV_FILE" ]; then
+  (umask 077; cp "$ENV_FILE" "$ENV_FILE.bak" && chmod 600 "$ENV_FILE.bak") || die "Could not back up $ENV_FILE"
+  HAD_ENV=1
+fi
+ENV_NEW="$(mktemp "$ENV_FILE.XXXXXX")" || die "Could not stage $ENV_FILE"
+cat > "$ENV_NEW" <<EOF
 # Generated by install.sh $(date '+%Y-%m-%d %H:%M')
 AWGR_VERSION=2
+AWGR_REPO=${REPO:-ipanagushin/AWG-Router-extended}
+AWGR_BRANCH=${BRANCH:-main}
+PANEL_USERNAME=${PANEL_USERNAME:-admin}
 PANEL_PASSWORD=$PANEL_PASSWORD
+PANEL_PASSWORD_HASH=${PANEL_PASSWORD_HASH:-}
 PANEL_PORT=$PANEL_PORT
 PANEL_HOST=$PANEL_HOST
 PANEL_BASE_PATH=$PANEL_BASE_PATH
+PANEL_PUBLIC_URL=$PANEL_PUBLIC_URL
 PANEL_ACCESS=$ACCESS
 PUBLIC_HOST=$PUBLIC_HOST
 TLS_MODE=$TLS_MODE
@@ -1052,7 +1289,7 @@ RECONCILE_INTERVAL=$RECONCILE_INTERVAL
 SSH_USER=$SSH_USER
 SSH_PORT=$SSH_PORT
 EOF
-umask 022
+[ "$?" = 0 ] || die "Could not prepare $ENV_FILE"
 # Everything else the previous .env had (EXIT_ENGINE, AWG_CONTAINER, SNI_PROXY_PORT, ACME_HTTP_PORT …) is
 # carried over: this file is rewritten on every update, and settings added by hand must not vanish with it.
 # tac: for a name written twice the last line wins, as it does for Docker. Only from this run's copy: a .env.bak
@@ -1070,7 +1307,9 @@ keep_env() { # $1 previous .env, $2 new .env
     printf '%s\n' "$line" >> "$2"; known="$known$k "
   done < <(tac "$1")
 }
-if [ "$HAD_ENV" = 1 ]; then keep_env "$ENV_FILE.bak" "$ENV_FILE"; fi
+if [ "$HAD_ENV" = 1 ]; then keep_env "$ENV_FILE.bak" "$ENV_NEW" || die "Could not carry over $ENV_FILE"; fi
+mv -f "$ENV_NEW" "$ENV_FILE" || die "Could not replace $ENV_FILE"
+ENV_NEW=""; ENV_WRITTEN=1
 
 # ------------------------------------------------------------------ Docker
 step "Docker"
@@ -1081,7 +1320,7 @@ if ! command -v docker >/dev/null; then
 fi
 ensure_daemon
 
-# Compose and buildx are kept at the latest GitHub release on every install and update
+# Compose and buildx are installed or refreshed during setup or full reconfiguration
 # (sha256-checked, into $PLUGINS). Distro packages are only a fallback when GitHub is unreachable:
 # Debian 11/12 have only Compose v1, Debian 13 ships buildx 0.13 while Compose 2.40.2+ needs 0.17+.
 plugin_latest() { # $1 label, $2 owner/repo, $3 tag if GitHub is silent, $4 asset (@TAG@ = tag), $5 plugin file, $6 installed version, $7 minimum
@@ -1094,29 +1333,36 @@ plugin_latest() { # $1 label, $2 owner/repo, $3 tag if GitHub is silent, $4 asse
   { [ -n "$cur" ] && ver_ge "$cur" "${tag#v}"; } && return 0
   echo "  Installing $1 ${tag#v}${cur:+ (installed: $cur)}…"
   gh_plugin "$2" "$tag" "${4//@TAG@/$tag}" "$5" && return 0
-  warn "Could not download $1 ${tag#v} from GitHub"
+  warn "Could not install $1 ${tag#v} from GitHub${GH_WHY:+ ($GH_WHY)}"
   return 1
 }
 dc_ver() { docker compose version --short 2>/dev/null | sed 's/^v//; s/[+-].*//'; }
 
-[ -n "$DC_ARCH" ] && plugin_latest "Docker Compose" docker/compose v5.6.1 \
+[ "$PANEL_ONLY" = 0 ] && [ -n "$DC_ARCH" ] && plugin_latest "Docker Compose" docker/compose v5.6.1 \
   "docker-compose-linux-$DC_ARCH" docker-compose "$(dc_ver)" 2.0.0
 if ! docker compose version >/dev/null 2>&1; then
+  [ "$PANEL_ONLY" = 0 ] || die "Docker Compose is required to update the installed panel"
   # Ubuntu: docker-compose-v2; Docker's own repo: docker-compose-plugin; Debian 13: docker-compose 2.x
+  dc_pkg=""
   for p in docker-compose-v2 docker-compose-plugin; do
-    apt_has "$p" && apt_install "$p" && docker compose version >/dev/null 2>&1 && break
+    apt_has "$p" && dc_pkg="$p" && apt_install "$p" && docker compose version >/dev/null 2>&1 && break
   done
   if ! docker compose version >/dev/null 2>&1 \
      && LC_ALL=C apt-cache policy docker-compose 2>/dev/null | grep -q 'Candidate: 2\.'; then
-    apt_install docker-compose || true
+    dc_pkg=docker-compose
+    apt_install "$dc_pkg" || true
   fi
-  docker compose version >/dev/null 2>&1 || die "Failed to install Docker Compose"
+  if ! docker compose version >/dev/null 2>&1; then
+    [ -n "$dc_pkg" ] || die "Failed to install Docker Compose: no Compose v2 package in the system repositories"
+    tail -n 15 "$APT_LOG" 2>/dev/null
+    die "Failed to install Docker Compose (package $dc_pkg), see $APT_LOG"
+  fi
 fi
 
 BX_MIN=0.17.0
-[ -n "$BX_ARCH" ] && plugin_latest "Docker buildx" docker/buildx v0.38.1 \
+[ "$PANEL_ONLY" = 0 ] && [ -n "$BX_ARCH" ] && plugin_latest "Docker buildx" docker/buildx v0.38.1 \
   "buildx-@TAG@.linux-$BX_ARCH" docker-buildx "$(buildx_ver)" "$BX_MIN"
-[ -n "$(buildx_ver)" ] || apt_install docker-buildx || apt_install docker-buildx-plugin || true
+[ "$PANEL_ONLY" = 1 ] || [ -n "$(buildx_ver)" ] || apt_install docker-buildx || apt_install docker-buildx-plugin || true
 bx="$(buildx_ver)"
 if [ -z "$bx" ]; then warn "Docker buildx is not available — the panel is built with the classic builder"
 elif ! ver_ge "$bx" "$BX_MIN"; then
@@ -1175,8 +1421,12 @@ with_spinner() {
   wait "$pid"
 }
 
-OLD_IMAGE_ID="$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null || true)"
+OLD_IMAGE_ID="$(docker inspect -f '{{.Image}}' "$NAME" 2>/dev/null || true)"
 LOG="$DIR/data/build.log"
+if [ "$PANEL_RECONF" = 1 ] && [ "$RECONF" = 0 ] && [ "$_update" = 0 ] && [ -n "$OLD_IMAGE_ID" ]; then
+  docker tag "$OLD_IMAGE_ID" "$IMAGE" >/dev/null || die "Could not reuse the installed panel image"
+  ok "Keeping the installed panel image"
+else
 PANEL_REF="$(image_ref PANEL_IMAGE)"
 if [ -n "$PANEL_REF" ]; then
   step "Downloading the panel"
@@ -1193,6 +1443,7 @@ if [ -z "$PANEL_REF" ]; then
   with_spinner build_image "$IMAGE" "$DIR" "$LOG" || { tail -n 25 "$LOG"; die "Build failed, see $LOG"; }
   ok "Done"
 fi
+fi
 
 # ------------------------------------------------------------------ kernel module
 # Before the AWG server is created, so a new server comes up right on the module. A failure is only a warning:
@@ -1204,9 +1455,22 @@ fi
 
 # ------------------------------------------------------------------ AmneziaWG in a container
 run_server_container() { # our own AmneziaWG container from the image $SRV_NAME, port $AWG_PORT
+  local allowed="${1:-}" ip
+  local -a ips=() ipv4=() publish=()
+  IFS=, read -r -a ips <<<"$allowed"
+  for ip in "${ips[@]}"; do
+    [[ "$ip" =~ ^([0-9]{1,3}\.){3}[0-9]{1,3}$ ]] || continue
+    ipv4+=("$ip")
+    publish+=(-p "$ip:$AWG_PORT:$AWG_PORT/udp")
+  done
+  if [ "${#ipv4[@]}" -gt 0 ]; then
+    publish+=(--label "io.awg-router.ingress-ips=$(IFS=,; printf '%s' "${ipv4[*]}")")
+  else
+    publish=(-p "0.0.0.0:$AWG_PORT:$AWG_PORT/udp")
+  fi
   docker run -d --name "$SRV_NAME" --restart always --log-driver none \
       --privileged --cap-add=NET_ADMIN --cap-add=SYS_MODULE \
-      -p "$AWG_PORT:$AWG_PORT/udp" -v /lib/modules:/lib/modules \
+      "${publish[@]}" -v /lib/modules:/lib/modules \
       -v "$SRV_DATA:/opt/amnezia/awg" \
       --sysctl net.ipv4.conf.all.src_valid_mark=1 \
       "$SRV_NAME"
@@ -1247,7 +1511,7 @@ fi
 refresh_own_server() {
   [ "$AWG_MODE" = container ] && [ -z "$INSTALL_AWG" ] && [ -n "$AMN" ] || return 0
   our_container "$AMN" || return 0
-  local ref old_img new_img prev port i
+  local ref old_img new_img prev port i allowed bindings
   ref="$(image_ref SERVER_IMAGE)"
   if ! pull_image "$ref" "$SRV_NAME" "$DIR/data/awg-pull.log"; then
     [ -n "$ref" ] && warn "Could not download the ready AmneziaWG image ($(last_line "$DIR/data/awg-pull.log")) — building it here"
@@ -1257,9 +1521,16 @@ refresh_own_server() {
   fi
   old_img="$(docker inspect -f '{{.Image}}' "$AMN" 2>/dev/null)"
   new_img="$(docker image inspect -f '{{.Id}}' "$SRV_NAME" 2>/dev/null)"
-  [ -n "$new_img" ] && [ "$old_img" != "$new_img" ] || return 0
+  [ -n "$new_img" ] || return 0
   port="$(saved_port)"
   [ -n "$port" ] || { warn "No ListenPort in $SRV_DATA/awg0.conf: the AmneziaWG container keeps its old image"; return 0; }
+  allowed="$(docker inspect -f '{{with index .Config.Labels "io.awg-router.ingress-ips"}}{{.}}{{end}}' "$AMN")" \
+    || { warn "Could not read AWG listen addresses: the server keeps the old image"; return 0; }
+  if [ "$old_img" = "$new_img" ] && [[ "$allowed" != *:* ]]; then
+    bindings="$(docker inspect -f '{{range index .HostConfig.PortBindings "'"$port"'/udp"}}{{.HostIp}}={{.HostPort}}{{println}}{{end}}' "$AMN")" \
+      || { warn "Could not read AWG port bindings"; return 0; }
+    grep -Eq '^=|^[^=]*:' <<<"$bindings" || return 0
+  fi
   step "Updating the AmneziaWG container $AMN (clients reconnect within seconds)"
   prev="$AMN-prev-$(date +%Y%m%d-%H%M%S)"
   # the same mark as a port change in the panel (system.recover_renamed): cut off between the stop and the rename,
@@ -1273,7 +1544,7 @@ refresh_own_server() {
     warn "Could not rename the AmneziaWG container: it keeps the old image"; return 0
   fi
   AWG_PORT="$port"
-  if run_server_container >"$DIR/data/awg-run.log" 2>&1; then
+  if run_server_container "$allowed" >"$DIR/data/awg-run.log" 2>&1; then
     for i in 1 2 3 4 5 6 7 8 9 10; do
       sleep 1
       docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1 && break
@@ -1282,7 +1553,7 @@ refresh_own_server() {
   if docker exec "$SRV_NAME" ip link show awg0 >/dev/null 2>&1; then
     rm -f "$DIR/data/port-change.json"
     docker rm -f "$prev" >/dev/null 2>&1
-    [ -n "$old_img" ] && docker image rm "$old_img" >/dev/null 2>&1
+    [ -n "$old_img" ] && [ "$old_img" != "$new_img" ] && docker image rm "$old_img" >/dev/null 2>&1
     ok "AmneziaWG runs on the new image: container $SRV_NAME, UDP port $AWG_PORT"
   else
     docker inspect -f '{{.State.Status}} exit={{.State.ExitCode}} {{.State.Error}}' "$SRV_NAME" >"$DIR/data/awg-new.log" 2>&1
@@ -1294,7 +1565,7 @@ refresh_own_server() {
     warn "The new AmneziaWG container did not come up (see $DIR/data/awg-new.log): the old one is running again"
   fi
 }
-refresh_own_server
+[ "$WITH_AWG" = 0 ] || refresh_own_server
 
 # Moves the container's server to the host with the same files: keys, port, obfuscation and clients stay,
 # so client configs keep working. The container is only stopped and renamed; any failure puts it back.
@@ -1347,7 +1618,7 @@ have_tty() { { : </dev/tty; } 2>/dev/null; }
 if [ "$SET_DOMAIN" = 1 ]; then
   panel_cli domain "$PANEL_DOMAIN" >/dev/null || warn "Could not save the panel domain"
 fi
-if [ "$ACCESS" = public ] && port_busy 80; then
+if [ "$ACCESS" = public ] && { [ "$PANEL_ONLY" = 0 ] || [ "$PANEL_RECONF" = 1 ] || [ "$SET_DOMAIN" = 1 ]; } && port_busy 80; then
   step "Port 80"
   out="$(panel_cli check "$TLS_HOST")"; rc=$?
   case "$rc" in
@@ -1370,9 +1641,21 @@ if [ "$ACCESS" = public ] && port_busy 80; then
 fi
 
 # ------------------------------------------------------------------ start
+start_panel() { docker compose up -d --no-build --no-deps --force-recreate awg-router; }
+rollback_panel() {
+  restore_env || { warn "Could not restore $ENV_FILE from the backup"; return; }
+  if [ -n "$OLD_IMAGE_ID" ] && docker tag "$OLD_IMAGE_ID" "$IMAGE" >/dev/null 2>&1; then
+    warn "The new panel did not start: restoring the previous image and settings"
+    start_panel >>"$DIR/data/up.log" 2>&1 || warn "Could not start the previous panel; see $DIR/data/up.log"
+  fi
+}
 step "Starting"
 rm -f "$DIR/data/status.json"
-docker compose up -d --no-build --force-recreate >"$DIR/data/up.log" 2>&1 || { cat "$DIR/data/up.log"; die "Failed to start"; }
+if ! start_panel >"$DIR/data/up.log" 2>&1; then
+  cat "$DIR/data/up.log"
+  rollback_panel
+  die "Failed to start the panel"
+fi
 echo "  Waiting for start-up and the certificate (up to 5 minutes)…"
 for _ in $(seq 1 300); do
   [ -f "$DIR/data/status.json" ] && break
@@ -1380,13 +1663,7 @@ for _ in $(seq 1 300); do
 done
 if [ ! -f "$DIR/data/status.json" ]; then
   docker logs --tail 30 "$NAME"
-  # an update whose new panel doesn't start: the previous image is still here (untagged) — put it back and start it,
-  # so the server isn't left without a panel until someone fixes it by hand
-  if [ -n "$OLD_IMAGE_ID" ] && [ "$OLD_IMAGE_ID" != "$(docker image inspect -f '{{.Id}}' "$IMAGE" 2>/dev/null)" ] \
-     && docker tag "$OLD_IMAGE_ID" "$IMAGE" >/dev/null 2>&1; then
-    warn "The new panel did not start: the previous one is started again"
-    docker compose up -d --no-build --force-recreate >>"$DIR/data/up.log" 2>&1 || true
-  fi
+  rollback_panel
   die "The panel did not start"
 fi
 # The previous panel image is not used any more: each update would otherwise leave ~100 MB behind
@@ -1403,17 +1680,18 @@ case "\${1:-info}" in
   info)        bash "\$DIR/install.sh" --info ;;
   restart)     cd "\$DIR" && docker compose restart && bash "\$DIR/install.sh" --info ;;
   logs)        if [ -t 1 ]; then docker logs --tail 100 -f awg-router; else docker logs --tail 2000 awg-router 2>&1; fi ;;
-  update)      bash "\$DIR/install.sh" --update ;;
+  update)      bash "\$DIR/install.sh" --update "\${@:2}" ;;
   install-kernel) bash "\$DIR/install.sh" --install-kernel ;;
   reconfigure) bash "\$DIR/install.sh" --reconfigure ;;
+  reconfigure-panel) bash "\$DIR/install.sh" --reconfigure-panel "\${@:2}" ;;
   password)    P=\$(openssl rand -base64 24 | tr -dc 'A-Za-z0-9' | head -c 16)
-               sed -i "s/^PANEL_PASSWORD=.*/PANEL_PASSWORD=\$P/" "\$DIR/.env"
+               sed -i -e "s/^PANEL_PASSWORD=.*/PANEL_PASSWORD=\$P/" -e 's/^PANEL_PASSWORD_HASH=.*/PANEL_PASSWORD_HASH=/' "\$DIR/.env"
                rm -f "\$DIR/data/panel_password.json"
                cd "\$DIR" && docker compose up -d >/dev/null 2>&1; sleep 3; bash "\$DIR/install.sh" --info ;;
   2fa-off)     rm -f "\$DIR/data/totp.json"
                echo "Two-factor sign-in is off: the panel password alone is enough now." ;;
   uninstall)   bash "\$DIR/install.sh" --uninstall ;;
-  *) echo "awg-router info | restart | logs | password | 2fa-off | update | reconfigure | install-kernel | uninstall" ;;
+  *) echo "awg-router info | restart | logs | password | 2fa-off | update | reconfigure-panel | reconfigure | install-kernel | uninstall" ;;
 esac
 EOF
 chmod 755 /usr/local/bin/awg-router

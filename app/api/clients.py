@@ -6,64 +6,88 @@ import os
 import secrets
 import time
 
-from .. import (awgconf, checks, config, cps, limits)
+from .. import (awgconf, checks, config, cps, group_access, limits)
 from ..checks import bad
+from ..i18n import Msg
 from ..panel import (STATIC, app, engine, share_url, store, user_errors)
+from ..store import Store
+from ..users import check_client_dns
 from ..web import Page
-from . import routing
+from . import auth, routing
 
 # ----------------------------------------------- срок и лимит трафика клиента
-@app.put("/api/limits/{pk:path}")
+@app.put("/api/limits/{pk:path}", scope="client")
 def put_limits(req, pk):
     _pk(pk)
     body = req.json()
     exp = checks.expires(body.get("expires"))
     quota = checks.quota_gb(body.get("quota_gb"))
     period = checks.period(body.get("period"))
-    return {"ok": True, "enabled": apply_limits(pk, exp, quota, period, checks.rates(body))}
+    return {"ok": True, "enabled": apply_limits(pk, exp, quota, period, checks.rates(body),
+                                               owner=auth.request_account(req))}
 
 
-def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates: dict | None = None) -> bool:
+def _save_limits(st: dict, pk: str, limit: dict) -> None:
+    if any(limit.get(key) for key in ("expires", "quota", "auto_off", "rate_down", "rate_up")):
+        st["limits"][pk] = limit
+    else:
+        st["limits"].pop(pk, None)
+
+
+def _check_client_owner(st: dict, pk: str, owner: str | None) -> None:
+    if owner is not None and st.get("client_owners", {}).get(pk) != owner:
+        bad("err.forbidden", 403)
+
+
+def apply_limits(pk: str, exp: int | None, quota: int | None, period: str, rates: dict | None = None,
+                 *, owner: str | None = None) -> bool:
     """Срок и лимит клиента (из панели и из Telegram). Если клиента отключили по сроку или
     лимиту, а новые значения это снимают, — включает его. True — включили."""
-    c = next((x for x in engine.clients if x["public_key"] == pk), None)
-    if not c:
-        bad("err.not_found", 404)
-    now = time.time()
     enable = False
 
     def fn(st):
         nonlocal enable
+        _check_client_owner(st, pk, owner)
+        group = st.get("client_owners", {}).get(pk)
+        if rates and group:
+            caps = Store.group_default_rates(st).get(group, {})
+            for key, value in rates.items():
+                if value and (cap := caps.get(key)) and value > cap:
+                    bad(Msg("err.group_rate_max", max=cap), field=key)
         L = st.setdefault("limits", {}).get(pk) or {}
         if quota != L.get("quota") or period != L.get("period", "month"):
             L["quota_done"] = L["quota_warned"] = None
         ao = L.get("auto_off") or ""
-        if not c["enabled"] and ao == "exp" and (exp is None or exp > now):
-            enable = True
-        if not c["enabled"] and ao.startswith("quota:") and \
-                (quota is None or engine.traffic.used(pk, period) < quota):
-            enable = True
-        if enable:
-            L["auto_off"] = None
+        enable = (not c["enabled"] and (ao == "exp" or ao.startswith("quota:"))
+                  and (exp is None or exp > now) and (not quota or engine.traffic.used(pk, period) < quota)
+                  and not group_access.suspended(st, group, now))
         L.update(expires=exp, quota=quota, period=period)
         for k, v in (rates or {}).items():      # ограничение скорости: только если пришло
             if v:
                 L[k] = v
             else:
                 L.pop(k, None)
-        if exp is None and quota is None and not L.get("auto_off") and not L.get("rate_down") \
-                and not L.get("rate_up"):
-            st["limits"].pop(pk, None)
-        else:
-            st["limits"][pk] = L
-    store.mutate(fn)
-    if enable:
-        user_errors(lambda: engine.srv.update_client(pk, enabled=True))
+        _save_limits(st, pk, L)
+
+    def clear_after_enable(st):
+        if limit := st["limits"].get(pk):
+            limit["auto_off"] = None
+            _save_limits(st, pk, limit)
+
+    with engine.lock:
+        c = next((x for x in engine.clients if x["public_key"] == pk), None)
+        if not c:
+            bad("err.not_found", 404)
+        now = time.time()
+        store.mutate(fn)
+        if enable:
+            user_errors(lambda: engine.srv.update_client(pk, enabled=True))
+            store.mutate(clear_after_enable)
     engine.reconcile_soon()
     return enable
 
 
-@app.post("/api/shares/{pk:path}")
+@app.post("/api/shares/{pk:path}", scope="client")
 def create_share(req, pk):
     _pk(pk)
     return {"url": ensure_share(pk)}
@@ -84,7 +108,7 @@ def ensure_share(pk: str) -> str:
     return share_url(store.mutate(fn))
 
 
-@app.post("/api/shares-renew/{pk:path}")   # не «/shares/{pk}/renew»: ключ клиента с «/» — :path
+@app.post("/api/shares-renew/{pk:path}", scope="client")   # ключ клиента с «/» — :path
 def renew_share(req, pk):
     """«Обновить»: новая личная ссылка и новое приглашение в бота; прежние перестают работать (и чат Telegram,
     подключённый по прежнему приглашению, — тоже: бот сверяет ключ при каждом сообщении)."""
@@ -102,7 +126,7 @@ def renew_share(req, pk):
     return {"url": share_url(tok), "bot_url": bot_invite(tok)}
 
 
-@app.delete("/api/shares/{pk:path}")
+@app.delete("/api/shares/{pk:path}", scope="client")
 def delete_share(req, pk):
     def fn(st):
         st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
@@ -187,24 +211,55 @@ def share_info(token: str, config: bool = True) -> dict | None:
             "limits": limits.view(lim), "has_config": has_key}
 
 
-@app.put("/api/clients/{pk:path}")
+@app.put("/api/clients/{pk:path}", scope="client")
 def put_client(req, pk):
     if not awgconf.KEY_RE.match(pk) and not (config.DRY_RUN and pk.startswith("DEMO")):
         bad("err.bad_client_key")
     body = req.json()
+    account = auth.request_account(req)
+    if account and body.keys() - {"note", "fixed_exit", "fixed_fallback"}:
+        bad("err.forbidden", 403)
 
     def fn(st):
+        if account and st.get("client_owners", {}).get(pk) != account:
+            bad("err.forbidden", 403)
         # клиента удалили с другого устройства, а окно его осталось открытым: «Сохранить» не должно возвращать его запись
         # (Г29 глубокой проверки 1.23.0) — списки его своих правил считались бы занятыми и не удалялись
         if pk not in st["clients"] and engine.clients and not any(x["public_key"] == pk for x in engine.clients):
             bad("err.client_gone", 404)
         old = st["clients"].get(pk) or {}
+        previous = old.get("fixed_exit")
+        fixed = body.get("fixed_exit", previous)
+        if fixed is not None and fixed != previous:
+            u = Store.upstream(st, fixed) if isinstance(fixed, str) else None
+            if not u or u.get("owner") != account or not Store.pool_allows(
+                    u, pk, st.get("client_owners", {}).get(pk)):
+                bad("err.bad_value", field="fixed_exit")
+        # У закреплений из старого состояния отсутствие настройки означает блокировку.
+        pin = {}
+        if fixed:
+            pin["fixed_exit"] = fixed
+            if "fixed_fallback" in body:
+                pin["fixed_fallback"] = checks.fixed_fallback(body["fixed_fallback"])
+            elif fixed != previous:
+                pin["fixed_fallback"] = "auto"
+            elif "fixed_fallback" in old:
+                pin["fixed_fallback"] = old["fixed_fallback"]
+        elif "fixed_fallback" in body:
+            bad("err.bad_value", field="fixed_fallback")
+        if account:
+            c = {**old, "note": str(body.get("note", old.get("note")) or "")[:120]}
+            c.pop("fixed_exit", None)
+            c.pop("fixed_fallback", None)
+            c.update(pin)
+            st["clients"][pk] = c
+            return []
         before = routing.rule_lists(old.get("rules") if old.get("rules_mode") == "custom" else [])
-        c = {**checks.client_policy(st, body, engine.dns_listen()),
+        c = {**checks.client_policy(st, {**old, **body}, engine.dns_listen()), **pin,
              "name": next((x.get("name") for x in engine.clients if x["public_key"] == pk), "")}
         # отметки лимита правил: только у своего правила клиента с тем же лимитом (копия общего — заново)
         routing.keep_quota_marks(old.get("rules") if old.get("rules_mode") == "custom" else [], c["rules"])
-        if c["outbound"] == "inherit" and c["rules_mode"] == "inherit" and not c["note"]:
+        if c["outbound"] == "inherit" and c["rules_mode"] == "inherit" and not c["note"] and not fixed:
             st["clients"].pop(pk, None)
         else:
             st["clients"][pk] = c
@@ -223,7 +278,7 @@ def cps_view(entry) -> dict | None:
             "values": cps.for_client(entry) if entry["preset"] == "custom" else None}
 
 
-@app.get("/api/cps")
+@app.get("/api/cps", scope="session")
 def get_cps(req):
     """Шаблоны и текущие I1–I5 сервера — для выбора маскировки в окне клиента."""
     try:
@@ -235,7 +290,7 @@ def get_cps(req):
             "server_match": sv.get("cps_server")}
 
 
-@app.put("/api/cps/{pk:path}")
+@app.put("/api/cps/{pk:path}", scope="client")
 def put_client_cps(req, pk):
     """preset: "server" (как на сервере) | имя шаблона | "custom" + values {I1..I5}."""
     if not awgconf.KEY_RE.match(pk) and not (config.DRY_RUN and pk.startswith("DEMO")):
@@ -269,11 +324,13 @@ def _client_name(v) -> str:
     return v
 
 
-@app.post("/api/users")
+@app.post("/api/users", scope="create-client")
 def add_user(req):
     body = req.json()
     host = _client_host_value(body.get("host"))           # проверка до создания: отказ — без клиента
-    pk = user_errors(lambda: engine.srv.add_client(_client_name(body.get("name"))))
+    owner = auth.request_account(req)
+    name = _client_name(body.get("name"))
+    pk = user_errors(lambda: engine.srv.add_client(name, owner=owner) if owner else engine.srv.add_client(name))
     if host:
         store.mutate(lambda st: st.setdefault("chost", {}).__setitem__(pk, host))
     engine.reconcile_soon()
@@ -287,7 +344,7 @@ def _client_host_value(value) -> str:
     return checks.client_host(value, engine.srv.host_choices(store.snapshot()))
 
 
-@app.put("/api/hosts/{pk:path}")
+@app.put("/api/hosts/{pk:path}", scope="client")
 def put_client_host(req, pk):
     """host: "" — как у всех, иначе адрес из «Сервер → Дополнительные адреса» (или основной)."""
     _pk(pk)
@@ -305,42 +362,57 @@ def put_client_host(req, pk):
     return {"ok": True, "host": host or None}
 
 
-@app.put("/api/users/{pk:path}")
+@app.put("/api/users/{pk:path}", scope="client")
 def edit_user(req, pk):
     body = req.json()
     _pk(pk)
-    if body.get("name") is not None:
-        name = _client_name(body["name"])
-        user_errors(lambda: engine.srv.update_client(pk, name=name))
-    if body.get("enabled") is not None:
-        set_client_enabled(pk, checks.flag(body["enabled"]))
+    owner = auth.request_account(req)
+    with engine.lock:
+        store.peek(lambda st: _check_client_owner(st, pk, owner))
+        if body.get("name") is not None:
+            name = _client_name(body["name"])
+            user_errors(lambda: engine.srv.update_client(pk, name=name))
+        if body.get("enabled") is not None:
+            set_client_enabled(pk, checks.flag(body["enabled"]))
     engine.reconcile_soon()
     return {"ok": True}
 
 
 def set_client_enabled(pk: str, on: bool) -> None:
     """Включить или выключить клиента вручную (из панели и из Telegram)."""
-    user_errors(lambda: engine.srv.update_client(pk, enabled=on))
-
     # включили или выключили вручную — автоматическое отключение больше не наше
     def fn(st):
         L = st.get("limits", {}).get(pk)
         if L and L.get("auto_off"):
             L["auto_off"] = None
-    store.mutate(fn)
+
+    def blocked(st):
+        owner = st.get("client_owners", {}).get(pk)
+        return owner and (group_access.suspended(st, owner, time.time())
+                          or st.get("limits", {}).get(pk, {}).get("auto_off") == group_access.AUTO_OFF
+                          and not group_access.can_create(engine, st, owner))
+
+    with engine.lock:
+        if on and store.peek(blocked):
+            bad("err.group_exit_suspended", 403)
+        user_errors(lambda: engine.srv.update_client(pk, enabled=on))
+        store.mutate(fn)
     engine.reconcile_soon()
 
 
-@app.delete("/api/users/{pk:path}")
+@app.delete("/api/users/{pk:path}", scope="client")
 def del_user(req, pk):
-    delete_user(pk)
+    delete_user(pk, owner=auth.request_account(req))
     return {"ok": True}
 
 
-def delete_user(pk: str) -> None:
+def delete_user(pk: str, *, owner: str | None = None) -> None:
     """Удаление клиента: из панели и из бота."""
-    user_errors(lambda: engine.srv.delete_client(_pk(pk)))
-    engine.traffic.forget(pk)
+    pk = _pk(pk)
+    with engine.lock:
+        store.peek(lambda st: _check_client_owner(st, pk, owner))
+        user_errors(lambda: engine.srv.delete_client(pk))
+        engine.traffic.forget(pk)
     engine.reconcile_soon()
 
 
@@ -355,6 +427,41 @@ def rule_traffic(req, pk):
     return {"state": engine.racct_state, "rules": engine.traffic.client_rules(pk), "assign": assign}
 
 
-@app.get("/api/users/{pk:path}/config")
+@app.get("/api/client-speed/{pk:path}", scope="client")
+def client_speed_history(req, pk):
+    _pk(pk)
+    if not any(c["public_key"] == pk for c in engine.clients):
+        bad("err.not_found", 404)
+    now = time.time()
+    return {"hours": engine.traffic.speed_hours(pk, now), "days": engine.traffic.speed_days(pk, now)}
+
+
+@app.get("/api/users/{pk:path}/config", scope="client")
 def user_config(req, pk):
     return user_errors(lambda: engine.srv.client_config(_pk(pk)))
+
+
+@app.post("/api/users/{pk:path}/config", scope="client")
+def user_config_variant(req, pk):
+    host = req.json().get("host")
+    if not host:
+        bad("err.bad_value")
+    return user_errors(lambda: engine.srv.client_config(_pk(pk), host=host))
+
+
+@app.put("/api/client-dns/{pk:path}", scope="client")
+def put_client_dns(req, pk):
+    _pk(pk)
+    if not any(client["public_key"] == pk for client in engine.clients):
+        bad("err.not_found", 404)
+    with checks.field("dns"):
+        dns = user_errors(lambda: check_client_dns(req.json().get("dns")))
+
+    def save(st):
+        entries = st.setdefault("client_dns", {})
+        if dns:
+            entries[pk] = dns
+        else:
+            entries.pop(pk, None)
+    store.mutate(save)
+    return {"dns": dns}

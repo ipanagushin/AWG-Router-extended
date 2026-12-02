@@ -8,12 +8,15 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import json
 import logging
 import re
 import secrets
+import subprocess
 import time
+import unicodedata
 
-from . import awgserver, config, cps, hostnet, system
+from . import awgconf, awgserver, config, cps, group_access, hostnet, ingress, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError
 
@@ -68,19 +71,40 @@ class UserError(MsgError):
 
 
 TUNNEL_NAME = re.compile(r"[A-Za-z0-9_=+.-]{1,15}")
+_RUSSIAN = "абвгдеёжзийклмнопрстуфхцчшщъыьэюя"
+_LATIN = ("a", "b", "v", "g", "d", "e", "yo", "zh", "z", "i", "y", "k", "l", "m", "n", "o",
+          "p", "r", "s", "t", "u", "f", "kh", "ts", "ch", "sh", "shch", "", "y", "", "e", "yu", "ya")
+_TRANSLIT = str.maketrans({**dict(zip(_RUSSIAN, _LATIN, strict=True)),
+                           **dict(zip(_RUSSIAN.upper(), (c.capitalize() for c in _LATIN), strict=True))})
+_RESERVED_FILE = re.compile(r"(?:CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(?:\.|$)", re.IGNORECASE)
 
 
-def conf_label(pk: str) -> str:
-    """Название подключения у клиента — 8 цифр из его ключа (1.22.0, решение владельца): одно и то же при
-    каждом скачивании, у разных клиентов разное, и без имени, которое клиенту дал владелец панели. Подходит
-    приложениям AmneziaWG и WireGuard: имя туннеля у них — [A-Za-z0-9_=+.-]{1,15}."""
-    num = int.from_bytes(hashlib.sha256(pk.encode()).digest()[:8], "big") % 10 ** 8
-    return f"{num:08d}"
+def conf_label(pk: str, name: str = "", *, host: str | None = None, duplicate: bool = False) -> str:
+    """Имя профиля для AmneziaVPN и имя туннеля для .conf, не длиннее 15 символов."""
+    label = unicodedata.normalize("NFKC", name).translate(_TRANSLIT)
+    label = unicodedata.normalize("NFKD", label)
+    label = "".join(c for c in label if not unicodedata.combining(c))
+    label = re.sub(r"[^A-Za-z0-9_=+.-]+", "-", label).strip("-.")
+    if not label:
+        num = int.from_bytes(hashlib.sha256(pk.encode()).digest()[:8], "big") % 10 ** 8
+        label = f"{num:08d}"
+    if _RESERVED_FILE.match(label):
+        label = "vpn-" + label
+    if host or duplicate:
+        suffix = hashlib.sha256(f"{pk}|{host or ''}".encode()).hexdigest()[:6]
+        return f"{label[:8].rstrip('-.')}-{suffix}"
+    return label[:15].rstrip("-.")
 
 
-def conf_filename(pk: str) -> str:
+def conf_filename(pk: str, name: str = "", *, host: str | None = None, duplicate: bool = False) -> str:
     """Имя файла конфига = имя туннеля в приложениях AmneziaWG и WireGuard."""
-    return conf_label(pk) + ".conf"
+    return conf_label(pk, name, host=host, duplicate=duplicate) + ".conf"
+
+
+def _stored_name(row: dict) -> str:
+    data = row.get("userData")
+    name = data.get("clientName") if isinstance(data, dict) else None
+    return name if isinstance(name, str) else ""
 
 
 EXTRA_HOSTS_MAX = 16
@@ -96,11 +120,11 @@ def check_flag(v) -> bool:
 
 
 def check_public_host(v) -> str:
-    """Внешний адрес сервера (адрес панели, сертификата и клиентов): IPv4, IPv6 (можно в []) или домен; "" — нет."""
+    """Внешний адрес сервера (адрес панели, сертификата и клиентов): IPv4 или домен; "" — нет."""
     h = str(v or "").strip()
-    if h and not re.fullmatch(r"[A-Za-z0-9.\-:\[\]]{1,253}", h):
+    if h and not re.fullmatch(r"[A-Za-z0-9.\-]{1,253}", h):
         raise UserError(Msg("srv.bad_host"))
-    return h.strip("[]")
+    return h
 
 
 def check_client_dns(value, old_v6: bool = False) -> list[str]:
@@ -155,7 +179,7 @@ def check_keepalive(v) -> str:
 
 
 def parse_extra_hosts(value) -> list[str]:
-    """Дополнительные внешние адреса сервера (#37): IPv4, IPv6 или домен; строкой (через запятую, пробел,
+    """Дополнительные внешние адреса сервера (#37): IPv4 или домен; строкой (через запятую, пробел,
     перевод строки) или списком строк. Не больше EXTRA_HOSTS_MAX, повторы убираются."""
     if isinstance(value, str):
         items = re.split(r"[,\s]+", value)
@@ -165,11 +189,11 @@ def parse_extra_hosts(value) -> list[str]:
         raise UserError(Msg("err.bad_value"))
     out = []
     for raw in items:
-        h = raw.strip().strip("[]")
+        h = raw.strip()
         if not h:
             continue
         try:
-            h = str(ipaddress.ip_address(h.replace("%", " ")))     # без зоны IPv6: в ней ipaddress пропускает любой текст
+            h = str(ipaddress.IPv4Address(h))
         except ValueError:
             if not _HOSTNAME.fullmatch(h):
                 raise UserError(Msg("srv.bad_extra_host", value=raw.strip()[:60])) from None
@@ -207,44 +231,91 @@ class ServerManager:
         return self._pub_cache[priv]
 
     def public_host(self, st: dict) -> str:
-        return st["settings"].get("public_host") or config.PUBLIC_HOST or ""
+        hosts = (st["settings"].get("public_host"), config.PUBLIC_HOST)
+        fallback = (self.e.public_v4 or "") if any(hosts) else ""
+        return next((host for host in hosts if host and ":" not in host), fallback)
 
     def client_host(self, st: dict, pk: str | None = None) -> str:
-        """Адрес сервера в конфигах клиентов: свой у клиента (pk), иначе выбранный IPv4/IPv6 или внешний адрес.
-        Отдельно от public_host — тот же адрес у панели и её сертификата."""
+        """Общий домен AWG, если задан; иначе свой адрес клиента или адрес сервера для новых профилей."""
+        if domain := st["settings"].get("awg_domain"):
+            return domain
         own = (st.get("chost") or {}).get(pk) if pk else None
-        return own or st["settings"].get("client_host") or self.public_host(st)
+        candidates = (own, st["settings"].get("client_host"), self.public_host(st))
+        selected = self.ingress_ips()
+        if selected:
+            return next((host for host in candidates if host in selected), selected[0])
+        return next((host for host in candidates if host and ":" not in host), "")
 
     def host_choices(self, st: dict) -> list[str]:
         """Адреса, из которых клиенту выбирают свой (#37): основной, выбранный для всех и дополнительные с
         вкладки «Сервер». Меняется только адрес, к которому подключается клиент, — не адрес выхода в интернет."""
+        if selected := self.ingress_ips():
+            return list(selected)
         s = st["settings"]
         out = []
-        for h in (self.public_host(st), s.get("client_host"), *(s.get("extra_hosts") or [])):
-            if h and h not in out:
+        for h in (self.public_host(st), s.get("client_host"), *self.extra_hosts(s)):
+            if h and ":" not in h and h not in out:
                 out.append(h)
         return out
 
-    def host_addrs(self, port: int) -> dict:
+    @staticmethod
+    def extra_hosts(settings: dict) -> list[str]:
+        return [h for h in settings.get("extra_hosts") or [] if ":" not in h]
+
+    def ingress_ips(self) -> tuple[str, ...]:
+        t = self.e.target
+        return t.ingress_ips() if isinstance(t, system.Target) else ()
+
+    @staticmethod
+    def ingress_choices() -> list[str]:
+        if config.DRY_RUN:
+            return list(ingress.DEMO_ADDRESSES)
+        try:
+            links = system.run(["ip", "-j", "address", "show", "scope", "global"], timeout=4).stdout
+            return hostnet.ingress_addresses(json.loads(links))
+        except (OSError, ValueError, system.SysError, subprocess.SubprocessError):
+            return []
+
+    def update_ingress(self, values) -> dict:
+        with self.e.lock:
+            t = self._target()
+            if not isinstance(values, list) or any(not isinstance(ip, str) for ip in values):
+                raise UserError(Msg("srv.ingress_bad_ip"))
+            ips = tuple(dict.fromkeys(values))
+            if ips == t.ingress_ips():
+                return {"ips": ips}
+            if ips and not set(ips).issubset(self.ingress_choices()):
+                raise UserError(Msg("srv.ingress_bad_ip"))
+            sc, _ = self.load(t)
+            if not 1 <= sc.port <= 65535:
+                raise UserError(Msg("srv.bad_port"))
+            try:
+                t.change_ingress(sc.port, ips)
+            except (OSError, system.SysError, subprocess.SubprocessError) as e:
+                raise UserError(Msg("srv.ingress_failed", error=str(e)[:220])) from None
+            self.e.reconcile_soon()
+            return {"ips": ips}
+
+    def host_addrs(self) -> dict:
         """Найденные адреса сервера для выбора на вкладке «Сервер»."""
         if config.DRY_RUN:
-            return {"v4": self.e.public_v4 or "203.0.113.10", "v6": ["2001:db8:42::10"], "v6_listen": True}
-        return {"v4": self.e.public_v4, "v6": hostnet.global_ipv6(),
-                "v6_listen": hostnet.udp6_listening(port)}
+            return {"v4": self.e.public_v4 or "203.0.113.10"}
+        return {"v4": self.e.public_v4}
 
     def _dns_live(self) -> str | None:
         """Адрес, на котором сейчас слушает DNS панели (None — не запущен)."""
         d = getattr(self.e, "dns_state", None) or {}
         return d.get("listen") if d.get("state") == "on" else None
 
-    def profile(self, st: dict, sc: ServerConf, pk: str | None = None) -> awgserver.ClientProfile:
+    def profile(self, st: dict, sc: ServerConf, pk: str, endpoint: str) -> awgserver.ClientProfile:
         s = st["settings"]
         params = sc.params()
+        dns = [d for d in (st.get("client_dns", {}).get(pk) or []) if ":" not in d]
         return awgserver.ClientProfile(
-            host=self.client_host(st, pk) or "SERVER_IP",
+            host=endpoint or "SERVER_IP",
             port=sc.port,
             server_pub=self.server_pub(sc),
-            dns=profile_dns(s, sc, self._dns_live()),
+            dns=dns or profile_dns(s, sc, self._dns_live()),
             mtu=int(s.get("client_mtu") or DEFAULT_MTU),
             keepalive=s.get("client_keepalive") or awgserver.default_keepalive(params),
         )
@@ -316,7 +387,7 @@ class ServerManager:
             log.warning("could not put the server config back: %s", e)
 
     # ---------------------------------------------------------------- клиенты
-    def add_client(self, name: str) -> str:
+    def add_client(self, name: str, *, owner: str | None = None) -> str:
         name = (name or "").strip()[:NAME_MAX]
         if not name:
             raise UserError(Msg("err.name_required"))
@@ -330,6 +401,10 @@ class ServerManager:
                 "clientName": name, "creationDate": awgserver.amnezia_date()}})
 
             def keep(st):
+                if owner:
+                    if not group_access.can_create(self.e, st, owner):
+                        raise UserError(Msg("err.own_exit_required"))
+                    st.setdefault("client_owners", {})[pub] = owner
                 st.setdefault("keys", {})[pub] = priv
                 # сообщить, когда клиент подключится впервые (limits.first_seen)
                 st.setdefault("await_first", {})[pub] = time.time()
@@ -338,6 +413,8 @@ class ServerManager:
 
             def undo(st):
                 st.get("keys", {}).pop(pub, None)
+                st.get("client_owners", {}).pop(pub, None)
+                st.get("await_first", {}).pop(pub, None)
                 st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pub}
             self.e.store.mutate(keep)
             try:
@@ -412,15 +489,20 @@ class ServerManager:
             def forget(st):
                 st.get("keys", {}).pop(pk, None)
                 st["clients"].pop(pk, None)
+                st.get("client_owners", {}).pop(pk, None)
+                st.get("client_dns", {}).pop(pk, None)
                 st.get("limits", {}).pop(pk, None)
                 st.get("cps", {}).pop(pk, None)
                 st.get("chost", {}).pop(pk, None)
                 st.get("await_first", {}).pop(pk, None)
+                for u in st["upstreams"]:
+                    if (access := u.get("pool_access")) and pk in access["clients"]:
+                        access["clients"].remove(pk)
                 st["shares"] = {k: v for k, v in st.get("shares", {}).items() if v.get("pk") != pk}
             self.e.store.mutate(forget)
             self.e.event("info", Msg("ev.user_deleted", name=name))
 
-    def client_config(self, pk: str) -> dict:
+    def client_config(self, pk: str, *, host: str | None = None) -> dict:
         # Без блокировки движка: файлы сервера только читаются, а пишутся целиком (os.replace), поэтому
         # прочитать «половину» нельзя. С блокировкой выдача конфига — и личная страница клиента /s/ —
         # ждала бы конца прохода движка, а он с запуском туннелей длится секунды.
@@ -433,21 +515,37 @@ class ServerManager:
             raise UserError(Msg("err.not_found"))
         if not priv:
             raise UserError(Msg("usr.no_key"))
-        prof = self.profile(st, sc, pk)
+        if host is not None and (not isinstance(host, str) or host not in self.host_choices(st)):
+            raise UserError(Msg("err.bad_value"))
+        domain = st.get("settings", {}).get("awg_domain")
+        if domain:
+            host = None  # В том числе при запросе варианта из ранее открытого окна клиента.
+        endpoint = domain or host or self.client_host(st, pk)
+        # Клиент разрешает общий домен при подключении, чтобы смена A-записи не требовала нового профиля.
+        if endpoint and not domain:
+            try:
+                endpoint = awgconf.resolve_host(endpoint)
+            except awgconf.ConfigError as e:
+                raise UserError(e.msg) from None
+        prof = self.profile(st, sc, pk, endpoint)
         override = cps.for_client(st.get("cps", {}).get(pk))      # свои I1–I5 клиента
         conf = awgserver.client_conf(sc, prof, p, priv, override)
-        name = self._name(rows, pk) or p.ip
-        # Название подключения — 8 цифр клиента (conf_label), и в имени файла, и в vpn:// для AmneziaVPN: ни
-        # имени клиента, ни адреса сервера (его приложение и так показывает; issue #7). В .conf и QR названия
-        # нет вовсе: приложения AmneziaWG берут его из имени файла или спрашивают. name — только для панели.
-        return {"name": name, "conf": conf, "filename": conf_filename(pk),
-                "link": awgserver.vpn_link(sc, prof, p, priv, conf, conf_label(pk), override),
-                "warn_host": not self.client_host(st, pk)}
+        name = self._name(rows, pk, "")
+        label = conf_label(pk, name).casefold()
+        duplicate = not host and any(
+            isinstance(r["clientId"], str) and r["clientId"] != pk
+            and conf_label(r["clientId"], _stored_name(r)).casefold() == label
+            for r in rows
+        )
+        filename = conf_filename(pk, name, host=host, duplicate=duplicate)
+        return {"name": name or pk[:8] or p.ip, "conf": conf, "filename": filename,
+                "link": awgserver.vpn_link(sc, prof, p, priv, conf, filename.removesuffix(".conf"), override),
+                "warn_host": not endpoint}
 
     @staticmethod
-    def _name(rows: list[dict], pk: str) -> str:
-        r = next((r for r in rows if r["clientId"] == pk), None)
-        return ((r or {}).get("userData") or {}).get("clientName") or pk[:8]
+    def _name(rows: list[dict], pk: str, default: str | None = None) -> str:
+        r = next((r for r in rows if r["clientId"] == pk), {})
+        return _stored_name(r) or (pk[:8] if default is None else default)
 
     # -------------------------------------------------------------- сервер
     def server_view(self) -> dict:
@@ -461,6 +559,7 @@ class ServerManager:
         s = st["settings"]
         params = sc.params()
         net = sc.network
+        ch = s.get("client_host") or ""
         return {
             "exists": True, "kind": t.kind, "iface": t.iface, "conf": t.conf_path,
             # подсеть, а не адрес сервера с маской: на хосте в Address стоит 10.8.1.1/24 (сервер — первый адрес),
@@ -474,9 +573,10 @@ class ServerManager:
             "cps_server": cps.match(params),
             "version": awgserver.protocol_version(params),
             "public_host": self.public_host(st),
-            "client_host": s.get("client_host") or "",
-            "extra_hosts": s.get("extra_hosts") or [],
-            "addrs": self.host_addrs(sc.port),
+            "client_host": ch if ":" not in ch else "",
+            "extra_hosts": self.extra_hosts(s),
+            "addrs": self.host_addrs(),
+            "ingress": {"ips": t.ingress_ips(), "choices": self.ingress_choices()},
             "client_dns": client_dns(s),
             "panel_dns": bool(s.get("panel_dns")),
             "dom_filter": bool(s.get("dom_filter")),
@@ -532,13 +632,15 @@ class ServerManager:
             if "extra_hosts" in body:
                 settings_patch["extra_hosts"] = parse_extra_hosts(body["extra_hosts"])
             if "client_host" in body:
-                ch = str(body["client_host"] or "").strip().strip("[]")
-                extra = settings_patch.get("extra_hosts", self.e.store.snapshot()["settings"].get("extra_hosts") or [])
+                ch = str(body["client_host"] or "").strip()
+                extra = settings_patch.get("extra_hosts", self.extra_hosts(self.e.store.snapshot()["settings"]))
                 if ch and ch not in extra:               # домен — только из дополнительных адресов
                     try:
-                        ch = str(ipaddress.ip_address(ch.replace("%", " ")))     # зона IPv6 — отказ, см. выше
+                        ch = str(ipaddress.IPv4Address(ch))
                     except ValueError:
                         raise UserError(Msg("srv.bad_client_host")) from None
+                if ch and (selected := t.ingress_ips()) and ch not in selected:
+                    raise UserError(Msg("srv.bad_client_host"))
                 settings_patch["client_host"] = ch
             if "client_dns" in body:
                 settings_patch["client_dns"] = check_client_dns(body["client_dns"])

@@ -5,18 +5,37 @@ from __future__ import annotations
 import os
 import time
 
-from .. import config, hostnet, kernelmod, system
+from .. import awgserver, config, hostnet, kernelmod, system
 from ..i18n import Msg, msg_of
 from .common import KERNEL_MIN, RUN_DIR, log
 
 V6_TABLE = "awgr6"
+DOCKER_V6_TABLE = "awgr_docker_ingress"
 
 
-def v6_ruleset(iface: str) -> str:
-    """Таблица ip6 панели: IPv6 из интерфейса клиентов дальше не пересылается (см. Engine._sync_v6)."""
+def v6_ruleset(iface: str, port: int = 0) -> str:
+    udp = f"\t\tudp dport {port} drop\n" if 1 <= port <= 65535 else ""
     return (f"table ip6 {V6_TABLE}\nflush table ip6 {V6_TABLE}\ntable ip6 {V6_TABLE} {{\n"
+            "\tchain input {\n\t\ttype filter hook input priority filter - 1; policy accept;\n"
+            f'{udp}\t\tiifname "{iface}" reject with icmpv6 type admin-prohibited\n\t}}\n'
             "\tchain forward {\n\t\ttype filter hook forward priority filter - 1; policy accept;\n"
-            f'\t\tiifname "{iface}" reject with icmpv6 type admin-prohibited\n\t}}\n}}\n')
+            f'\t\tiifname "{iface}" reject with icmpv6 type admin-prohibited\n'
+            f'\t\toifname "{iface}" drop\n\t}}\n}}\n')
+
+
+def docker_v6_ruleset(bindings: tuple[tuple[str, int], ...]) -> str:
+    table = f"table ip6 {DOCKER_V6_TABLE}"
+    lines = [f"add {table}", f"delete {table}"]
+    if bindings:
+        lines.append(f"{table} {{")
+        for hook in ("prerouting", "output"):
+            lines += [f"    chain {hook} {{", f"        type filter hook {hook} priority dstnat - 1; policy accept;"]
+            for ip, port in bindings:
+                destination = "fib daddr type local" if ip == "::" else f"ip6 daddr {ip}"
+                lines.append(f"        {destination} udp dport {port} drop")
+            lines.append("    }")
+        lines.append("}")
+    return "\n".join(lines) + "\n"
 
 SERVER_GRACE = 30        # с: столько интерфейса сервера в контейнере может не быть, прежде чем панель его поднимет
 SERVER_PAUSES = (60, 120, 300, 600, 1800)   # паузы между попытками поднять сервер, если не помогает, с
@@ -191,25 +210,39 @@ class ServerMixin:
             log.warning("rules before tunnels: %s", e)
 
     def _sync_v6(self, t: system.Target) -> None:
-        """IPv6 клиентов закрыт (пересмотр Б8 глубокой проверки 1.23.0, Г3; владелец 2026-11-21). Правила панели — только
-        для IPv4, а сервер «на хосте», поставленный сторонним скриптом, раздаёт клиентам IPv6 и выпускает его в интернет
-        мимо выходов и блоков. Пересылка IPv6 из интерфейса клиентов — отказ (reject: приложение сразу берёт IPv4).
-        Отдельная таблица и без ошибки прохода: в сети без IPv6 её может не быть, а правила IPv4 важнее."""
+        """Закрывает порт AWG для IPv6 и блокирует IPv6 клиентов, который пошёл бы мимо правил маршрутизации."""
         if config.DRY_RUN:
             return
-        key = (t.key, t.iface)
+        port = awgserver.parse(t.read_file(t.conf_path) or "").port
+        if isinstance(t, system.ContainerTarget):
+            self._sync_docker_v6(t.ipv6_publications(port))
+        elif isinstance(t, system.HostTarget):
+            self._sync_docker_v6(())
+        key = (t.key, t.iface, port)
         if getattr(self, "_v6_key", None) == key and t.ns(
                 ["nft", "list", "table", "ip6", V6_TABLE], check=False).returncode == 0:
             return
         path = os.path.join(RUN_DIR, "ruleset6.nft")
         with open(path, "w") as f:
-            f.write(v6_ruleset(t.iface))
+            f.write(v6_ruleset(t.iface, port))
         p = t.ns(["nft", "-f", path], check=False)
         if p.returncode == 0:
             self._v6_key = key
         elif getattr(self, "_v6_key", None) != ("failed",) + key:
             self._v6_key = ("failed",) + key            # в журнал — один раз на цель
             log.info("IPv6 of clients: no ip6 table here: %s", (p.stderr or "").strip()[:200])
+
+    def _sync_docker_v6(self, bindings: tuple[tuple[str, int], ...]) -> None:
+        """Блокирует прежние публикации до DNAT и до docker-proxy, который мог бы передать их по IPv4."""
+        if getattr(self, "_docker_v6_bindings", None) == bindings:
+            if not bindings or system.run(
+                    ["nft", "list", "table", "ip6", DOCKER_V6_TABLE], check=False).returncode == 0:
+                return
+        p = system.run(["nft", "-f", "-"], input=docker_v6_ruleset(bindings), check=False)
+        if p.returncode == 0:
+            self._docker_v6_bindings = bindings
+        elif bindings:
+            log.warning("could not block Docker IPv6 publications: %s", (p.stderr or "").strip()[:200])
 
     def _hold_path(self, t: system.Target) -> str | None:
         """Где лежит файл правил «до панели» (HOLD_FILE) — там, где его применит сам сервер при запуске:

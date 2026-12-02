@@ -1,7 +1,7 @@
 # Раз в неделю: вышли ли новые версии чужих программ в образах, за которыми не следит Dependabot
 # (amneziawg-go, amneziawg-tools, hev-socks5-tunnel, lego) — tools/upstream.py. Ничего не обновляет: держит одно
 # открытое issue с тем, что вышло, и закрывает его, когда всё снова свежее.
-name: Upstream versions
+name: Dependency versions
 
 on:
   schedule:
@@ -10,6 +10,10 @@ on:
 
 permissions:
   contents: read
+
+concurrency:
+  group: dependency-versions
+  cancel-in-progress: false
 
 jobs:
   check:
@@ -22,7 +26,7 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Compare pinned versions with upstream tags
+      - name: Check pinned dependencies for new versions
         run: python3 tools/upstream.py --out "$RUNNER_TEMP/up"
 
       - name: Open, update or close the issue

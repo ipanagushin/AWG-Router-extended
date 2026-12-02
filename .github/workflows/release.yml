@@ -1,7 +1,7 @@
 # Релизы без ручного ввода тега.
 #
 # Каждый push в main: тесты, затем, если версия в app/version.py ещё не выпущена, — черновик
-# релиза v<VERSION> с архивом кода awg-router.tar.gz, его .sha256 и текстом на 4 языках из
+# релиза v<VERSION> с архивом кода awg-router.tar.gz, его .sha256 и текстом на двух языках из
 # release-notes/v<VERSION>.md (нет файла — черновика нет, workflow падает).
 # Новые коммиты с той же версией обновляют этот черновик (архив, текст, коммит тега).
 # Владелец открывает Releases и нажимает Publish: тег создаётся при публикации, вводить его не нужно.
@@ -11,17 +11,15 @@
 #
 # Готовые образы: из того же коммита собираются образ панели (amd64, arm64) и образ сервера AWG
 # (только amd64: базовый amneziavpn/amneziawg-go другим не бывает) и уходят в
-# ghcr.io/<владелец>/awg-router с тегами <VERSION> и server-<VERSION>. Их digest записывается в файл
+# ghcr.io/<владелец>/awg-router-extended с тегами <VERSION> и server-<VERSION>. Их digest записывается в файл
 # IMAGES внутри архива: install.sh скачивает образ по digest вместо сборки на сервере (сборка ходит
 # в dl-cdn.alpinelinux.org и в GitHub по git, а они фильтруются в России, Китае, Иране — issue #8).
 # Архив проверяется по .sha256, digest — сам по себе отпечаток содержимого, так что образ тот же,
 # что собрал workflow. Пакет в GHCR должен быть публичным; если анонимно он не скачивается,
 # workflow предупреждает, а install.sh собирает образ на месте, как раньше.
 #
-# Ручной запуск с галочкой check, когда версия уже выпущена, собирает образы и ничего не публикует:
-# так проверяется сам workflow (например, после смены версий actions) без нового релиза.
-# Релиз, опубликованный вручную, проверяется: тег должен совпадать с VERSION, архив прикладывается,
-# если его нет.
+# Ручной запуск с галочкой check проверяет код и собирает образы без публикации.
+# После Publish проверяются версия, контрольная сумма, коммит архива и наличие IMAGES.
 name: Release
 
 on:
@@ -32,13 +30,12 @@ on:
   workflow_dispatch:
     inputs:
       check:
-        description: "Only check: build the images, publish nothing (for a version that is already released)"
+        description: "Run the tests and build images without pushing them or editing the release"
         type: boolean
         default: false
 
 permissions:
-  contents: write
-  packages: write           # образы в ghcr.io
+  contents: read
 
 concurrency:
   group: release
@@ -55,84 +52,85 @@ jobs:
     if: github.event_name != 'release'
     needs: net
     runs-on: ubuntu-latest
+    timeout-minutes: 45
     permissions:
       contents: write
       packages: write
       id-token: write           # подпись аттестаций сборки (OIDC)
       attestations: write
     env:
-      GH_TOKEN: ${{ github.token }}
       GH_REPO: ${{ github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0  # v7
         with:
           python-version: "3.15"
-
-      - name: Tests
-        run: python3 -m unittest discover tests
 
       - name: Version
         id: v
         env:
           EVENT: ${{ github.event_name }}
           CHECK: ${{ inputs.check }}
+          GH_TOKEN: ${{ github.token }}
         run: |
-          ver=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/version.py)
+          ver=$(python3 -c 'from app.version import VERSION; print(VERSION)')
           [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]] || { echo "::error::app/version.py: bad VERSION '$ver'"; exit 1; }
           tag="v$ver"
-          state=$(gh release view "$tag" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)
-          latest=$(gh release view --json tagName --jq .tagName 2>/dev/null || echo "")
-          if [ "$state" = published ]; then
-            echo "$tag is already released, nothing to do"
-          elif [ -n "$latest" ] && [ "$(printf '%s\n%s\n' "${latest#v}" "$ver" | sort -V | tail -1)" != "$ver" ]; then
-            echo "::error::VERSION $ver is not newer than the latest release $latest"; exit 1
+          if [ "$EVENT" = workflow_dispatch ] && [ "$CHECK" != true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
+            echo "::error::a draft release is made only from main (this run is on $GITHUB_REF)"; exit 1
           fi
-          # ручной запуск: черновик и образы версии — только из main; «check» — только для выпущенной версии
-          # (на новой он собрал бы и опубликовал образы и черновик, а обещает ничего не публиковать)
-          if [ "$EVENT" = workflow_dispatch ]; then
-            if [ "$CHECK" = true ] && [ "$state" != published ]; then
-              echo "::error::check is for a version that is already released; $tag isn't, and this run would publish it"; exit 1
-            fi
-            if [ "$CHECK" != true ] && [ "$GITHUB_REF" != refs/heads/main ]; then
-              echo "::error::a draft release is made only from main (this run is on $GITHUB_REF)"; exit 1
+          state=none
+          if [ "$CHECK" != true ]; then
+            releases=$(gh api --paginate "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | [.tag_name, .draft, .prerelease] | @tsv')
+            state=$(awk -v tag="$tag" '$1 == tag {print ($2 == "true" ? "draft" : "published"); found=1; exit} END {if (!found) print "none"}' <<<"$releases")
+            latest=$(awk '$1 ~ /^v[0-9]+\.[0-9]+\.[0-9]+$/ && $2 == "false" && $3 == "false" {print $1}' <<<"$releases" | sort -V | tail -1)
+            if [ "$state" = published ]; then
+              echo "$tag is already released, nothing to do"
+            elif [ -n "$latest" ] && ! python3 -c 'from app.updates import parse; import sys; raise SystemExit(parse(sys.argv[1]) <= parse(sys.argv[2]))' "$ver" "${latest#v}"; then
+              echo "::error::VERSION $ver is not newer than the latest release $latest"; exit 1
             fi
           fi
+          publish=false
+          if [ "$state" != published ] && [ "$CHECK" != true ]; then publish=true; fi
           echo "ver=$ver" >> "$GITHUB_OUTPUT"
           echo "tag=$tag" >> "$GITHUB_OUTPUT"
           echo "state=$state" >> "$GITHUB_OUTPUT"
+          echo "publish=$publish" >> "$GITHUB_OUTPUT"
 
-      - name: Release notes (4 languages)
+      - name: Release notes (English and Russian)
         if: steps.v.outputs.state != 'published'
         run: |
           f="release-notes/${{ steps.v.outputs.tag }}.md"
-          [ -s "$f" ] || { echo "::error::$f is missing: write the release notes in en / ru / zh / fa"; exit 1; }
-          for a in 'id="ru"' 'id="zh"' 'id="fa"'; do
+          [ -s "$f" ] || { echo "::error::$f is missing: write the release notes in en and ru"; exit 1; }
+          for a in 'id="en"' 'id="ru"'; do
             grep -q "$a" "$f" || { echo "::error::$f has no $a section"; exit 1; }
           done
           cp "$f" notes.md
 
       - name: Image name
-        if: steps.v.outputs.state != 'published' || inputs.check
+        if: steps.v.outputs.publish == 'true' || inputs.check
         id: img
-        run: echo "repo=ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/awg-router" >> "$GITHUB_OUTPUT"
+        run: echo "repo=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
 
       # binfmt (QEMU для arm64) и BuildKit — тоже чужой код в сборке: по отпечатку, а не по метке по умолчанию
       # (latest, buildx-stable-1), которую можно переставить на другой код (глубокая проверка 1.23.0, Г8).
       # Новые версии — руками: hub.docker.com/v2/repositories/<образ>/tags/<метка> (поле digest)
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1  # v4
-        if: steps.v.outputs.state != 'published' || inputs.check
+        if: steps.v.outputs.publish == 'true' || inputs.check
         with:
           image: tonistiigi/binfmt:qemu-v10.2.3@sha256:400a4873b838d1b89194d982c45e5fb3cda4593fbfd7e08a02e76b03b21166f0
 
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069  # v4
-        if: steps.v.outputs.state != 'published' || inputs.check
+        if: steps.v.outputs.publish == 'true' || inputs.check
         with:
           driver-opts: image=moby/buildkit:v0.35.1@sha256:baf6138eb8c37644800c7c913fba051e840ebb9ba13eaf92d92ef9a1712d0b4c
 
       - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550  # v4
-        if: steps.v.outputs.state != 'published' || inputs.check
+        if: steps.v.outputs.publish == 'true'
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -142,52 +140,54 @@ jobs:
       # сетевые тесты с пакетами из интернета, сервер в России, — и отравленный слой попал бы в выпуск.
       # Сборка от этого на несколько минут дольше.
       - name: Panel image (amd64, arm64)
-        if: steps.v.outputs.state != 'published' || inputs.check
+        if: steps.v.outputs.publish == 'true' || inputs.check
         id: panel
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: .
           platforms: linux/amd64,linux/arm64
-          push: ${{ steps.v.outputs.state != 'published' }}   # проверка (check) ничего не публикует
+          push: ${{ steps.v.outputs.publish == 'true' }}
           provenance: false     # без манифестов аттестации: индекс читают и старые Docker
           tags: ${{ steps.img.outputs.repo }}:${{ steps.v.outputs.ver }}
 
       - name: AmneziaWG server image (amd64)
-        if: steps.v.outputs.state != 'published' || inputs.check
+        if: steps.v.outputs.publish == 'true' || inputs.check
         id: server
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc  # v7
         with:
           context: awg-server
           platforms: linux/amd64
-          push: ${{ steps.v.outputs.state != 'published' }}   # проверка (check) ничего не публикует
+          push: ${{ steps.v.outputs.publish == 'true' }}
           provenance: false
           tags: ${{ steps.img.outputs.repo }}:server-${{ steps.v.outputs.ver }}
 
       - name: Anyone can pull the images
-        if: steps.v.outputs.state != 'published'
+        if: steps.v.outputs.publish == 'true'
         env:
           REPO: ${{ steps.img.outputs.repo }}
-          DIGEST: ${{ steps.panel.outputs.digest }}
+          PANEL_DIGEST: ${{ steps.panel.outputs.digest }}
+          SERVER_DIGEST: ${{ steps.server.outputs.digest }}
         run: |
           name="${REPO#ghcr.io/}"
-          tok=$(curl -sS "https://ghcr.io/token?scope=repository:$name:pull" | jq -r '.token // empty')
-          code=$(curl -sS -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $tok" \
-            -H "Accept: application/vnd.oci.image.index.v1+json, application/vnd.docker.distribution.manifest.list.v2+json" \
-            "https://ghcr.io/v2/$name/manifests/$DIGEST")
-          if [ "$code" = 200 ]; then
-            echo "$REPO is public"
-          else
-            msg="The package $REPO is not public (HTTP $code): panels will build the image themselves. Make it public once: github.com/users/${GITHUB_REPOSITORY_OWNER}/packages/container/awg-router/settings → Change visibility → Public."
-            echo "::warning::$msg"
-            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          tok=$(curl -fsS --max-time 15 "https://ghcr.io/token?scope=repository:$name:pull" | jq -r '.token // empty') || tok=""
+          accept="application/vnd.oci.image.index.v1+json, application/vnd.oci.image.manifest.v1+json, application/vnd.docker.distribution.manifest.list.v2+json, application/vnd.docker.distribution.manifest.v2+json"
+          for digest in "$PANEL_DIGEST" "$SERVER_DIGEST"; do
+            if [ -n "$tok" ] && curl -fsS --max-time 15 -o /dev/null \
+                -H "Authorization: Bearer $tok" -H "Accept: $accept" "https://ghcr.io/v2/$name/manifests/$digest"; then
+              echo "$REPO@$digest is available anonymously"
+            else
+              msg="Anonymous access to $REPO@$digest could not be verified. Check package visibility in GitHub Packages for $GITHUB_REPOSITORY."
+              echo "::warning::$msg"
+              echo "$msg" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
 
       # Подписанное происхождение (кто, из какого коммита и каким workflow собрал) и состав образов (SBOM).
       # Проверка: gh attestation verify oci://ghcr.io/<владелец>/awg-router:<версия> -R <владелец>/AWG-Router
       # Аттестации лежат отдельными объектами рядом с образом и манифест образа не меняют (поэтому
       # provenance: false выше остаётся). continue-on-error: сбой подписи не должен ронять выпуск.
       - name: Attest the panel image (provenance)
-        if: steps.v.outputs.state != 'published'
+        if: steps.v.outputs.publish == 'true'
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
@@ -196,7 +196,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest the AmneziaWG server image (provenance)
-        if: steps.v.outputs.state != 'published'
+        if: steps.v.outputs.publish == 'true'
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
@@ -205,7 +205,7 @@ jobs:
           push-to-registry: true
 
       - name: SBOM of the panel image
-        if: steps.v.outputs.state != 'published'
+        if: steps.v.outputs.publish == 'true'
         id: sbom_panel
         continue-on-error: true
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
@@ -217,7 +217,7 @@ jobs:
           upload-release-assets: false
 
       - name: SBOM of the AmneziaWG server image
-        if: steps.v.outputs.state != 'published'
+        if: steps.v.outputs.publish == 'true'
         id: sbom_server
         continue-on-error: true
         uses: anchore/sbom-action@66cbf4bc1f1c0d2edc94016e65bc221b6bb0ad6c  # v0.24.3
@@ -229,7 +229,7 @@ jobs:
           upload-release-assets: false
 
       - name: Attest the panel SBOM
-        if: steps.v.outputs.state != 'published' && steps.sbom_panel.outcome == 'success'
+        if: steps.v.outputs.publish == 'true' && steps.sbom_panel.outcome == 'success'
         continue-on-error: true
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
         with:
@@ -239,7 +239,7 @@ jobs:
           push-to-registry: true
 
       - name: Attest the server SBOM
-        if: steps.v.outputs.state != 'published' && steps.sbom_server.outcome == 'success'
+        if: steps.v.outputs.publish == 'true' && steps.sbom_server.outcome == 'success'
         continue-on-error: true
         uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e  # v4.1.0
         with:
@@ -249,7 +249,7 @@ jobs:
           push-to-registry: true
 
       - name: Build the archive
-        if: steps.v.outputs.state != 'published'
+        if: steps.v.outputs.publish == 'true'
         env:
           PANEL: ${{ steps.img.outputs.repo }}@${{ steps.panel.outputs.digest }}
           SERVER: ${{ steps.img.outputs.repo }}@${{ steps.server.outputs.digest }}
@@ -267,23 +267,24 @@ jobs:
           cat "$RUNNER_TEMP/IMAGES"
 
       - name: Attest the archive (provenance)
-        if: steps.v.outputs.state != 'published'
+        if: steps.v.outputs.publish == 'true'
         continue-on-error: true
         uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8  # v4.2.2
         with:
           subject-path: awg-router.tar.gz
 
       - name: Create or refresh the draft
-        if: steps.v.outputs.state != 'published'
+        if: steps.v.outputs.publish == 'true'
         env:
           TAG: ${{ steps.v.outputs.tag }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           if [ "${{ steps.v.outputs.state }}" = draft ]; then
             gh release edit "$TAG" --target "$GITHUB_SHA" --notes-file notes.md
             gh release upload "$TAG" awg-router.tar.gz awg-router.tar.gz.sha256 --clobber
             for f in sbom-panel.spdx.json sbom-server.spdx.json; do [ -s "$f" ] && gh release upload "$TAG" "$f" --clobber; done || true
           else
-            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AWG Router $TAG" \
+            gh release create "$TAG" --draft --target "$GITHUB_SHA" --title "AWG Router Extended $TAG" \
               --notes-file notes.md awg-router.tar.gz awg-router.tar.gz.sha256
             for f in sbom-panel.spdx.json sbom-server.spdx.json; do [ -s "$f" ] && gh release upload "$TAG" "$f" --clobber; done || true
           fi
@@ -292,6 +293,7 @@ jobs:
   published:
     if: github.event_name == 'release'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     env:
       TAG: ${{ github.event.release.tag_name }}
       GH_TOKEN: ${{ github.token }}
@@ -300,36 +302,31 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
         with:
           ref: refs/tags/${{ github.event.release.tag_name }}
+          persist-credentials: false
 
       - name: Tag must match VERSION
         run: |
-          ver=$(sed -n 's/^VERSION = "\(.*\)"$/\1/p' app/version.py)
+          ver=$(python3 -c 'from app.version import VERSION; print(VERSION)')
           [ "v$ver" = "$TAG" ] || { echo "::error::app/version.py says $ver, tag is $TAG"; exit 1; }
 
-      # Архив черновика (с IMAGES) здесь не трогается. Свой архив прикладывается, только если его нет
-      # совсем — релиз опубликован мимо черновика; в таком архиве нет IMAGES, и install.sh собирает
-      # образ на сервере. (До 1.17.1 проверка «архив есть» не срабатывала никогда — шаблон case требовал
-      # два пробела между именами — и архив черновика молча заменялся архивом без IMAGES.)
-      - name: Attach the archive if it is missing
+      - name: Verify the published archive
         run: |
-          have=$(gh release view "$TAG" --json assets --jq "$ASSETS_PRESENT")
-          if [ "$have" = true ]; then
-            echo "archive is attached"; exit 0
-          fi
-          git archive --format=tar.gz --prefix=awg-router/ -o awg-router.tar.gz HEAD
-          sha256sum awg-router.tar.gz > awg-router.tar.gz.sha256
-          gh release upload "$TAG" awg-router.tar.gz awg-router.tar.gz.sha256 --clobber
-        env:
-          ASSETS_PRESENT: '[.assets[].name] | (index("awg-router.tar.gz") != null and index("awg-router.tar.gz.sha256") != null)'
+          commit=$(git rev-parse HEAD)
+          cd "$RUNNER_TEMP"
+          gh release download "$TAG" -p awg-router.tar.gz -p awg-router.tar.gz.sha256
+          sum=$(awk 'NR == 1 {print $1}' awg-router.tar.gz.sha256)
+          [[ "$sum" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::Invalid SHA-256 for $TAG"; exit 1; }
+          printf '%s  awg-router.tar.gz\n' "$sum" | sha256sum -c
+          python3 - "$commit" <<'PY'
+          import sys
+          import tarfile
 
-      - name: The published archive carries the ready images
-        run: |
-          rm -rf check && mkdir check
-          gh release download "$TAG" -p awg-router.tar.gz -D check
-          if tar -tzf check/awg-router.tar.gz awg-router/IMAGES >/dev/null 2>&1; then
-            tar -xzOf check/awg-router.tar.gz awg-router/IMAGES
-          else
-            msg="$TAG: the archive has no IMAGES, so panels will build the image on the server instead of downloading it."
-            echo "::warning::$msg"
-            echo "$msg" >> "$GITHUB_STEP_SUMMARY"
-          fi
+          with tarfile.open("awg-router.tar.gz") as archive:
+              if archive.pax_headers.get("comment") != sys.argv[1]:
+                  sys.exit("::error::The archive was not built from the tagged commit")
+          PY
+          tar -tzf awg-router.tar.gz awg-router/install.sh awg-router/app/version.py awg-router/IMAGES >/dev/null
+          images=$(tar -xzOf awg-router.tar.gz awg-router/IMAGES)
+          for key in PANEL_IMAGE SERVER_IMAGE; do
+            grep -xE "$key=[a-z0-9][a-z0-9./_-]*@sha256:[0-9a-f]{64}" <<<"$images"
+          done

@@ -344,10 +344,9 @@ def snippet(det: dict, host: str) -> str:
                        f"</VirtualHost>\n")
     if det.get("kind") == "caddy":
         return head + f"http://{name} {{\n    root * {root}\n    file_server\n}}\n"
-    v6 = "    listen [::]:80;\n" if det.get("ipv6") else ""
     # root на весь server: кроме папки токенов там ничего нет — остальное 404 (без модуля rewrite)
     return head + (f"server {{\n"
-                   f"    listen 80;\n{v6}"
+                   "    listen 0.0.0.0:80;\n"
                    f"    server_name {name};\n"
                    f"    root {root};\n"
                    f"    location {CHALLENGE} {{\n"

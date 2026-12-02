@@ -2,7 +2,10 @@
 "use strict";
 
 window.addEventListener("beforeunload", (e) => {
-  if (routingDirty() || (tab === "server" && srvDirty())) { e.preventDefault(); e.returnValue = ""; }
+  if (routingDirty() || (tab === "server" && srvDirty())) {
+    e.preventDefault();
+    e.returnValue = "";
+  }
 });
 applyStaticTexts();
 boot();

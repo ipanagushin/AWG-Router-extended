@@ -107,7 +107,6 @@ class SocksParseTest(unittest.TestCase):
         cases = {
             "socks5://1.2.3.4:1080": ("1.2.3.4", 1080, "", ""),
             "socks5h://u:p%40ss@Proxy.Example.com:1080": ("proxy.example.com", 1080, "u", "p@ss"),
-            "socks://u:p@[2001:db8::1]:9050": ("2001:db8::1", 9050, "u", "p"),
             "proxy.example.com:1080:user:pa:ss": ("proxy.example.com", 1080, "user", "pa:ss"),
             "user:pass@1.2.3.4:9050": ("1.2.3.4", 9050, "user", "pass"),
         }
@@ -120,6 +119,7 @@ class SocksParseTest(unittest.TestCase):
 
     def test_errors(self):
         for text, key in (("socks5://h:0", "cfg.socks_port"), ("socks5://bad_host:10", "cfg.socks_host"),
+                          ("socks://u:p@[2001:db8::1]:9050", "cfg.socks_host"),
                           ("socks5://:p@1.2.3.4:10", "cfg.socks_auth"), ("socks5://1.2.3.4:10/x", "cfg.socks_bad")):
             with self.assertRaises(awgconf.ConfigError) as cm:
                 awgconf.parse_upstream(text)

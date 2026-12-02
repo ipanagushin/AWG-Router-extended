@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+import re
 import shutil
 import socket
 import struct
@@ -680,9 +681,9 @@ class HintsTest(unittest.TestCase):
                     "srv.subnet_container_hint"):
             self.assertEqual(js.count(f'"{key}":'), 4, key)
         for key in ("cl.quota_hint", "ex.quota_hint"):               # когда начнётся месяц по часам браузера
-            lines = [l for l in js.splitlines() if f'"{key}":' in l]
-            self.assertEqual(len(lines), 4, key)
-            self.assertTrue(all("{time}" in l and "UTC" in l for l in lines), key)
+            hints = re.findall(rf'"{re.escape(key)}":\s*"((?:[^"\\]|\\.)*)"', js)
+            self.assertEqual(len(hints), 4, key)
+            self.assertTrue(all("{time}" in hint and "UTC" not in hint for hint in hints), key)
         self.assertEqual(js.count("ECH"), 4)
 
 

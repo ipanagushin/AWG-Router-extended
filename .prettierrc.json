@@ -1,0 +1,13 @@
+{
+  "printWidth": 120,
+  "trailingComma": "none",
+  "endOfLine": "auto",
+  "overrides": [
+    {
+      "files": "*.webmanifest",
+      "options": {
+        "parser": "json"
+      }
+    }
+  ]
+}

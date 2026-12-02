@@ -1,5 +1,5 @@
 """Проверка выхода. Запускается внутри сети контейнера Amnezia:
-    nsenter -t PID -n -- python3 probe.py <fwmark> [--udp] [имя=IP ...]
+    nsenter -t PID -n -- python3 probe.py <fwmark> [--interface IFACE] [--udp] [имя=IP ...]
 Помечает свои сокеты fwmark'ом, поэтому идёт тем же путём, что и трафик клиентов.
 Печатает JSON: внешний IP, страна, задержка, для --udp — проходит ли UDP (QUIC)."""
 import ipaddress
@@ -13,6 +13,7 @@ import time
 
 SO_MARK = 36
 MARK = 0          # аргументы — в main(): модуль импортируют и тесты
+IFACE = ""        # привязка проверки к интерфейсу даже при смене правил маршрутизации
 UDP = False
 HOSTS: dict = {}  # адреса, которые панель разобрала сама: резолвера контейнера Amnezia может не быть
 TARGETS = ("1.1.1.1", "8.8.8.8")
@@ -22,10 +23,12 @@ def sock(host, port, timeout=6, kind=socket.SOCK_STREAM):
     last = None
     for fam, typ, proto, _, addr in socket.getaddrinfo(HOSTS.get(host, host), port, socket.AF_INET, kind):
         s = socket.socket(fam, typ, proto)
-        if MARK:
-            s.setsockopt(socket.SOL_SOCKET, SO_MARK, MARK)
-        s.settimeout(timeout)
         try:
+            if MARK:
+                s.setsockopt(socket.SOL_SOCKET, SO_MARK, MARK)
+            if IFACE:
+                s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, IFACE.encode() + b"\0")
+            s.settimeout(timeout)
             if kind == socket.SOCK_STREAM:
                 s.connect(addr)
             return s, addr
@@ -151,8 +154,19 @@ def udp_ok(timeout=3):
 
 
 def main():
-    global MARK, UDP, HOSTS
+    global MARK, IFACE, UDP, HOSTS
     MARK = int(sys.argv[1]) if len(sys.argv) > 1 else 0
+    mode = sys.argv[2] if len(sys.argv) > 2 else ""
+    IFACE = sys.argv[3] if mode in ("--health", "--interface") else ""
+    if mode == "--health":
+        for host in TARGETS:
+            try:
+                print(json.dumps({"latency_ms": round(answer_ms(host, timeout=2))}))
+                return
+            except OSError:
+                continue
+        print(json.dumps({"latency_ms": None}))
+        return
     UDP = "--udp" in sys.argv[2:]
     HOSTS = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)
     res = {"ok": False}

@@ -113,7 +113,8 @@ server {
         self.assertIn("server_name 203.0.113.5;", s)
         self.assertIn("location /.well-known/acme-challenge/", s)
         self.assertIn(f"root {webfront.WEBROOT};", s)
-        self.assertIn("listen [::]:80;", s)
+        self.assertIn("listen 0.0.0.0:80;", s)
+        self.assertNotIn("listen [::]:80;", s)
         self.assertNotIn("default_server", s)                 # не перехватываем чужие адреса
         s = webfront.snippet({"kind": "apache", "root_in": webfront.WEBROOT}, "panel.example.com")
         self.assertIn("ServerName panel.example.com", s)

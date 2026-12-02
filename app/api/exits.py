@@ -4,13 +4,13 @@ from __future__ import annotations
 
 import time
 
-from .. import (awgconf, checks, lists)
+from .. import (awgconf, checks, group_access, lists)
 from ..checks import bad, field
 from ..engine import Engine
 from ..i18n import Msg
 from ..panel import (app, engine, store)
 from ..store import Store, new_id
-from . import routing
+from . import auth, routing
 
 # ---------------------------------------------------------------- upstreams
 def apply_exit_routing(st: dict, uid: str, r: dict, name: str) -> tuple[str | None, str | None]:
@@ -98,9 +98,55 @@ def _after_exit_routing(lists_changed: tuple) -> None:
         routing.refresh_now_or_bg(refresh)           # свои сайты выхода со ссылками скачиваются в фоне
 
 
-@app.post("/api/upstreams")
+def _group_request(req, body, *, editing: bool = False) -> str | None:
+    account = auth.request_account(req)
+    allowed = {"name", "config", "quota_gb", "rate_down", "rate_up", "quic", "primary", "group_preference"}
+    if editing:
+        allowed.add("enabled")
+    if account and body.keys() - allowed:
+        bad("err.forbidden", 403)
+    return account
+
+
+def _group_capacity(u) -> None:
+    for key in ("rate_down", "rate_up"):
+        if not u.get(key):
+            bad("err.exit_capacity_required", field=key)
+
+
+def _set_primary(st: dict, u: dict, body: dict) -> None:
+    if "primary" in body:
+        account = st.get("panel_accounts", {}).get(u.get("owner"))
+        with field("primary"):
+            if account is None or not checks.flag(body["primary"]):
+                bad("err.bad_value")
+        account["primary_exit"] = u["id"]
+
+
+def _set_group_preference(u: dict, body: dict) -> None:
+    if "group_preference" not in body:
+        return
+    if not u.get("owner"):
+        bad("err.bad_value", field="group_preference")
+    preference = checks.group_preference(body["group_preference"])
+    if preference == "normal":
+        u.pop("group_preference", None)
+    else:
+        u["group_preference"] = preference
+
+
+def _set_pool_access(u: dict, body: dict) -> None:
+    if "pool_access" in body:
+        if (access := checks.pool_access(body["pool_access"])) is None:
+            u.pop("pool_access", None)
+        else:
+            u["pool_access"] = access
+
+
+@app.post("/api/upstreams", scope="session")
 def add_upstream(req):
     body = req.json()
+    owner = _group_request(req, body)
     with field("quota_gb"):
         quota = checks.quota_gb(body.get("quota_gb"))
     rates = _exit_rates(body)
@@ -119,9 +165,15 @@ def add_upstream(req):
              "enabled": True, "fallback": fb, "created": time.time(),
              "quota": quota, "quota_action": action}
         u.update({k: v for k, v in rates.items() if v})
+        if owner:
+            u["owner"] = owner
+            _group_capacity(u)
         if quic and pc.kind == "socks5":
             u["quic"] = True
         st["upstreams"].append(u)
+        _set_primary(st, u, body)
+        _set_group_preference(u, body)
+        _set_pool_access(u, body)
         if body.get("make_default") and st["routing"]["default"] in ("direct", "block"):
             st["routing"]["default"] = "up:" + u["id"]
         with field("routing"):
@@ -133,7 +185,7 @@ def add_upstream(req):
     return {"id": uid}
 
 
-@app.get("/api/upstreams/{uid}/config")
+@app.get("/api/upstreams/{uid}/config", scope="exit")
 def get_upstream_config(req, uid):
     u = Store.upstream(store.snapshot(), uid)
     if not u:
@@ -150,9 +202,10 @@ def _exit_rates(body: dict) -> dict:
     return out
 
 
-@app.put("/api/upstreams/{uid}")
+@app.put("/api/upstreams/{uid}", scope="exit")
 def edit_upstream(req, uid):
     body = req.json()
+    owner = _group_request(req, body, editing=True)
     quota = None
     if "quota_gb" in body:
         with field("quota_gb"):
@@ -165,6 +218,11 @@ def edit_upstream(req, uid):
         u = Store.upstream(st, uid)
         if not u:
             bad("err.not_found", 404)
+        if owner and owner != u.get("owner"):
+            bad("err.forbidden", 403)
+        _set_primary(st, u, body)
+        _set_group_preference(u, body)
+        _set_pool_access(u, body)
         if "name" in body:
             with field("name"):
                 u["name"] = checks.name(body["name"])
@@ -185,10 +243,12 @@ def edit_upstream(req, uid):
                 old_kind = None
             if old_kind and pc.kind != old_kind:
                 bad("err.exit_kind_change", field="config")
-            u["config"] = pc.raw
+            if pc.raw != u["config"]:
+                u["config"] = pc.raw
+                u.pop("verified", None)
         if "quota_gb" in body:
             with field("quota_action"):
-                action = checks.quota_action(st, body.get("quota_action"), uid)
+                action = checks.quota_action(st, "notify" if u.get("owner") else body.get("quota_action"), uid)
             if quota != u.get("quota") or action != (engine.quota_target(u) or "notify"):
                 u["quota_hit"] = u["quota_warned"] = None   # события квоты — заново
             u["quota"], u["quota_action"] = quota, action
@@ -197,6 +257,8 @@ def edit_upstream(req, uid):
                 u[k] = v
             else:
                 u.pop(k, None)
+        if u.get("owner") and ("quota_gb" in body or rates):
+            _group_capacity(u)
         if quic is not None:
             try:
                 socks = engine.parsed(u).kind == "socks5"
@@ -215,18 +277,59 @@ def edit_upstream(req, uid):
     return {"ok": True}
 
 
-@app.delete("/api/upstreams/{uid}")
+def _delete_exit_refs(st, u, owner):
+    uid = u["id"]
+    refs = Store.outbound_refs(st, "up:" + uid)
+    pins = sorted(pk for pk, c in st["clients"].items() if c.get("fixed_exit") == uid)
+    if owner and (owner != u.get("owner") or refs or u.get("own_list")
+                  or any(st.get("client_owners", {}).get(pk) != owner for pk in pins)):
+        bad("err.exit_delete_system", 403)
+    return refs, pins
+
+
+def _pin_replacement(st, old, candidate, pins) -> bool:
+    owners = st.get("client_owners", {})
+    return (candidate["id"] != old["id"] and candidate.get("owner") == old.get("owner")
+            and all(Store.pool_allows(candidate, pk, owners.get(pk)) for pk in pins))
+
+
+@app.get("/api/upstreams/{uid}/delete-info", scope="exit")
+def get_exit_delete_info(req, uid):
+    st = store.snapshot()
+    u = Store.upstream(st, uid)
+    if not u:
+        bad("err.not_found", 404)
+    refs, pins = _delete_exit_refs(st, u, auth.request_account(req))
+    names = {c["public_key"]: c.get("name") or c.get("ip") for c in engine.clients}
+    return {"refs": refs, "pins": [{"key": pk, "name": names.get(pk) or st["clients"][pk].get("name") or pk[:8]} for pk in pins],
+            "pin_choices": [{"id": x["id"], "name": x["name"]} for x in st["upstreams"]
+                            if pins and _pin_replacement(st, u, x, pins)]}
+
+
+@app.delete("/api/upstreams/{uid}", scope="exit")
 def del_upstream(req, uid):
-    """Удаление выхода. Если он где-то используется, нужен replace — выход, который
-    встанет на его место во всех ссылках (без него — ошибка со списком ссылок)."""
-    repl = (req.json() if req else {}).get("replace")
+    """Удаление выхода с явной заменой ссылок в правилах и закреплений клиентов."""
+    body = req.json() if req else {}
+    repl = body.get("replace")
+    owner = auth.request_account(req)
 
     def fn(st):
         u = Store.upstream(st, uid)
         if not u:
             bad("err.not_found", 404)
         target = "up:" + uid
-        refs = Store.outbound_refs(st, target)
+        refs, pins = _delete_exit_refs(st, u, owner)
+        if owner and repl is not None:
+            bad("err.forbidden", 403)
+        if "expected_pins" in body and body["expected_pins"] != pins:
+            bad("err.exit_pins_changed", 409)
+        if pins and "replace_fixed" not in body:
+            bad("err.exit_in_use_pins", 409)
+        fixed = body.get("replace_fixed")
+        if pins and fixed is not None:
+            replacement = Store.upstream(st, fixed) if isinstance(fixed, str) else None
+            if not replacement or not _pin_replacement(st, u, replacement, pins):
+                bad("err.bad_value", field="fixed_exit")
         if refs and repl is None:
             bad(Msg("err.upstream_in_use", refs=refs[:6]))
         if repl is not None:
@@ -234,7 +337,19 @@ def del_upstream(req, uid):
             if new == target:
                 bad("err.bad_outbound")
             Store.replace_outbound(st, target, new, u.get("fallback"))
+        for pk in pins:
+            if fixed is None:
+                st["clients"][pk].pop("fixed_exit")
+                st["clients"][pk].pop("fixed_fallback", None)
+            else:
+                st["clients"][pk]["fixed_exit"] = fixed
         st["upstreams"] = [x for x in st["upstreams"] if x["id"] != uid]
+        if (account := st.get("panel_accounts", {}).get(u.get("owner"))) is not None:
+            if not any(x.get("owner") == u["owner"] for x in st["upstreams"]):
+                account["last_rates"] = {k: u[k] for k in ("rate_down", "rate_up") if u.get(k)}
+            if account.get("primary_exit") == uid:
+                account.pop("primary_exit")
+            group_access.removed(engine, st, u["owner"], time.time())
         bal = st["routing"].get("balance")
         if bal and uid in (bal.get("skip") or []):
             bal["skip"] = [x for x in bal["skip"] if x != uid]
@@ -259,7 +374,8 @@ def del_upstream(req, uid):
             st["lists"] = [x for x in st["lists"] if x["id"] != own]
             return own
         return None
-    own = store.mutate(fn)
+    with engine.lock:
+        own = store.mutate(fn)
     if own:
         lists.delete_cidrs(own)
     engine.traffic.forget_out(uid)
@@ -274,5 +390,13 @@ def probe(req):
     out = checks.outbound(st, body.get("outbound"))
     try:
         return engine.probe(out)
+    except Exception as e:  # noqa: BLE001
+        return {"ok": False, "error": str(e)[:300]}
+
+
+@app.post("/api/upstreams/{uid}/probe", scope="exit")
+def probe_upstream(req, uid):
+    try:
+        return engine.probe("up:" + uid, owner=auth.request_account(req))
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:300]}

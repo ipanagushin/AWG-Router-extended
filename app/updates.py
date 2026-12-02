@@ -18,11 +18,12 @@ from .version import VERSION
 
 log = logging.getLogger("awgr.updates")
 
-REPO = os.environ.get("AWGR_REPO", "r-slashslash/AWG-Router")
+REPO = os.environ.get("AWGR_REPO", "ipanagushin/AWG-Router-extended")
 BRANCH = os.environ.get("AWGR_BRANCH", "main")
 URL = f"https://raw.githubusercontent.com/{REPO}/{BRANCH}/app/version.py"
 RELEASE_URL = f"https://github.com/{REPO}/releases/latest"
 INTERVAL = 6 * 3600
+VERSION_PATTERN = r"[0-9]+\.[0-9]+\.[0-9]+"
 
 
 def release_version() -> str:
@@ -30,7 +31,7 @@ def release_version() -> str:
     req = urllib.request.Request(RELEASE_URL, method="HEAD")
     with urllib.request.urlopen(req, timeout=20) as r:
         final = r.geturl()
-    m = re.search(r"/releases/tag/v?(\d+(?:\.\d+)+)/?$", final)
+    m = re.search(rf"/releases/tag/v?({VERSION_PATTERN})/?$", final)
     if not m:
         raise ValueError("no release")
     return m.group(1)
@@ -40,7 +41,7 @@ def branch_version() -> str:
     req = urllib.request.Request(URL, headers={"Cache-Control": "no-cache"})
     with urllib.request.urlopen(req, timeout=20) as r:
         text = r.read(4096).decode("utf-8", "replace")
-    m = re.search(r'VERSION\s*=\s*"([\d.]+)"', text)
+    m = re.search(rf'(?m)^VERSION\s*=\s*"({VERSION_PATTERN})"', text)
     if not m:
         raise ValueError("no VERSION")
     return m.group(1)
@@ -56,10 +57,14 @@ def latest_version() -> str:
 
 
 def parse(v: str) -> tuple[int, ...]:
-    try:
-        return tuple(int(x) for x in v.strip().split("."))
-    except ValueError:
+    v = v.strip()
+    if not re.fullmatch(VERSION_PATTERN, v):
         return (0,)
+    return tuple(int(part) for part in v.split("."))
+
+
+def installed_release() -> dict[str, str]:
+    return {"current": VERSION, "notes_url": f"https://github.com/{REPO}/releases/tag/v{VERSION}"}
 
 
 class UpdateChecker:
@@ -75,7 +80,8 @@ class UpdateChecker:
         return bool(self.latest) and parse(self.latest) > parse(VERSION)
 
     def status(self) -> dict:
-        return {"current": VERSION, "latest": self.latest, "available": self.available,
+        return {**installed_release(), "latest": self.latest, "available": self.available,
+                "release_url": f"https://github.com/{REPO}/releases" if BRANCH == "main" else None,
                 "checked": self.checked, "error": self.error}
 
     def check(self) -> None:

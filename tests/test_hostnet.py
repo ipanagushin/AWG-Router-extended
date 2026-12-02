@@ -56,12 +56,13 @@ class HostNetTest(unittest.TestCase):
 
 
 class ClientConfHostTest(unittest.TestCase):
-    def test_ipv6_endpoint(self):
+    def test_ipv4_endpoint_with_ipv6_leak_protection(self):
         sc = awgserver.parse("[Interface]\nPrivateKey = x\nAddress = 10.8.1.0/24\nListenPort = 47823\n")
         peer = awgserver.Peer(public_key="pk", allowed_ips="10.8.1.2/32")
-        prof = awgserver.ClientProfile(host="2a01:4f8:c2c1:2345::2", port=47823, server_pub="pub", dns=["1.1.1.1"])
+        prof = awgserver.ClientProfile(host="192.0.2.24", port=47823, server_pub="pub", dns=["1.1.1.1"])
         conf = awgserver.client_conf(sc, prof, peer, "priv")
-        self.assertIn("Endpoint = [2a01:4f8:c2c1:2345::2]:47823", conf)
+        self.assertIn("Endpoint = 192.0.2.24:47823", conf)
+        self.assertIn("AllowedIPs = 0.0.0.0/0, ::/0", conf)
         self.assertIn("Address = 10.8.1.2/32", conf)
 
 

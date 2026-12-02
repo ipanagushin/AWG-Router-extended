@@ -51,7 +51,7 @@ class SniMixin:
             return {}
         return s if s.get("pid") == self.sni.proc.pid else {}
 
-    def _quic_mark(self, st: dict, out: str) -> int:
+    def _quic_mark(self, st: dict, out: str | int) -> int:
         """Метка вердикта для первого пакета QUIC к сайту из правила: выход AWG — его туннель;
         «напрямую» — метка без ip rule (основная таблица); SOCKS5 — его туннель, только если у выхода
         включён QUIC (иначе отказ: браузер сразу переходит на TCP, где прокси получит имя сайта; UDP
@@ -85,7 +85,7 @@ class SniMixin:
             pass
         return None
 
-    def _sni_target(self, st: dict, out: str) -> dict:
+    def _sni_target(self, st: dict, out: str | int) -> dict:
         """Куда sniproxy.py ведёт соединение с совпавшим доменом: выход SOCKS5 — командой CONNECT
         с именем сайта; выход AWG и «напрямую» — к исходному адресу с меткой выхода (адрес клиент
         получил из своего DNS); «блок» — соединение закрывается. Неработающий выход — его резерв."""
@@ -210,7 +210,7 @@ class SniMixin:
         → порт для nftables или None (правила по доменам сейчас не действуют)."""
         gp, cps = self._policies(st)
         up_nums = {u["num"] for u in self._up_list(st)}
-        policies, client_map = nftgen.layout(gp, cps, up_nums, self.sticky_nums())
+        policies, client_map = nftgen.layout(gp, cps, up_nums, self.sticky_nums(st))
         marks = nftgen.sniff_marks(policies, self._sniff_slots)
         if not marks:
             self._stop_sni()
@@ -253,7 +253,7 @@ class SniMixin:
         # номер правила в вердикте QUIC — только когда в ядре уже стоит набор с цепочкой q_lab, которая его снимает
         qlab = lab and getattr(self, "_qlab_key", None) == t.key
 
-        def qmark(p: dict, i: int, o: str) -> int:
+        def qmark(p: dict, i: int, o: str | int) -> int:
             m = self._quic_mark(st, o)
             k = slot(p, "dslots", i)
             if qlab and m and m != config.MARK_BLOCK and k is not None:
@@ -279,13 +279,25 @@ class SniMixin:
                             for n, m in marks.items()}}
         mt = {lid: os.path.getmtime(p) if os.path.exists(p) else 0 for lid, p in {**files, **cidrs}.items()}
         h = _sha(json.dumps([cfg, mt], sort_keys=True))
-        key = f"{t.key}|{listen}|{config.SNI_PROXY_PORT}"
+        target_key = f"{t.key}|{listen}|{config.SNI_PROXY_PORT}"
+        key = target_key
+        restricted = [(u["id"], u.get("owner"), u["pool_access"])
+                      for u in st["upstreams"] if u.get("pool_access")]
+        pins = {pk: cp["fixed_exit"] for pk, cp in st["clients"].items() if cp.get("fixed_exit")}
+        if restricted or pins:
+            # При смене доступа уже открытые соединения посредника должны заново пройти выбор выхода.
+            key += "|access=" + _sha(json.dumps([restricted, pins], sort_keys=True))
         d = self.sni
-        if d and (d.key != key or d.proc.poll() is not None or self._sni_hung()):
-            if d.key == key:
-                self.event("warn", Msg("ev.sni_died"))
-            self._stop_sni()
-            d = None
+        if d:
+            alive = d.proc.poll() is None
+            if d.key != key or not alive or self._sni_hung():
+                if alive and d.key != key and d.key.partition("|access=")[0] == target_key:
+                    # Ограничение доступа требует прервать старые соединения. Это плановый перезапуск.
+                    self._sni_retry = 0
+                if d.key == key:
+                    self.event("warn", Msg("ev.sni_died"))
+                self._stop_sni()
+                d = None
         if d is None or d.cfg_hash != h:
             fd = os.open(SNI_CONF + ".tmp", os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)  # пароли прокси
             with os.fdopen(fd, "w") as f:

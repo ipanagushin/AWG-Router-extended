@@ -13,6 +13,7 @@ from __future__ import annotations
 import glob
 import hashlib
 import http.client
+import ipaddress
 import json
 import logging
 import os
@@ -24,7 +25,7 @@ import subprocess
 import time
 import urllib.parse
 
-from . import awgserver, config, nftgen
+from . import awgserver, config, ingress, nftgen
 from .i18n import Msg, MsgError
 
 log = logging.getLogger("awgr.system")
@@ -45,8 +46,10 @@ Wants=network-online.target nss-lookup.target
 Type=oneshot
 RemainAfterExit=yes
 ExecStartPre=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{HOLD_NAME.format(iface="%i")}; [ -f "$$f" ] && command -v nft >/dev/null && ! nft list table ip {config.NFT_TABLE} >/dev/null 2>&1 && nft -f "$$f"; exit 0'
+ExecStartPre=/bin/sh -c 'd={config.HOST_AWG_DIR}; f="$$d/{ingress.FILE.format(iface="%i")}"; if [ -f "$$f" ]; then p=$$(grep -im1 "^[[:space:]]*ListenPort[[:space:]]*=" "$$d/%i.conf" | cut -d= -f2 | tr -d "[:space:]"); case "$$p" in ""|*[!0-9]*) exit 1;; esac; {{ echo "define awgr_port = $$p"; cat "$$f"; }} | nft -f -; fi'
 ExecStart=/usr/local/bin/awg-quick up %i
 ExecStop=/usr/local/bin/awg-quick down %i
+ExecStopPost=-/bin/sh -c 'f={config.HOST_AWG_DIR}/{ingress.FILE.format(iface="%i")}; if [ -f "$$f" ]; then n=$$(echo -n "%i" | tr -c a-zA-Z0-9_ _); nft delete table inet "awgr_ingress_$$n"; fi'
 ExecReload=/bin/bash -c 'exec /usr/local/bin/awg syncconf %i <(exec /usr/local/bin/awg-quick strip %i)'
 Environment=WG_ENDPOINT_RESOLUTION_RETRIES=infinity
 
@@ -306,6 +309,12 @@ class Target:
         """Запустить сервер на новом порту (ListenPort в конфиге уже новый). На хосте хватает перезапуска."""
         self.restart()
 
+    def ingress_ips(self) -> tuple[str, ...]:
+        return ()
+
+    def change_ingress(self, port: int, ips: tuple[str, ...]) -> None:
+        raise NotImplementedError
+
     def stop(self) -> None:
         """Остановить сервер (интерфейс убран) — между stop и start выгружается модуль ядра."""
         raise NotImplementedError
@@ -319,6 +328,8 @@ class Target:
 
 class ContainerTarget(Target):
     kind = "container"
+    bound_ips: tuple[str, ...] = ()
+    published_ports: dict | None = None
 
     def native(self, cmd, **kw):
         return run(["nsenter", "-t", str(self.pid), "-m", "-n", "--"] + cmd, **kw)
@@ -341,6 +352,26 @@ class ContainerTarget(Target):
         """Порт контейнера задан Docker'ом при создании: контейнер пересоздаётся с тем же содержимым и новым
         портом (recreate_with_port). Не поднялся — прежний контейнер обратно, с прежним конфигом."""
         recreate_with_port(self.name, self.dir, self.iface, old_port, new_port, old_conf)
+
+    def ingress_ips(self) -> tuple[str, ...]:
+        return self.bound_ips
+
+    def ipv6_publications(self, port: int) -> tuple[tuple[str, int], ...]:
+        """Фактические публикации Docker, включая docker-proxy из IPv6 хоста в IPv4 контейнера."""
+        out = set()
+        for entry in (self.published_ports or {}).get(f"{port}/udp") or ():
+            try:
+                ip = ipaddress.IPv6Address(entry["HostIp"]).compressed.partition("%")[0]
+                host_port = int(entry["HostPort"])
+            except (KeyError, ValueError):
+                continue
+            if 1 <= host_port <= 65535:
+                out.add((ip, host_port))
+        return tuple(sorted(out))
+
+    def change_ingress(self, port: int, ips: tuple[str, ...]) -> None:
+        recreate_with_port(self.name, self.dir, self.iface, port, port, None, ingress_ips=ips)
+        self.bound_ips = ips
 
     def psk_for_new_client(self) -> str:
         # приложение AmneziaVPN использует один общий PSK на всех клиентов
@@ -373,7 +404,7 @@ class HostTarget(Target):
             self.native(["systemctl", "restart", unit], timeout=60)
         else:
             self.native(["awg-quick", "down", self.iface], check=False, timeout=30)
-            self.native(["awg-quick", "up", self.iface], timeout=60)
+            self._start_without_unit()
 
     def _unit(self) -> str | None:
         unit = f"awg-quick@{self.iface}"
@@ -385,13 +416,51 @@ class HostTarget(Target):
             self.native(["systemctl", "stop", unit], timeout=60)
         else:
             self.native(["awg-quick", "down", self.iface], check=False, timeout=30)
+            if self.read_file(self.ingress_path):
+                self.native(["nft", "delete", "table", "inet", ingress.host_table(self.iface)], check=False)
 
     def start(self) -> None:
         unit = self._unit()
         if unit:
             self.native(["systemctl", "start", unit], timeout=60)
         else:
-            self.native(["awg-quick", "up", self.iface], timeout=60)
+            self._start_without_unit()
+
+    @property
+    def ingress_path(self) -> str:
+        return f"{self.dir}/{ingress.FILE.format(iface=self.iface)}"
+
+    def ingress_ips(self) -> tuple[str, ...]:
+        return ingress.file_ips(self.read_file(self.ingress_path))
+
+    def _apply_ingress(self, port: int, rules: str) -> None:
+        self.native(["nft", "-f", "-"], input=f"define awgr_port = {port}\n" + rules)
+
+    def _start_without_unit(self) -> None:
+        if not self.upgrade_ingress() and (rules := self.read_file(self.ingress_path)):
+            self._apply_ingress(awgserver.parse(self.read_file(self.conf_path) or "").port, rules)
+        self.native(["awg-quick", "up", self.iface], timeout=60)
+
+    def change_ingress(self, port: int, ips: tuple[str, ...]) -> None:
+        before = self.read_file(self.ingress_path) or ingress.host_rules(self.iface, ())
+        rules = ingress.host_rules(self.iface, ips)
+        self._apply_ingress(port, rules)
+        try:
+            self.write_file(self.ingress_path, rules)
+        except OSError:
+            self._apply_ingress(port, before)
+            raise
+
+    def upgrade_ingress(self) -> bool:
+        before = self.read_file(self.ingress_path)
+        ips = ingress.file_ips(before)
+        if before == ingress.host_rules(self.iface, ips):
+            return False
+        port = awgserver.parse(self.read_file(self.conf_path) or "").port
+        if not 1 <= port <= 65535:
+            return False
+        self.change_ingress(port, ips)
+        return True
 
 
 # ============================================================= поиск цели
@@ -416,7 +485,10 @@ def _container_target(name: str) -> ContainerTarget:
             raise SysError(Msg("sys.no_conf", name=name, dir=config.AWG_DIR))
         conf = confs[0][len(root):]
         iface = os.path.basename(conf)[:-5]
-    return ContainerTarget(name, pid, iface, conf, st.get("StartedAt", ""))
+    t = ContainerTarget(name, pid, iface, conf, st.get("StartedAt", ""))
+    t.bound_ips = ingress.load_ips(((info.get("Config") or {}).get("Labels") or {}).get(ingress.LABEL) or "")
+    t.published_ports = (info.get("NetworkSettings") or {}).get("Ports") or {}
+    return t
 
 
 # ------------------------------------------------- смена порта контейнера
@@ -424,7 +496,8 @@ PORT_IMAGE = "awg-router-port"       # образы, снятые с конте�
 PORT_UP_SECS = 15                    # сколько ждать интерфейс сервера в новом контейнере
 
 
-def recreate_body(info: dict, image: str, old_port: int, new_port: int) -> dict:
+def recreate_body(info: dict, image: str, old_port: int, new_port: int,
+                  *, ingress_ips: tuple[str, ...] | None = None) -> dict:
     """Тело POST /containers/create: тот же контейнер (настройки из docker inspect), порт old_port/udp
     заменён на new_port. Сети, кроме первой, подключаются после создания (extra_networks)."""
     cfg = dict(info.get("Config") or {})
@@ -440,11 +513,25 @@ def recreate_body(info: dict, image: str, old_port: int, new_port: int) -> dict:
     binds = {}
     for k, v in (host.get("PortBindings") or {}).items():
         if k == old_key:
-            binds[new_key] = [{**b, "HostPort": str(new_port)} for b in (v or [{}])]
+            binds[new_key] = [{**b, "HostIp": b.get("HostIp") or "0.0.0.0", "HostPort": str(new_port)}
+                              for b in (v or []) if ":" not in (b.get("HostIp") or "")]
         else:
             binds[k] = v
-    if new_key not in binds:
-        binds[new_key] = [{"HostIp": "", "HostPort": str(new_port)}]
+    if not binds.get(new_key):
+        binds[new_key] = [{"HostIp": "0.0.0.0", "HostPort": str(new_port)}]
+    labels = dict(cfg.get("Labels") or {})
+    if ingress.LABEL in labels and ingress_ips is None:
+        ips = ingress.load_ips(labels.pop(ingress.LABEL) or "")
+        if ips:
+            labels[ingress.LABEL] = ",".join(ips)
+        cfg["Labels"] = labels
+    if ingress_ips is not None:
+        if ingress_ips:
+            labels[ingress.LABEL] = ",".join(str(ipaddress.IPv4Address(ip)) for ip in ingress_ips)
+        else:
+            labels.pop(ingress.LABEL, None)
+        cfg["Labels"] = labels
+        binds[new_key] = [{"HostIp": ip, "HostPort": str(new_port)} for ip in (ingress_ips or ("0.0.0.0",))]
     host["PortBindings"] = binds
     # безымянные тома (VOLUME образа) не записаны в Binds: без них новый контейнер получил бы пустые
     vols = list(host.get("Binds") or [])
@@ -493,7 +580,7 @@ def _tar_one(name: str, text: str) -> bytes:
 
 
 def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_port: int,
-                       old_conf: str | None) -> None:
+                       old_conf: str | None, *, ingress_ips: tuple[str, ...] | None = None) -> None:
     """Пересоздаёт контейнер сервера с новым портом UDP, сохраняя всё содержимое: ключи, клиентов,
     clientsTable приложения AmneziaVPN. Папка сервера на диске хоста (свой контейнер панели) переходит в
     новый контейнер как есть; иначе с остановленного контейнера снимается образ (docker commit). Прежний
@@ -503,6 +590,9 @@ def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_
     info = docker_get(f"/containers/{q(name)}/json")
     if not info:
         raise SysError(Msg("sys.container_missing", name=name))
+    network_mode = ((info.get("HostConfig") or {}).get("NetworkMode") or "")
+    if ingress_ips is not None and (network_mode in ("host", "none") or network_mode.startswith("container:")):
+        raise SysError(f"Cannot publish UDP addresses in Docker network mode {network_mode}")
     policy = (info.get("HostConfig") or {}).get("RestartPolicy") or {"Name": "always"}
     on_disk = any(m.get("Destination") == conf_dir for m in info.get("Mounts") or [])
     old = f"{name}-old-{_stamp()}"
@@ -520,7 +610,7 @@ def recreate_with_port(name: str, conf_dir: str, iface: str, old_port: int, new_
             docker_api("POST", f"/commit?container={q(old)}&repo={PORT_IMAGE}&tag={tag}&pause=false", timeout=120)
             image = f"{PORT_IMAGE}:{tag}"
         made = (docker_api("POST", f"/containers/create?name={q(name)}",
-                           body=recreate_body(info, image, old_port, new_port)) or {}).get("Id")
+                           body=recreate_body(info, image, old_port, new_port, ingress_ips=ingress_ips)) or {}).get("Id")
         for net, ep in extra_networks(info).items():
             docker_api("POST", f"/networks/{q(net)}/connect", body={"Container": made, "EndpointConfig": ep})
         docker_api("POST", f"/containers/{q(name)}/start", timeout=40)
@@ -745,7 +835,7 @@ def install_host_runtime(t: HostTarget) -> bool:
         t.write_file(HOST_UNIT, UNIT_TEXT, 0o644)
         t.native(["systemctl", "daemon-reload"], check=False)
         changed = True
-    return changed
+    return t.upgrade_ingress() or changed
 
 
 def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, str]) -> None:
@@ -756,6 +846,7 @@ def init_host_server(t: HostTarget, port: int, subnet: str, params: dict[str, st
     sc = awgserver.new_server(priv, port, subnet, params)
     t.write_file(t.conf_path, sc.render())
     t.write_file(t.clients_table_path, "[]")
+    t.change_ingress(port, ())
     t.native(["systemctl", "enable", "--now", f"awg-quick@{t.iface}"], timeout=60)
     open_firewall_udp(t, port)
     t.exists = True
@@ -795,6 +886,7 @@ class DemoTarget(Target):
         self.root = os.path.join(config.DATA_DIR, "demo-root")
         self.log: list[str] = []
         self.handshakes: dict[str, float] = {}
+        self.accounting_rates: dict | None = None
         self.born = time.time()
         self._seed()
 
@@ -842,6 +934,12 @@ class DemoTarget(Target):
     def change_port(self, old_port: int, new_port: int, old_conf: str | None) -> None:
         self.log.append(f"recreate amnezia-awg2 with port {new_port}/udp")
 
+    def ingress_ips(self) -> tuple[str, ...]:
+        return ingress.file_ips(self.read_file(f"{self.dir}/{ingress.FILE.format(iface=self.iface)}"))
+
+    def change_ingress(self, port: int, ips: tuple[str, ...]) -> None:
+        self.write_file(f"{self.dir}/{ingress.FILE.format(iface=self.iface)}", ingress.host_rules(self.iface, ips))
+
     def psk_for_new_client(self) -> str:
         return (self.read_file(f"{self.dir}/wireguard_psk.key") or "").strip()
 
@@ -854,10 +952,15 @@ class DemoTarget(Target):
             if not p.enabled:
                 continue
             age = [40, 300, 15, 4000, 86400 * 3, 0, 25, 9][i % 8]
+            up, down = 40_000 * (i + 1), 300_000 * (i + 1)
+            if self.accounting_rates is not None:
+                links = self.accounting_rates.get(p.allowed_ips.split("/")[0], ())
+                up, down = (sum(r[j] for r in links) for j in (1, 2))
+                age = 25 if up or down else 3600
             hs = int(now - age) if age else 0
             lines.append(f"{p.public_key}\t{p.psk or '(none)'}\t198.51.100.{20 + i}:{40000 + i}\t"
-                         f"{p.allowed_ips}\t{hs}\t{(i + 1) * 98_304_000 + grow * 40_000 * (i + 1)}\t"
-                         f"{(i + 1) * 734_003_200 + grow * 300_000 * (i + 1)}\t0")
+                         f"{p.allowed_ips}\t{hs}\t{(i + 1) * 98_304_000 + grow * up}\t"
+                         f"{(i + 1) * 734_003_200 + grow * down}\t0")
         return "\n".join(lines) + "\n"
 
     def _acct_dump(self) -> str:
@@ -872,10 +975,12 @@ class DemoTarget(Target):
             if not p.enabled:
                 continue
             ip = p.allowed_ips.split("/")[0]
-            for ifn, share in (("eth0", 5), ("awgr1", 3), ("awgr2", 1)):
-                base = (i + 1) * share
-                for name, rate in (("up", 4_000), ("down", 30_000)):
-                    b = base * grow * rate
+            links = (self.accounting_rates.get(ip, ()) if self.accounting_rates is not None else
+                     [(ifn, (i + 1) * share * 4_000, (i + 1) * share * 30_000)
+                      for ifn, share in (("eth0", 5), ("awgr1", 3), ("awgr2", 1))])
+            for ifn, up, down in links:
+                for name, rate in (("up", up), ("down", down)):
+                    b = grow * rate
                     sets[name].append({"elem": {"val": {"concat": [ip, ifn]},
                                                 "counter": {"packets": b // 900, "bytes": b}}})
         for name, elems in sets.items():

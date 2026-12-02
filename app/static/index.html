@@ -1,74 +1,199 @@
 <!doctype html>
 <html lang="en">
-<head>
-<meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>AWG Router</title>
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Ccircle cx='7' cy='16' r='5' fill='%232f6feb'/%3E%3Cpath d='M12 16h8' stroke='%232f6feb' stroke-width='4'/%3E%3Ccircle cx='25' cy='16' r='5' fill='none' stroke='%230e9f6e' stroke-width='3'/%3E%3C/svg%3E">
-<link rel="manifest" href="static/manifest.webmanifest">
-<link rel="apple-touch-icon" href="static/icons/apple-touch-icon.png">
-<meta name="theme-color" content="#eef1f4" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#12171d" media="(prefers-color-scheme: dark)">
-<meta name="mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-title" content="AWG Router">
-<script src="static/theme.js"></script>
-<link rel="stylesheet" href="static/app.css">
-<script src="static/i18n.js"></script>
-<script src="static/qrcode.js" defer></script>
-</head>
-<body>
-<div id="login" class="login" hidden>
-  <form id="login-form" class="login-box">
-    <div class="login-top">
-      <div class="brand brand-lg"><span class="brand-mark" aria-hidden="true"></span>AWG Router</div>
-      <select id="lang-login"></select>
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+    <title>AWG Router Extended</title>
+    <link rel="icon" type="image/svg+xml" href="static/icons/extended.svg" />
+    <link rel="manifest" href="static/manifest.webmanifest" />
+    <link rel="apple-touch-icon" href="static/icons/apple-touch-icon.png" />
+    <meta name="theme-color" content="#eef1f4" media="(prefers-color-scheme: light)" />
+    <meta name="theme-color" content="#12171d" media="(prefers-color-scheme: dark)" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-title" content="AWG Router Extended" />
+    <script src="static/theme.js"></script>
+    <link rel="stylesheet" href="static/app.css" />
+    <script src="static/i18n.js"></script>
+    <script src="static/qrcode.js" defer></script>
+  </head>
+  <body>
+    <div id="login" class="login" hidden>
+      <form id="login-form" class="login-box">
+        <div class="login-top">
+          <div class="brand brand-lg">
+            <img class="brand-mark" src="static/icons/extended.svg" width="28" height="28" alt="" /><span
+              >AWG Router Extended</span
+            >
+          </div>
+          <select id="lang-login"></select>
+        </div>
+        <label class="field"
+          ><span data-i18n="acc.username"></span>
+          <input type="text" id="login-user" autocomplete="username" maxlength="32" autocapitalize="none" dir="ltr" />
+        </label>
+        <label class="field"
+          ><span data-i18n="login.password"></span>
+          <input type="password" id="login-pass" autocomplete="current-password" required autofocus />
+        </label>
+        <label class="field" id="login-code-wrap" hidden
+          ><span data-i18n="login.code"></span>
+          <input type="text" id="login-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" dir="ltr" />
+          <span class="hint" data-i18n="login.code_hint"></span>
+        </label>
+        <p class="err" id="login-err" hidden></p>
+        <button class="btn primary wide" type="submit" data-i18n="login.submit"></button>
+      </form>
     </div>
-    <label class="field"><span data-i18n="login.password"></span>
-      <input type="password" id="login-pass" autocomplete="current-password" required autofocus>
-    </label>
-    <label class="field" id="login-code-wrap" hidden><span data-i18n="login.code"></span>
-      <input type="text" id="login-code" inputmode="numeric" autocomplete="one-time-code" maxlength="7" dir="ltr">
-      <span class="hint" data-i18n="login.code_hint"></span>
-    </label>
-    <p class="err" id="login-err" hidden></p>
-    <button class="btn primary wide" type="submit" data-i18n="login.submit"></button>
-  </form>
-</div>
 
-<div id="app" hidden>
-  <header class="top">
-    <div class="brand"><span class="brand-mark" aria-hidden="true"></span>AWG Router<span id="brand-traffic" class="brand-traffic" hidden></span></div>
-    <div class="top-end">
-      <div id="status" class="status"></div>
-      <select id="lang-top"></select>
-      <button type="button" id="theme-btn" class="theme-btn" aria-pressed="false"></button>
+    <div id="app" hidden>
+      <header class="top">
+        <div class="top-brand">
+          <div class="brand">
+            <img class="brand-mark" src="static/icons/extended.svg" width="28" height="28" alt="" /><span
+              >AWG Router Extended</span
+            >
+          </div>
+          <span id="brand-traffic" class="brand-traffic" hidden></span>
+        </div>
+        <div class="top-end">
+          <div id="status" class="status"></div>
+          <div class="top-controls">
+            <details class="panel-preferences" id="panel-preferences">
+              <summary class="preferences-toggle" id="preferences-toggle">
+                <svg
+                  viewBox="0 0 24 24"
+                  width="19"
+                  height="19"
+                  aria-hidden="true"
+                  fill="none"
+                  stroke="currentColor"
+                  stroke-width="1.7"
+                  stroke-linecap="round"
+                >
+                  <path d="M4 6h6m4 0h6M4 12h10m4 0h2M4 18h3m4 0h9M10 4v4m4 2v4m-7 2v4" />
+                </svg>
+              </summary>
+              <div class="preferences-menu">
+                <label class="preferences-row"
+                  ><span data-i18n="lang"></span
+                  ><select id="lang-top"></select
+                ></label>
+                <div class="preferences-row">
+                  <span data-i18n="prefs.theme"></span><button type="button" id="theme-btn" class="btn sm"></button>
+                </div>
+                <div class="preferences-actions">
+                  <button type="button" id="preferences-logout" class="btn sm wide" data-i18n="sy.logout"></button>
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+      </header>
+      <nav class="tabs" id="tabs" role="tablist">
+        <button type="button" data-tab="overview" role="tab">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M3 10.5 12 3l9 7.5V20H3zM9 20v-6h6v6" />
+          </svg>
+          <span data-i18n="tab.overview"></span>
+        </button>
+        <button type="button" data-tab="clients" role="tab">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="4" width="13" height="10" rx="2" />
+            <path d="M3 18h8" />
+            <rect x="16" y="9" width="5" height="11" rx="1" />
+          </svg>
+          <span data-i18n="tab.clients"></span>
+        </button>
+        <button type="button" data-tab="exits" role="tab">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="12" r="9" />
+            <path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z" />
+          </svg>
+          <span data-i18n="tab.exits"></span>
+        </button>
+        <button type="button" data-tab="pool" role="tab" hidden>
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="m3 8 9-5 9 5-9 5zM3 12l9 5 9-5M3 16l9 5 9-5" />
+          </svg>
+          <span class="tab-full" data-i18n="tab.pool"></span
+          ><span class="tab-compact" data-i18n="tab.pool_short"></span>
+        </button>
+        <button type="button" data-tab="security" role="tab" hidden>
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <path d="M12 3l7 3v5c0 5-3 8-7 10-4-2-7-5-7-10V6zM9 12l2 2 4-4" />
+          </svg>
+          <span class="tab-full" data-i18n="tab.security"></span
+          ><span class="tab-compact" data-i18n="tab.security_short"></span>
+        </button>
+        <button type="button" id="tabs-more" aria-controls="tabs-extra" aria-expanded="false">
+          <svg class="tab-icon" viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="5" cy="12" r="1" />
+            <circle cx="12" cy="12" r="1" />
+            <circle cx="19" cy="12" r="1" />
+          </svg>
+          <span data-i18n="tab.more"></span>
+        </button>
+        <div id="tabs-extra" role="presentation">
+          <button type="button" data-tab="accounts" role="tab" data-i18n="tab.accounts"></button>
+          <button type="button" data-tab="routing" role="tab" data-i18n="tab.routing"></button>
+          <button type="button" data-tab="server" role="tab" data-i18n="tab.server"></button>
+          <button type="button" data-tab="system" role="tab" data-i18n="tab.system"></button>
+        </div>
+      </nav>
+      <main id="main"></main>
+      <footer class="panel-footer">
+        <div class="footer-inner">
+          <div class="footer-project">
+            <div>
+              <span data-i18n="footer.project"></span>
+              <bdi>ipanagushin</bdi><span aria-hidden="true"> · </span>
+              <a
+                href="https://github.com/ipanagushin/AWG-Router-extended"
+                target="_blank"
+                rel="noopener noreferrer"
+                data-i18n="footer.repo"
+              ></a>
+            </div>
+            <div>
+              <span data-i18n="footer.based_on"></span>
+              <a href="https://github.com/r-slashslash/AWG-Router" target="_blank" rel="noopener noreferrer" dir="ltr"
+                >AWG Router</a
+              >
+            </div>
+            <div>
+              <a id="footer-version" target="_blank" rel="noopener noreferrer" hidden></a>
+            </div>
+          </div>
+          <div class="footer-clients" id="footer-clients" role="group" aria-labelledby="footer-clients-label" hidden>
+            <span id="footer-clients-label" data-i18n="tab.clients"></span>
+            <span class="footer-count">
+              <span data-i18n="footer.total"></span>
+              <bdi id="footer-client-count"></bdi>
+            </span>
+            <span class="footer-count footer-count-active" id="footer-active">
+              <span class="dot" aria-hidden="true"></span>
+              <span data-i18n="footer.active"></span>
+              <bdi id="footer-online-count"></bdi>
+            </span>
+          </div>
+        </div>
+      </footer>
     </div>
-  </header>
-  <nav class="tabs" id="tabs" role="tablist">
-    <button data-tab="overview" role="tab" data-i18n="tab.overview"></button>
-    <button data-tab="clients" role="tab" data-i18n="tab.clients"></button>
-    <button data-tab="exits" role="tab" data-i18n="tab.exits"></button>
-    <button data-tab="routing" role="tab" data-i18n="tab.routing"></button>
-    <button data-tab="server" role="tab" data-i18n="tab.server"></button>
-    <button data-tab="system" role="tab" data-i18n="tab.system"></button>
-  </nav>
-  <main id="main"></main>
-</div>
 
-<dialog id="modal"><div id="modal-body"></div></dialog>
-<dialog id="modal2"><div id="modal2-body"></div></dialog>
-<div id="toasts" aria-live="polite"></div>
-<!-- скрипты панели: core.js первым (общие имена), start.js последним (запуск) -->
-<script src="static/js/core.js"></script>
-<script src="static/js/overview.js"></script>
-<script src="static/js/clients.js"></script>
-<script src="static/js/routing.js"></script>
-<script src="static/js/clientrules.js"></script>
-<script src="static/js/exits.js"></script>
-<script src="static/js/server.js"></script>
-<script src="static/js/system.js"></script>
-<script src="static/js/settings.js"></script>
-<script src="static/js/start.js"></script>
-</body>
+    <dialog id="modal"><div id="modal-body"></div></dialog>
+    <dialog id="modal2"><div id="modal2-body"></div></dialog>
+    <div id="toasts" aria-live="polite"></div>
+    <!-- скрипты панели: core.js первым (общие имена), start.js последним (запуск) -->
+    <script src="static/js/core.js"></script>
+    <script src="static/js/overview.js"></script>
+    <script src="static/js/clients.js"></script>
+    <script src="static/js/routing.js"></script>
+    <script src="static/js/clientrules.js"></script>
+    <script src="static/js/exits.js"></script>
+    <script src="static/js/server.js"></script>
+    <script src="static/js/system.js"></script>
+    <script src="static/js/settings.js"></script>
+    <script src="static/js/start.js"></script>
+  </body>
 </html>

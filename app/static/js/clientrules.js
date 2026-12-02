@@ -14,13 +14,15 @@ let clientRulesDrawn = "";
 
 function clientRulesHtml() {
   const list = customClients();
-  const cards = list.map((c) => {
-    const pk = esc(c.public_key), tr = c.traffic || {};
-    const inherit = t("out.inherit_now", { exit: exitName(S.routing.default) });
-    return `<div class="panel panel-pad cr-card" data-cr="${pk}">
+  const cards = list
+    .map((c) => {
+      const pk = esc(c.public_key),
+        tr = c.traffic || {};
+      const inherit = t("out.inherit_now", { exit: exitName(S.routing.default) });
+      return `<div class="panel panel-pad cr-card" data-cr="${pk}">
       <div class="cr-head">
         <div class="cr-who"><b><bdi>${esc(c.name || c.ip)}</bdi></b> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>
-          <div class="small muted"><span>${esc(t("rt.month"))}</span> <span class="nowrap">↓ ${esc(fmtBytes(tr.month_tx))} ↑ ${esc(fmtBytes(tr.month_rx))}</span></div></div>
+          <div class="small muted"><span>${esc(t("rt.month"))}</span> ${arrows(tr)}</div></div>
         <div class="cr-acts"><button class="btn sm" type="button" data-cr-add>${esc(t("rw.add"))}</button><button class="btn sm" type="button" data-cr-reset>${esc(t("cr.reset"))}</button></div>
       </div>
       <div class="cr-rules">${ruleRowsHtml(c.policy.rules || [], "c", c.public_key)}</div>
@@ -31,7 +33,8 @@ function clientRulesHtml() {
         <div></div>
       </div>
     </div>`;
-  }).join("");
+    })
+    .join("");
   return `<section class="section" id="cr-sec">
     <div class="section-head"><div><h2>${esc(t("cr.title"))}</h2><p class="muted small">${esc(t("cr.subtitle"))}</p></div></div>
     <div class="add-row rules-add"><button class="btn primary" type="button" id="cr-add">${esc(t("rw.add"))}</button></div>
@@ -43,7 +46,12 @@ function clientRulesHtml() {
 async function saveClientRules(c, patch) {
   const p = c.policy;
   await api("PUT", "clients/" + encodeURIComponent(c.public_key), {
-    outbound: p.outbound || "inherit", rules_mode: p.rules_mode || "inherit", rules: p.rules || [], note: p.note || "", ...patch });
+    outbound: p.outbound || "inherit",
+    rules_mode: p.rules_mode || "inherit",
+    rules: p.rules || [],
+    note: p.note || "",
+    ...patch
+  });
   toast(t("toast.rules_saved"));
   await refresh();
   return true;
@@ -51,21 +59,35 @@ async function saveClientRules(c, patch) {
 /** новое правило клиента: окно правила с выбором клиента (pk — уже выбран: кнопка в карточке клиента) */
 function openClientRule(pk = null) {
   const choices = S.clients.map((c) => [c.public_key, `${c.name || c.ip} — ${c.ip || ""}`]);
-  ruleWindow({ lists: [], outbound: "block", enabled: true, comment: "" }, {
-    title: t("cr.new"), okLabel: t("btn.save"), at: 0, pk,
-    pick: pk ? null : { choices, hint: (x) => {
-      const c = S.clients.find((y) => y.public_key === x);
-      return c && !(c.policy && c.policy.rules_mode === "custom") ? t("cr.copy_hint") : "";
-    } },
-    ok: async (nr, made, picked) => {
-      const c = S.clients.find((y) => y.public_key === (pk || picked));
-      if (!c) { toast(t("cr.need_client"), true); return false; }
-      // у клиента с общими правилами свои начинаются с копии общих, как в окне клиента; новое — последним
-      const own = c.policy && c.policy.rules_mode === "custom";
-      const base = own ? (c.policy.rules || []) : copyRules(S.routing.rules);
-      return saveClientRules(c, { rules_mode: "custom", rules: [...base, nr] });
-    },
-  });
+  ruleWindow(
+    { lists: [], outbound: "block", enabled: true, comment: "" },
+    {
+      title: t("cr.new"),
+      okLabel: t("btn.save"),
+      at: 0,
+      pk,
+      pick: pk
+        ? null
+        : {
+            choices,
+            hint: (x) => {
+              const c = S.clients.find((y) => y.public_key === x);
+              return c && !(c.policy && c.policy.rules_mode === "custom") ? t("cr.copy_hint") : "";
+            }
+          },
+      ok: async (nr, made, picked) => {
+        const c = S.clients.find((y) => y.public_key === (pk || picked));
+        if (!c) {
+          toast(t("cr.need_client"), true);
+          return false;
+        }
+        // у клиента с общими правилами свои начинаются с копии общих, как в окне клиента; новое — последним
+        const own = c.policy && c.policy.rules_mode === "custom";
+        const base = own ? c.policy.rules || [] : copyRules(S.routing.rules);
+        return saveClientRules(c, { rules_mode: "custom", rules: [...base, nr] });
+      }
+    }
+  );
 }
 function bindClientRules() {
   const sec = $("#cr-sec");
@@ -82,21 +104,45 @@ function bindClientRules() {
     $("[data-cr-reset]", card).onclick = async (e) => {
       if (!confirm(t("cr.reset_confirm", { name: c.name || c.ip }))) return;
       e.target.disabled = true;
-      try { await saveClientRules(c, { rules_mode: "inherit", rules: [] }); } catch (err) { toast(err.message, true); e.target.disabled = false; }
+      try {
+        await saveClientRules(c, { rules_mode: "inherit", rules: [] });
+      } catch (err) {
+        toast(err.message, true);
+        e.target.disabled = false;
+      }
     };
     $("[data-cr-out]", card).onchange = async (e) => {
-      try { await saveClientRules(c, { outbound: e.target.value }); } catch (err) { toast(err.message, true); }
+      try {
+        await saveClientRules(c, { outbound: e.target.value });
+      } catch (err) {
+        toast(err.message, true);
+      }
     };
-    bindRuleRows(box, rules, async (next) => {
-      // пока это сохраняется, строки не нажимаются (как общие правила: второе нажатие считалось бы от прежних)
-      box.inert = true;
-      try { await saveClientRules(c, { rules: next }); } catch (err) { toast(err.message, true); markField(err, box); }
-      finally { box.inert = false; }
-    }, (i) => ruleWindow(rules[i], {
-      title: t("rw.title"), okLabel: t("btn.save"), at: i, pk: c.public_key,
-      ok: async (nr) => saveClientRules(c, { rules: withRule(rules, i, nr) }),
-      del: { i, fn: () => saveClientRules(c, { rules: rules.filter((_, j) => j !== i) }) },
-    }));
+    bindRuleRows(
+      box,
+      rules,
+      async (next) => {
+        // пока это сохраняется, строки не нажимаются (как общие правила: второе нажатие считалось бы от прежних)
+        box.inert = true;
+        try {
+          await saveClientRules(c, { rules: next });
+        } catch (err) {
+          toast(err.message, true);
+          markField(err, box);
+        } finally {
+          box.inert = false;
+        }
+      },
+      (i) =>
+        ruleWindow(rules[i], {
+          title: t("rw.title"),
+          okLabel: t("btn.save"),
+          at: i,
+          pk: c.public_key,
+          ok: async (nr) => saveClientRules(c, { rules: withRule(rules, i, nr) }),
+          del: { i, fn: () => saveClientRules(c, { rules: rules.filter((_, j) => j !== i) }) }
+        })
+    );
   });
 }
 /** опрос: раздел заново, когда правила клиентов поменялись (не под окном и не во время сохранения) */

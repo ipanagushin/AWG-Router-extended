@@ -15,7 +15,7 @@ import copy
 import math
 import re
 
-from . import awgconf, config, cps, domains, limits, lists, notify, shaping
+from . import awgconf, balance as balance_policy, config, cps, domains, group_access, limits, lists, notify, shaping
 from .i18n import Msg, MsgError
 from .store import ID_RE, Store, new_id
 from .web import HTTPError
@@ -117,6 +117,12 @@ def client_key(pk) -> str:
     if not isinstance(pk, str) or not awgconf.KEY_RE.match(pk):
         bad("err.bad_client_key")
     return pk
+
+
+def client_keys(value) -> list[str]:
+    if not isinstance(value, list):
+        bad("err.bad_value")
+    return list(dict.fromkeys(client_key(pk) for pk in value))
 
 
 # ----------------------------------------------------------- куда идёт трафик
@@ -230,8 +236,30 @@ def balance(st: dict, b) -> dict:
     """Балансировка: {"on": bool, "skip": [id выходов, которые в ней не участвуют]}."""
     if not isinstance(b, dict) or not isinstance(b.get("skip", []), list):
         bad("err.bad_value")
-    skip = [x for x in dict.fromkeys(b.get("skip") or []) if isinstance(x, str) and Store.upstream(st, x)]
-    return {"on": flag(b.get("on"), False), "skip": skip}
+    skip = list(dict.fromkeys(x for x in b.get("skip", []) if isinstance(x, str) and Store.upstream(st, x)))
+    out = {"on": flag(b.get("on"), False), "skip": skip}
+    for key, (low, high) in balance_policy.GROUP_RANGES.items():
+        if key in b:
+            value = b[key]
+            if type(value) is not int or not low <= value <= high:
+                bad("err.bad_value", field=key)
+            out[key] = value
+    return out
+
+
+def group_preference(value) -> str:
+    if value not in balance_policy.GROUP_PREFERENCES:
+        bad("err.bad_value", field="group_preference")
+    return value
+
+
+def pool_access(value) -> dict | None:
+    if value is None:
+        return None
+    if not isinstance(value, dict) or value.get("scope") not in ("owner", "selected") \
+            or not isinstance(value.get("clients"), list):
+        bad("err.bad_value", field="pool_access")
+    return {"scope": value["scope"], "clients": client_keys(value["clients"])}
 
 
 def strict(v) -> bool | None:
@@ -397,6 +425,12 @@ def list_id(st: dict, lid, fields: dict) -> str:
 
 
 # ------------------------------------------------------------------ клиент
+def fixed_fallback(value) -> str:
+    if value not in ("auto", "block"):
+        bad("err.bad_value", field="fixed_fallback")
+    return value
+
+
 def client_policy(st: dict, body: dict, self_dns: str | None = None) -> dict:
     """Куда идёт клиент: выход («как у всех» — inherit), свои правила или общие, заметка."""
     mode = body.get("rules_mode", "inherit")
@@ -464,6 +498,16 @@ TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]{20,40}$")    # личная ссылка 
 HOSTNAME_RE = re.compile(r"(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z][a-z0-9-]{0,61}[a-z0-9]")    # домен (адрес панели, «Проверка маршрута»)
 
 
+def awg_domain(value) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        host = value.strip().lower()
+        if not host or HOSTNAME_RE.fullmatch(host.removesuffix(".")):
+            return host.removesuffix(".")
+    bad("err.awg_domain", field="awg_domain")
+
+
 def host_text(v) -> str:
     """Адрес сервера из копии: IPv4, IPv6 или домен одной строкой (есть ли он у этого сервера, решает restore_state)."""
     if not isinstance(v, str) or not HOST_RE.fullmatch(v):
@@ -495,6 +539,12 @@ def on_stop(v) -> str:
     """Что делать с правилами, когда панель останавливается: keep | restore."""
     if v not in ("keep", "restore"):
         bad("err.bad_value")
+    return v
+
+
+def group_exit_days(v) -> int:
+    if type(v) is not int or not 1 <= v <= group_access.MAX_DAYS:
+        bad("err.bad_value", field="group_exit_days")
     return v
 
 

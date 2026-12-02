@@ -444,8 +444,8 @@ def client_conf(sc: ServerConf, prof: ClientProfile, peer: Peer, priv: str,
     lines += ["", "[Peer]", f"PublicKey = {prof.server_pub}"]
     if peer.psk:
         lines.append(f"PresharedKey = {peer.psk}")
-    host = f"[{prof.host}]" if ":" in prof.host else prof.host
-    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {host}:{prof.port}",
+    # ::/0 перехватывает IPv6 клиента, чтобы он не вышел мимо VPN. Сервер его не пересылает.
+    lines += ["AllowedIPs = 0.0.0.0/0, ::/0", f"Endpoint = {prof.host}:{prof.port}",
               f"PersistentKeepalive = {prof.keepalive}", ""]
     return "\n".join(lines)
 

@@ -1,38 +1,21 @@
-# Сквозная проверка обновления: опубликованный релиз → установка → `awg-router update` → последний
-# релиз (tests/e2e/upgrade.sh). Ловит то, что юнит-тесты не видят: архив релиза, готовые образы,
-# путь обновления, который проходит пользователь (issue #8).
+# Сквозная проверка установки по тегу и обновления (tests/e2e/upgrade.sh).
+# После Publish проверяется опубликованный тег. При ручном запуске проверяется канал latest.
 #
-# Когда: после публикации релиза, раз в неделю (реестр, Docker и сборочные машины меняются без нас)
-# и вручную (Actions → E2E → Run workflow).
+# Когда: после публикации релиза и вручную (Actions → E2E → Run workflow).
 #
 # Задания:
-# - github: машины GitHub, одноразовые; прошлая версия → последняя; сервер AWG в контейнере и на хосте.
+# - github: машины GitHub, одноразовые; обновление с прошлой версии; сервер AWG в контейнере и на хосте.
 # - restart: машины GitHub; панель из этого кода, перезапуск и «перезагрузка» сервера AWG (tests/e2e/restart.sh).
-# - russia: свой сервер в России (self-hosted runner с меткой russia) — настоящая фильтрация. Включается
-#   переменной репозитория RU_RUNNER=on (Settings → Secrets and variables → Actions → Variables), чтобы
-#   выключенный сервер не держал задание в очереди. Машина не одноразовая: cleanup.sh до и после.
-#   Код берётся архивом codeload, а не git: git поверх HTTPS к GitHub в России рвётся (#8).
-#   Безопасность: репозиторий публичный, а workflow для чужого pull request GitHub берёт из самого PR —
-#   автор может добавить свой файл с runs-on: [self-hosted, russia] и выполнить на сервере что угодно
-#   (у пользователя runner — sudo). Защита: Settings → Actions → General → «Require approval for all
-#   external contributors» (включено) и правило — не одобрять запуск для PR, который трогает
-#   .github/workflows/. Сервер тестовый, ничего ценного на нём не хранится.
 name: E2E
 
 on:
   release:
     types: [published]
-  schedule:
-    - cron: "17 3 * * 1"
   workflow_dispatch:
     inputs:
       from:
-        description: "Start from: previous, latest or a tag (vX.Y.Z)"
+        description: "Start from: previous, latest or a release tag"
         default: previous
-      russia:
-        description: "Also run on the Russian server (needs RU_RUNNER=on)"
-        type: boolean
-        default: true
 
 permissions:
   contents: read
@@ -43,6 +26,7 @@ concurrency:
 
 jobs:
   github:
+    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -51,11 +35,19 @@ jobs:
         mode: [container, host]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
-      - name: Upgrade ${{ inputs.from || 'previous' }} → latest (AmneziaWG ${{ matrix.mode }})
+      - name: Upgrade ${{ inputs.from || 'previous' }} to ${{ github.event.release.tag_name || 'latest' }} (AmneziaWG ${{ matrix.mode }})
         env:
           E2E_GH_TOKEN: ${{ github.token }}
-        run: sudo E2E_MODE=${{ matrix.mode }} E2E_FROM="${{ inputs.from || 'previous' }}" E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
+          E2E_REPO: ${{ github.repository }}
+          E2E_MODE: ${{ matrix.mode }}
+          E2E_FROM: ${{ inputs.from || 'previous' }}
+          E2E_TO_TAG: ${{ github.event.release.tag_name }}
+        run: |
+          sudo E2E_MODE="$E2E_MODE" E2E_FROM="$E2E_FROM" E2E_REPO="$E2E_REPO" \
+            E2E_TO_TAG="$E2E_TO_TAG" E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
 
       - name: Logs
         if: failure()
@@ -75,6 +67,8 @@ jobs:
         mode: [container, host]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
       - name: Restart and reboot of the AWG server (AmneziaWG ${{ matrix.mode }})
         run: sudo E2E_MODE=${{ matrix.mode }} E2E_LOGS="$RUNNER_TEMP/e2e" bash tests/e2e/restart.sh
@@ -84,29 +78,4 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
         with:
           name: e2e-restart-${{ matrix.mode }}
-          path: ${{ runner.temp }}/e2e
-
-  russia:
-    if: vars.RU_RUNNER == 'on' && (github.event_name != 'workflow_dispatch' || inputs.russia)
-    runs-on: [self-hosted, russia]
-    timeout-minutes: 45
-    steps:
-      - name: Code (archive, not git)
-        run: |
-          rm -rf e2e-src && mkdir e2e-src
-          curl -fsSL --retry 3 "https://codeload.github.com/${GITHUB_REPOSITORY}/tar.gz/${GITHUB_SHA}" \
-            | tar -xz --strip-components=1 -C e2e-src
-
-      # прошлая версия → последняя, как на машинах GitHub: в архивах выпусков есть IMAGES, образы скачиваются
-      # с ghcr.io, ничего не собирается (раньше здесь было «последняя → она же», и обновления по сути не было)
-      - name: Upgrade ${{ inputs.from || 'previous' }} → latest in Russia (AmneziaWG container)
-        env:
-          E2E_FROM: ${{ inputs.from || 'previous' }}
-        run: sudo E2E_MODE=container E2E_FROM="$E2E_FROM" E2E_CLEANUP=1 E2E_LOGS="$RUNNER_TEMP/e2e" bash e2e-src/tests/e2e/upgrade.sh
-
-      - name: Logs
-        if: failure()
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9  # v7
-        with:
-          name: e2e-russia
           path: ${{ runner.temp }}/e2e

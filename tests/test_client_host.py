@@ -92,7 +92,7 @@ class InstallerTest(unittest.TestCase):
     def test_numbered_choice_with_domain_first(self):
         _, out = self.run_part("", domain="vpn.example.com")
         self.assertIn("Which address should client configs use?", out)
-        self.assertIn("1) vpn.example.com — configs keep working if the IP changes (recommended)", out)
+        self.assertIn("1) vpn.example.com — use its current IPv4 in new configs (recommended)", out)
         self.assertIn("2) 203.0.113.5", out)
 
     def test_env_answer_skips_question(self):
@@ -136,7 +136,7 @@ class InstallerTest(unittest.TestCase):
 
     def test_reconfigure_asks_when_configs_use_domain(self):
         v, out = self.run_part("vpn.example.com", domain=None, tls_domain="vpn.example.com", reconf=1)
-        self.assertIn("1) vpn.example.com — configs keep working if the IP changes (current)", out)
+        self.assertIn("1) vpn.example.com — use its current IPv4 in new configs (current)", out)
         self.assertEqual(v["PUBLIC_HOST"], "vpn.example.com")            # Enter — как было
         # ANSWER отвечает на все вопросы сразу: домен передаём через AWGR_DOMAIN, «2» — только про конфиги
         v, _ = self.run_part("vpn.example.com", domain="vpn.example.com", tls_domain="vpn.example.com", reconf=1,
