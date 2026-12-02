@@ -19,7 +19,6 @@ import unicodedata
 from . import awgconf, awgserver, config, cps, group_access, hostnet, ingress, system
 from .awgserver import ServerConf
 from .i18n import Msg, MsgError
-from .store import Store
 
 log = logging.getLogger("awgr.users")
 

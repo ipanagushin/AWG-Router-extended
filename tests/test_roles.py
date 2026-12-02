@@ -495,6 +495,14 @@ class GroupAccountTest(unittest.TestCase):
         self.assertEqual(without_accounting[1], {**rows[1], "active_clients": None})
         self.assertEqual(without_accounting[2], {**rows[2], "remaining": None, "active_clients": None})
 
+    def test_group_journal_rejects_invalid_page_or_snapshot(self):
+        req = SimpleNamespace(account="anna")
+        for page, snapshot in (("0", "0"), ("1", "invalid"), ("1", "1")):
+            with self.subTest(page=page, snapshot=snapshot):
+                with self.assertRaises(HTTPError) as err:
+                    state.balance_history(req, page, snapshot)
+                self.assertEqual(err.exception.code, 400)
+
     def test_group_journal_shows_own_events_and_redacts_guest_details(self):
         st = self.store.snapshot()
         st["client_owners"] = {"own": "anna", "guest": "boris", "moved": "boris"}

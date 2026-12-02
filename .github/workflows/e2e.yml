@@ -1,11 +1,10 @@
-# Сквозная проверка обновления: опубликованный релиз → установка → `awg-router update` → последний
-# релиз (tests/e2e/upgrade.sh). Ловит то, что юнит-тесты не видят: архив релиза, готовые образы,
-# путь обновления, который проходит пользователь (issue #8).
+# Сквозная проверка установки по тегу и обновления (tests/e2e/upgrade.sh).
+# После Publish проверяется опубликованный тег. При ручном запуске проверяется канал latest.
 #
 # Когда: после публикации релиза и вручную (Actions → E2E → Run workflow).
 #
 # Задания:
-# - github: машины GitHub, одноразовые; прошлая версия → последняя; сервер AWG в контейнере и на хосте.
+# - github: машины GitHub, одноразовые; обновление с прошлой версии; сервер AWG в контейнере и на хосте.
 # - restart: машины GitHub; панель из этого кода, перезапуск и «перезагрузка» сервера AWG (tests/e2e/restart.sh).
 name: E2E
 
@@ -27,6 +26,7 @@ concurrency:
 
 jobs:
   github:
+    if: github.event_name != 'release' || !github.event.release.prerelease
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     strategy:
@@ -35,16 +35,19 @@ jobs:
         mode: [container, host]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
-      - name: Upgrade ${{ inputs.from || 'previous' }} → latest (AmneziaWG ${{ matrix.mode }})
+      - name: Upgrade ${{ inputs.from || 'previous' }} to ${{ github.event.release.tag_name || 'latest' }} (AmneziaWG ${{ matrix.mode }})
         env:
           E2E_GH_TOKEN: ${{ github.token }}
           E2E_REPO: ${{ github.repository }}
           E2E_MODE: ${{ matrix.mode }}
           E2E_FROM: ${{ inputs.from || 'previous' }}
+          E2E_TO_TAG: ${{ github.event.release.tag_name }}
         run: |
           sudo E2E_MODE="$E2E_MODE" E2E_FROM="$E2E_FROM" E2E_REPO="$E2E_REPO" \
-            E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
+            E2E_TO_TAG="$E2E_TO_TAG" E2E_LOGS="$RUNNER_TEMP/e2e" E2E_GH_TOKEN="$E2E_GH_TOKEN" bash tests/e2e/upgrade.sh
 
       - name: Logs
         if: failure()
@@ -64,6 +67,8 @@ jobs:
         mode: [container, host]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7
+        with:
+          persist-credentials: false
 
       - name: Restart and reboot of the AWG server (AmneziaWG ${{ matrix.mode }})
         run: sudo E2E_MODE=${{ matrix.mode }} E2E_LOGS="$RUNNER_TEMP/e2e" bash tests/e2e/restart.sh

@@ -133,13 +133,13 @@ def _group_journal_row(event: dict, account: str, owners: dict, exits: dict, ski
 @app.get("/api/balance-history/{page}/{snapshot}", scope="session")
 def balance_history(req, page, snapshot):
     if not re.fullmatch(r"[1-9][0-9]{0,5}", page) or not re.fullmatch(r"[0-9]{1,13}", snapshot):
-        bad("err.bad_value")
+        checks.bad("err.bad_value")
     page_number = int(page)
     now = int(time.time() * 1000)
     anchor = int(snapshot) or now
     days, per_page = 7, 10
     if not 0 <= now - anchor <= days * 86_400_000:
-        bad("err.bad_value")
+        checks.bad("err.bad_value")
     account = auth.request_account(req)
     if account is not None:
         st = store.snapshot()

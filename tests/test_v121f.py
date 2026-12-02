@@ -921,11 +921,11 @@ leftovers"""
 
 class ReleaseWorkflowTest(unittest.TestCase):
     def test_manual_run_guarded(self):
-        """Н54. Ручной запуск выпуска: черновик — только из main, «check» — только для выпущенной версии."""
+        """Ручной запуск публикует только из main, а check пропускает обращения к API релизов."""
         with open(os.path.join(ROOT, ".github", "workflows", "release.yml"), encoding="utf-8") as f:
             y = f.read()
-        self.assertIn('if [ "$CHECK" = true ] && [ "$state" != published ]; then', y)
-        self.assertIn('if [ "$CHECK" != true ] && [ "$GITHUB_REF" != refs/heads/main ]; then', y)
+        self.assertIn('[ "$CHECK" != true ] && [ "$GITHUB_REF" != refs/heads/main ]; then', y)
+        self.assertIn('if [ "$CHECK" != true ]; then\n            releases=$(gh api', y)
         self.assertFalse("cache-from:" in y or "cache-to:" in y)       # Н10: без общего кэша
 
 

@@ -194,7 +194,7 @@ def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) 
         st["panel_accounts"] = accounts
     if keep_live_group_pauses:
         limits = st.setdefault("limits", {})
-        for pk, limit in limits.items():
+        for limit in limits.values():
             if limit.get("auto_off") == group_access.AUTO_OFF:
                 limit["auto_off"] = None
         for pk in paused:
