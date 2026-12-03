@@ -9,7 +9,7 @@ import time
 
 from .. import (awgconf, balance, checks, config, countries, group_access, hostnet, limits, lists, notify,
                 selfupdate, totp)
-from ..exit_availability import PERIODS as AVAILABILITY_PERIODS
+from ..exit_availability import PERIODS as AVAILABILITY_PERIODS, transport_observation
 from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_access, panel_origin, panel_url, store, tls, updates)
 from ..probe import TARGETS as PROBE_TARGETS
@@ -138,6 +138,8 @@ def _quality_row(u: dict, account: str | None) -> dict:
     measured = status not in ("disabled", "monitor_unavailable")
     return {"id": uid, "name": u["name"], "scope": _quality_scope(u, account), "status": status,
             "probe": health.get("path_probe") if measured else None,
+            "icmp_probe": health.get("icmp_probe") if measured else None,
+            "transport": transport_observation(health) if measured else None,
             "udp_enabled": health.get("kind") != "socks5" or bool(u.get("quic")),
             "probe_running": measured and bool(getattr(engine.rt.get(uid), "group_probe_busy", False)),
             "issues": (health.get("probe_issues") or []) if measured else [],

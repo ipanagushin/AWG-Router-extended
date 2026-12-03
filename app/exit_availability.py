@@ -1,9 +1,11 @@
 """Short, durable timeline of observed transport and probe results."""
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 import threading
+from collections.abc import Sequence
 from contextlib import closing
 from pathlib import Path
 
@@ -23,10 +25,24 @@ def _result(pairs) -> int:
     return 0 if not sent else 3 if not replies else 2 if replies < sent else 1
 
 
+def observed_icmp(probe: dict) -> list[int] | None:
+    """Zero replies become loss once this endpoint has responded to ICMP."""
+    pair = probe.get("endpoint")
+    return pair if pair and (pair[0] or probe.get("endpoint_loss_pct") is not None) else None
+
+
 def probe_signals(probe: dict, slow: bool) -> tuple[int, int, int, int]:
     tls = _result((probe.get("tls"),))
-    return (0, _result((probe.get("endpoint"),)), max(tls, 2) if tls and slow else tls,
+    return (0, _result((observed_icmp(probe),)), max(tls, 2) if tls and slow else tls,
             _result(probe.get("udp") or ()))
+
+
+def transport_observation(health: dict) -> dict | None:
+    if health.get("kind") == "socks5":
+        return {"kind": "socks5", "state": health.get("state"), "at": health.get("check_at")}
+    if "handshake_age" in health:
+        return {"kind": "awg", "state": health.get("state"), "at": health.get("handshake_at")}
+    return None
 
 
 def _overall(transport: int, icmp: int, tls: int, udp: int) -> int:
@@ -42,12 +58,13 @@ class ExitAvailability:
         self.path = Path(path)
         self.lock = threading.Lock()
         self.seen: dict[tuple[int, str, str], tuple] = {}
+        self.sample_times: dict[tuple[int, str, str], float] = {}
         self.pruned = -1
         self.marked = -1
 
-    def record(self, rows: list[tuple], now: float, *, node_hold: bool = False) -> None:
-        """Store the worst measured state of each signal in a slot (0 means no observation)."""
-        if not rows and not node_hold:
+    def record(self, rows: list[tuple], now: float, *, node_hold: bool = False, samples: Sequence[tuple] = ()) -> None:
+        """Store interval outcomes and the newest detailed probe in each slot."""
+        if not rows and not node_hold and not samples:
             return
         current = int(now) // STEP * STEP
         with self.lock:
@@ -55,35 +72,70 @@ class ExitAvailability:
             for at, uid, owner, signals in rows:
                 slot = int(at) // STEP * STEP
                 key = (slot, uid, owner or "")
-                before = changes.get(key, self.seen.get(key, (0, 0, 0, 0)))
-                after = tuple(max(x, y) for x, y in zip(before, signals))
+                before = changes.get(key, self.seen.get(key, (0, 0, 0, 0, 0)))
+                after = tuple(max(x, y) for x, y in zip(before, (*signals, _overall(*signals))))
                 if after != before:
                     changes[key] = after
+            details = {}
+            for at, uid, owner, sample in samples:
+                key = (int(at) // STEP * STEP, uid, owner or "")
+                before = details[key][0] if key in details else self.sample_times.get(key, 0)
+                if at > before:
+                    details[key] = (at, sample)
             mark_hold = node_hold and self.marked != current
-            if not changes and not mark_hold:
+            if not changes and not mark_hold and not details:
                 return
             hour = current // 3600
             try:
                 with closing(sqlite3.connect(self.path, timeout=1)) as db, db:
+                    db.execute("BEGIN IMMEDIATE")
                     db.execute("""CREATE TABLE IF NOT EXISTS slots (
                         stamp INTEGER, exit TEXT, owner TEXT, transport INTEGER, icmp INTEGER, tls INTEGER, udp INTEGER,
+                        PRIMARY KEY (exit, stamp, owner)
+                    ) WITHOUT ROWID""")
+                    # Preserve the overall outcome of individual samples. Independent TLS and UDP
+                    # failures in a slot cannot be combined into a simultaneous failure.
+                    db.execute("""CREATE TABLE IF NOT EXISTS slot_overall (
+                        stamp INTEGER, exit TEXT, owner TEXT, state INTEGER,
+                        PRIMARY KEY (exit, stamp, owner)
+                    ) WITHOUT ROWID""")
+                    db.execute("""CREATE TABLE IF NOT EXISTS slot_samples (
+                        stamp INTEGER, exit TEXT, owner TEXT, observed REAL, payload TEXT,
                         PRIMARY KEY (exit, stamp, owner)
                     ) WITHOUT ROWID""")
                     db.execute("CREATE TABLE IF NOT EXISTS node_holds (stamp INTEGER PRIMARY KEY)")
                     if mark_hold:
                         db.execute("INSERT OR IGNORE INTO node_holds VALUES (?)", (current,))
+                    # Preserve the old rollup before a new sample updates a legacy slot.
+                    db.create_function("exit_outcome", 4, _overall, deterministic=True)
+                    db.executemany("""INSERT OR IGNORE INTO slot_overall
+                        SELECT stamp, exit, owner, exit_outcome(transport, icmp, tls, udp) FROM slots
+                        WHERE stamp = ? AND exit = ? AND owner = ?""",
+                        (key for key in changes if key not in self.seen))
                     db.executemany("""INSERT INTO slots VALUES (?, ?, ?, ?, ?, ?, ?)
                         ON CONFLICT DO UPDATE SET transport=max(transport, excluded.transport),
                         icmp=max(icmp, excluded.icmp), tls=max(tls, excluded.tls), udp=max(udp, excluded.udp)""",
-                        ((stamp, uid, owner, *values) for (stamp, uid, owner), values in changes.items()))
+                        ((stamp, uid, owner, *values[:4]) for (stamp, uid, owner), values in changes.items()))
+                    db.executemany("""INSERT INTO slot_overall VALUES (?, ?, ?, ?)
+                        ON CONFLICT DO UPDATE SET state=max(state, excluded.state)""",
+                        ((stamp, uid, owner, values[4]) for (stamp, uid, owner), values in changes.items()))
+                    db.executemany("""INSERT INTO slot_samples VALUES (?, ?, ?, ?, ?)
+                        ON CONFLICT DO UPDATE SET observed=excluded.observed, payload=excluded.payload
+                        WHERE excluded.observed > slot_samples.observed""",
+                        ((*key, at, json.dumps(sample, separators=(",", ":"), allow_nan=False))
+                         for key, (at, sample) in details.items()))
                     if hour != self.pruned:
                         db.execute("DELETE FROM slots WHERE stamp < ?", (current - KEEP,))
+                        db.execute("DELETE FROM slot_overall WHERE stamp < ?", (current - KEEP,))
+                        db.execute("DELETE FROM slot_samples WHERE stamp < ?", (current - KEEP,))
                         db.execute("DELETE FROM node_holds WHERE stamp < ?", (current - KEEP,))
                 self.pruned = hour
                 if mark_hold:
                     self.marked = current
                 self.seen.update(changes)
                 self.seen = {key: values for key, values in self.seen.items() if key[0] >= current - 600}
+                self.sample_times.update({key: at for key, (at, _) in details.items()})
+                self.sample_times = {key: at for key, at in self.sample_times.items() if key[0] >= current - 600}
             except sqlite3.Error:
                 log.exception("exit availability write")
 
@@ -101,15 +153,23 @@ class ExitAvailability:
         if self.path.is_file():
             try:
                 with closing(sqlite3.connect(self.path, timeout=1)) as db:
-                    rows = db.execute("""SELECT stamp, max(transport), max(icmp), max(tls), max(udp)
-                        FROM slots WHERE exit = ? AND stamp BETWEEN ? AND ? AND (? IS NULL OR owner = ?)
-                        GROUP BY stamp""", (uid, start, latest, owner, owner))
-                    for stamp, *signals in rows:
+                    db.execute("BEGIN")
+                    db.create_function("exit_outcome", 4, _overall, deterministic=True)
+                    has_overall = db.execute(
+                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='slot_overall'").fetchone()
+                    legacy = "exit_outcome(s.transport, s.icmp, s.tls, s.udp)"
+                    overall = f"coalesce(o.state, {legacy})" if has_overall else legacy
+                    join = "LEFT JOIN slot_overall AS o USING (exit, stamp, owner)" if has_overall else ""
+                    rows = db.execute(f"""SELECT s.stamp, max(s.transport), max(s.icmp), max(s.tls), max(s.udp), max({overall})
+                        FROM slots AS s {join} WHERE s.exit = ? AND s.stamp BETWEEN ? AND ?
+                        AND (? IS NULL OR s.owner = ?) GROUP BY s.stamp""", (uid, start, latest, owner, owner))
+                    for stamp, transport, icmp, tls, udp, outcome in rows:
+                        signals = (transport, icmp, tls, udp)
                         index = (stamp - start) // step
                         cells[index] = [max(a, b) for a, b in zip(cells[index], signals)]
                         interval = intervals[index]
                         for counts, state in zip([interval["overall"], *interval["signals"]],
-                                                 [_overall(*signals), *signals]):
+                                                 [outcome, *signals]):
                             if state:
                                 counts[0] -= 1
                                 counts[state] += 1
@@ -117,6 +177,20 @@ class ExitAvailability:
                         for (stamp,) in db.execute("SELECT stamp FROM node_holds WHERE stamp BETWEEN ? AND ?",
                                                    (start, latest)):
                             intervals[(stamp - start) // step]["node_hold"] = True
+                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='slot_samples'").fetchone():
+                        samples = db.execute("""SELECT slot, payload FROM (
+                            SELECT (stamp - ?) / ? AS slot, payload,
+                                row_number() OVER (PARTITION BY (stamp - ?) / ? ORDER BY observed DESC, owner) AS rank
+                            FROM slot_samples WHERE exit = ? AND stamp BETWEEN ? AND ?
+                                AND observed <= ? AND (? IS NULL OR owner = ?)
+                            ) WHERE rank = 1""", (start, step, start, step, uid, start, latest, now, owner, owner))
+                        for index, payload in samples:
+                            try:
+                                sample = json.loads(payload)
+                                if isinstance(sample, dict):
+                                    intervals[index]["sample"] = sample
+                            except (ValueError, TypeError):
+                                log.warning("invalid exit availability sample")
             except sqlite3.Error:
                 log.exception("exit availability read")
-        return {"start": start, "step": step, "resolution": STEP, "cells": cells, "intervals": intervals}
+        return {"start": start, "until": int(now), "step": step, "resolution": STEP, "cells": cells, "intervals": intervals}

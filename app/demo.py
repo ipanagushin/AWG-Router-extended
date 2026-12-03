@@ -113,6 +113,26 @@ def seed_balance_demo():
     return {"rates": rates, "assigned": assigned}
 
 
+def ensure_awg_demo_exit() -> str:
+    from .api import exits
+    from .panel import store
+
+    owner, name = "demo-admin", "AWG без ICMP"
+    config = (
+        f"[Interface]\nPrivateKey = {'A' * 43}=\nAddress = 10.77.0.3/32\n\n"
+        f"[Peer]\nPublicKey = {'B' * 42}E=\nEndpoint = 203.0.113.25:51820\n"
+        "AllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n"
+    )
+    existing = store.peek(lambda st: next(
+        (u["id"] for u in st["upstreams"] if u.get("owner") == owner and u["config"] == config), None
+    ))
+    if existing:
+        return existing
+    return exits.add_upstream(SimpleNamespace(account=owner, json=lambda: {
+        "name": name, "config": config, "rate_down": 100, "rate_up": 50, "group_preference": "standby",
+    }))["id"]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the local AWG Router demo")
     parser.add_argument("--port", default=8080, type=int, help="Local HTTP port (default: 8080)")
@@ -140,6 +160,7 @@ def main() -> None:
     if fixture.exists():
         demo = json.loads(fixture.read_text(encoding="utf-8"))
         engine._fake.accounting_rates = demo["rates"]
+        awg_exit = ensure_awg_demo_exit()
         probes = {1: {"endpoint": [3, 4], "endpoint_loss_pct": 25, "udp": [[2, 3], [3, 3]], "udp_loss_pct": 0},
                   2: {"endpoint": [4, 4], "endpoint_loss_pct": 0, "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0},
                   4: {"endpoint": [4, 4], "endpoint_loss_pct": 0, "tls": [1, 2],
@@ -154,6 +175,9 @@ def main() -> None:
         exits = store.snapshot()["upstreams"]
         engine._fake.probe_samples = {u["id"]: probes[u["num"]] for u in exits
                                       if u["num"] in probes}
+        engine._fake.probe_samples[awg_exit] = {
+            "endpoint": [0, 4], "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0,
+        }
         if not engine.exit_availability.path.exists():
             seed_exit_availability(engine.exit_availability, exits, probes)
         engine.group_balancer.assign = demo["assigned"]

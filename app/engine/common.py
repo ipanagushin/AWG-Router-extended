@@ -61,6 +61,8 @@ class UpRT:
         self.group_udp_seen: set[int] = set()
         self.group_endpoint: str | None = None
         self.group_endpoint_seen = False
+        self.group_icmp_at = float("-inf")
+        self.group_icmp_probes: tuple[dict, ...] = ()
 
 
 class HelperRT:

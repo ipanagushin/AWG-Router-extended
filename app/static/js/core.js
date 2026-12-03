@@ -46,6 +46,9 @@ function fmtAge(sec) {
   if (sec < 86400) return rtf.format(-Math.floor(sec / 3600), "hour");
   return rtf.format(-Math.floor(sec / 86400), "day");
 }
+function fmtHandshakeAge(sec) {
+  return sec != null && sec < 60 ? t("quality.handshake_under_minute") : fmtAge(sec);
+}
 /** между датой и временем: в персидском — своя запятая, в китайском — пробел */
 function dtSep() {
   return LANG === "fa" ? "، " : LANG === "zh" ? " " : ", ";

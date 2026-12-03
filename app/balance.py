@@ -39,10 +39,11 @@ LOSS_THRESHOLD = GROUP_DEFAULTS["group_loss"]
 
 
 def sample_loss(sample: dict) -> int:
-    udp = sample.get("udp_loss_pct") or 0
     replies, requests = sample.get("tls") or (0, 0)
-    endpoint = (sample.get("endpoint_loss_pct") or 0) if replies < requests else 0
-    return max(udp, endpoint)
+    if replies >= requests:
+        # ICMP and QUIC version-negotiation replies may be filtered or rate-limited independently.
+        return 0
+    return max(sample.get("udp_loss_pct") or 0, sample.get("endpoint_loss_pct") or 0)
 
 
 def _sample_quality(sample, latency: int, loss: int) -> str:

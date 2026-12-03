@@ -133,13 +133,13 @@ function viewExits() {
         if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
         else if (!u.verified || h.group_quality === "checking") st = poolStatusHtml("checking");
       } else if (!group && u.enabled && h.healthy && !quotaSwitched(u))
-        st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t("ex.working", { ago: fmtAge(h.handshake_age) }))}</span>`;
+        st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t("ex.working", { ago: fmtHandshakeAge(h.handshake_age) }))}</span>`;
       else if (u.enabled && u.kind === "socks5" && h.error && h.state !== "error")
         st += ` <span class="small warn-text">${esc(tm(h.error))}</span>`;
       else if (u.enabled && h.state === "error")
         st = `<span class="state"><span class="dot bad"></span>${esc(tm(h.error) || t("st.error"))}</span>`;
       else if (!group && u.enabled && h.handshake_age)
-        st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }))}</span>`;
+        st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtHandshakeAge(h.handshake_age) }))}</span>`;
       if (u.enabled && h.healthy && !quotaSwitched(u)) {
         if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
         else if (warning) st = poolStatusHtml(EXIT_WARNINGS.includes(h.group_quality) ? h.group_quality : "attention");
@@ -148,7 +148,7 @@ function viewExits() {
         group && u.enabled
           ? [
               h.group_latency_ms != null ? t("probe.ms", { n: h.group_latency_ms }) : "",
-              h.handshake_age != null ? t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }) : ""
+              h.handshake_age != null ? t("ex.last_handshake", { ago: fmtHandshakeAge(h.handshake_age) }) : ""
             ]
               .filter(Boolean)
               .join(" · ")

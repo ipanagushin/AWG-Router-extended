@@ -134,8 +134,8 @@ def whoami():
 
 
 def quic_probe() -> bytes:
-    """Пакет QUIC с версией для согласования (RFC 9000, 6: вид 0x?a?a?a?a): сервер QUIC обязан
-    ответить пакетом Version Negotiation. Не меньше 1200 байт — иначе сервер промолчит."""
+    """Запрос Version Negotiation для зарезервированной версии QUIC (RFC 9000, § 6).
+    Сервер может ограничивать ответы. Используем датаграмму в 1200 байт."""
     dcid, scid = os.urandom(8), os.urandom(8)
     p = bytes([0xC0 | (os.urandom(1)[0] & 0x0F)]) + bytes.fromhex("1a2a3a4a") \
         + bytes([len(dcid)]) + dcid + bytes([len(scid)]) + scid

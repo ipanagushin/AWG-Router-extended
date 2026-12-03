@@ -20,7 +20,7 @@ from app.engine import Engine, sni  # noqa: E402
 from app.engine.common import HelperRT, UpRT  # noqa: E402
 from app.engine.routes import RoutesMixin  # noqa: E402
 from app.engine.speed import SpeedMixin  # noqa: E402
-from app.engine.tunnels import TunnelsMixin  # noqa: E402
+from app.engine.tunnels import GROUP_ICMP_EVERY, TunnelsMixin  # noqa: E402
 from app.store import Store  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 
@@ -1106,8 +1106,10 @@ class SharedPoolTest(unittest.TestCase):
         self.assertEqual(quality((None, 35), "unreachable", 500, 2), "unreachable")
         self.assertEqual(quality((35, 140), "unreachable", 500, 2), "stable")
         good = {"latency_ms": 42, "tls": [2, 2], "udp_loss_pct": 0, "endpoint_loss_pct": 50}
-        lossy = {**good, "udp_loss_pct": 33}
+        udp_misses = {**good, "udp_loss_pct": 100, "udp": [[0, 3], [0, 3]]}
+        lossy = {**good, "tls": [1, 2], "udp_loss_pct": 33, "endpoint_loss_pct": None}
         self.assertEqual(quality((good, good), "checking", 500, 2), "stable")
+        self.assertEqual(quality((udp_misses, udp_misses), "checking", 500, 2), "stable")
         self.assertEqual(quality((good, lossy), "stable", 500, 2), "stable")
         self.assertEqual(quality((lossy, lossy), "stable", 500, 2), "lossy")
         self.assertEqual(quality((lossy, good), "lossy", 500, 2), "lossy")
@@ -1134,8 +1136,18 @@ class SharedPoolTest(unittest.TestCase):
         self.assertIsNone(sample["endpoint_loss_pct"])
         target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({
             **result, "udp": [[0, 3], [0, 3]], "endpoint": [3, 4]}))
-        TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
+        first_icmp = r.group_icmp_probes[-1]
+        start = r.group_icmp_at
+        with mock.patch("app.engine.tunnels.time.monotonic", return_value=start + GROUP_ICMP_EVERY - 1):
+            TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
+        self.assertEqual(target.ns.call_args.args[0][2:], [str(nftgen.mark_for(3)), "--health", r.iface, "--udp"])
         self.assertEqual(r.group_probes[-1]["udp_loss_pct"], 100)
+        self.assertIsNone(r.group_probes[-1]["endpoint"])
+        self.assertEqual(r.group_icmp_probes, (first_icmp,))
+
+        with mock.patch("app.engine.tunnels.time.monotonic", return_value=start + GROUP_ICMP_EVERY):
+            TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
+        self.assertIn("--endpoint=192.0.2.2", target.ns.call_args.args[0])
         self.assertEqual(r.group_probes[-1]["endpoint_loss_pct"], 25)
 
     def test_probe_rejects_invalid_counts_and_resets_the_baseline_on_owner_or_endpoint_change(self):
@@ -1145,7 +1157,9 @@ class SharedPoolTest(unittest.TestCase):
 
         def measure(result, endpoint, owner):
             target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(result))
-            TunnelsMixin._probe_group_exit(target, r, endpoint, True, owner)
+            now = max(0, r.group_icmp_at + GROUP_ICMP_EVERY)
+            with mock.patch("app.engine.tunnels.time.monotonic", return_value=now):
+                TunnelsMixin._probe_group_exit(target, r, endpoint, True, owner)
 
         silent = {**good, "udp": [[0, 3], [0, 3]], "endpoint": [0, 4]}
         measure(good, "192.0.2.1", "anna")
@@ -1157,6 +1171,7 @@ class SharedPoolTest(unittest.TestCase):
         sample, = r.group_probes
         self.assertIsNone(sample["udp_loss_pct"])
         self.assertIsNone(sample["endpoint_loss_pct"])
+        self.assertEqual(len(r.group_icmp_probes), 1)
         measure(good, "192.0.2.1", "boris")
         measure(silent, "192.0.2.2", "boris")
         sample, = r.group_probes
@@ -1254,7 +1269,7 @@ class SharedPoolTest(unittest.TestCase):
         st = e.store.snapshot()
         u = {"id": "exit", "name": "Exit", "num": 3, "owner": "anna", "verified": True}
         st["upstreams"] = [u]
-        e.health = {"exit": {"healthy": True, "state": "up"}}
+        e.health = {"exit": {"healthy": True, "state": "up", "endpoint": "192.0.2.2:51820"}}
         e.target = SimpleNamespace(exists=True)
         r = e.rt["exit"] = UpRT(3, "config", "target")
         now = time.time()
@@ -1287,6 +1302,88 @@ class SharedPoolTest(unittest.TestCase):
         events = e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row)
         self.assertEqual([(event["owner"], event["status"]) for event in events], [("anna", "unreachable")])
 
+    def test_quality_row_shows_the_timestamp_of_the_expected_transport(self):
+        target = SimpleNamespace(exists=True)
+        health = {"exit": {"state": "up", "handshake_age": 30, "handshake_at": 300}}
+        e = SimpleNamespace(target=target, health=health, rt={})
+        u = {"id": "exit", "name": "Exit", "owner": "anna"}
+        with mock.patch.object(state, "engine", e):
+            self.assertEqual(state._quality_row(u, "anna")["transport"],
+                             {"kind": "awg", "state": "up", "at": 300})
+            health["exit"] = {"kind": "socks5", "state": "stale", "check_at": 250}
+            self.assertEqual(state._quality_row(u, "anna")["transport"],
+                             {"kind": "socks5", "state": "stale", "at": 250})
+            self.assertIsNone(state._quality_row({**u, "enabled": False}, "anna")["transport"])
+
+    def test_group_health_ignores_samples_for_the_previous_endpoint(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        st["upstreams"] = [{"id": "exit", "name": "Exit", "num": 3, "owner": "anna"}]
+        health = {"healthy": True, "state": "up", "endpoint": "192.0.2.2:51820"}
+        e.health = {"exit": health}
+        r = e.rt["exit"] = UpRT(3, "config", "target")
+        probe = {"at": time.time() - 3, "_owner": "anna", "_endpoint": "192.0.2.1", "tls": [0, 2]}
+        r.group_probes = (probe, {**probe, "at": probe["at"] + 1})
+        with mock.patch("app.engine.tunnels.config.DRY_RUN", False):
+            e._update_group_health(None, st)
+        self.assertEqual(health["group_quality"], "checking")
+        self.assertIsNone(health["path_probe"])
+        self.assertFalse(e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row))
+
+    def test_unobserved_icmp_does_not_flag_a_working_exit(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        u = {"id": "exit", "name": "Exit", "num": 3, "owner": "anna", "verified": True}
+        st["upstreams"] = [u]
+        e.health = {"exit": {"healthy": True, "state": "up"}}
+        e.target = SimpleNamespace(exists=True)
+        r = e.rt["exit"] = UpRT(3, "config", "target")
+        at = time.time() - 3
+        probe = {"at": at, "endpoint": [0, 4], "latency_ms": 35, "tls": [2, 2],
+                 "udp": [[3, 3], [3, 3]], "endpoint_loss_pct": None, "udp_loss_pct": 0}
+        icmp = {**probe, "_owner": "anna", "_endpoint": ""}
+        with mock.patch("app.engine.tunnels.config.DRY_RUN", False), mock.patch.object(state, "engine", e):
+            r.group_probes = (probe, probe)
+            r.group_icmp_probes = (icmp,)
+            e._update_group_health(None, st)
+            row = state._quality_row(u, "anna")
+            self.assertEqual(row["status"], "stable")
+            self.assertEqual(row["issues"], [])
+            self.assertEqual(row["probe"]["endpoint"], [0, 4])
+            self.assertNotIn("probe_warning", state._pool_overview(st, "anna")[0][0])
+            self.assertEqual(e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row), [])
+
+            measured_loss = {**probe, "endpoint_loss_pct": 100}
+            r.group_probes = (measured_loss, measured_loss)
+            failed_icmp = {**icmp, "endpoint_loss_pct": 100}
+            r.group_icmp_probes = (failed_icmp,)
+            e._update_group_health(None, st)
+            self.assertEqual(e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row), [])
+
+            r.group_icmp_probes = ({**failed_icmp, "at": at - GROUP_ICMP_EVERY}, failed_icmp)
+            e._update_group_health(None, st)
+            self.assertEqual(state._quality_row(u, "anna")["issues"], ["endpoint"])
+            self.assertTrue(state._pool_overview(st, "anna")[0][0]["probe_warning"])
+
+            next_at = at + 150
+            r.group_probes = (measured_loss, {**probe, "at": next_at, "endpoint": None})
+            with mock.patch("app.engine.tunnels.time.time", return_value=next_at + 1):
+                e._update_group_health(None, st)
+            row = state._quality_row(u, "anna")
+            self.assertEqual(row["status"], "stable")
+            self.assertIsNone(row["probe"]["endpoint"])
+            self.assertEqual(row["icmp_probe"]["at"], at)
+            self.assertEqual(row["issues"], ["endpoint"])
+            slots = e.exit_availability.view("exit", "anna", "hour", next_at + 1)["intervals"]
+            self.assertEqual(slots[-2]["signals"][1], [0, 0, 0, 1])
+            self.assertEqual(slots[-1]["signals"][1], [1, 0, 0, 0])
+        event, = e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row)
+        self.assertEqual((event["signal"], event["status"]), ("endpoint", "lossy"))
+        self.assertEqual(event["probe"]["tls"], [2, 2])
+        self.assertNotIn("_endpoint", event["probe"])
+
     def test_quality_journal_records_incidents_and_recovery_without_client_moves(self):
         data = self.enterContext(tempfile.TemporaryDirectory())
         e = Engine(Store(os.path.join(data, "state.json")))
@@ -1294,9 +1391,10 @@ class SharedPoolTest(unittest.TestCase):
         st["upstreams"] = [{"id": "exit", "name": "Exit", "num": 3}]
         e.health = {"exit": {"healthy": True, "state": "up"}}
         r = e.rt["exit"] = UpRT(3, "config", "target")
-        sample = {"at": time.time(), "latency_ms": 35, "tls": [2, 2], "udp": [[2, 3], [2, 3]], "udp_loss_pct": 33}
+        sample = {"at": time.time() - 3, "latency_ms": 35, "tls": [1, 2], "udp": [[2, 3], [2, 3]],
+                  "udp_loss_pct": 33}
         with mock.patch("app.engine.tunnels.config.DRY_RUN", False):
-            healthy = {**sample, "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0}
+            healthy = {**sample, "tls": [2, 2], "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0}
             r.group_probes = (healthy,)
             e._update_group_health(None, st)
             partial = {**healthy, "endpoint": [3, 4], "tls": [1, 2], "udp": [[2, 3], [3, 3]]}
@@ -1325,6 +1423,32 @@ class SharedPoolTest(unittest.TestCase):
         history = e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row)
         self.assertEqual([(row["status"], row["previous"]) for row in history],
                          [("stable", "lossy"), ("lossy", "stable")])
+
+    def test_isolated_udp_misses_remain_visible_without_a_path_incident(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        st["upstreams"] = [{"id": "exit", "name": "Exit", "num": 3, "owner": "alice"}]
+        at = time.time()
+        e.health = {"exit": {"healthy": True, "state": "up", "handshake_age": 30, "handshake_at": at - 30}}
+        r = e.rt["exit"] = UpRT(3, "config", "target")
+        probe = {"at": at, "latency_ms": 36, "tls": [2, 2], "udp": [[0, 3], [0, 3]],
+                 "udp_loss_pct": 100, "_owner": "alice", "_endpoint": ""}
+        r.group_probes = ({**probe, "at": at - 30}, probe)
+        with mock.patch("app.engine.tunnels.config.DRY_RUN", False):
+            e._update_group_health(None, st)
+        self.assertEqual(e.health["exit"]["group_quality"], "stable")
+        self.assertEqual(e.health["exit"]["probe_issues"], ["udp"])
+        self.assertEqual(e.exit_journal.history(at, 7, 0, 10, lambda row: row), [])
+
+        restored = Engine(e.store).exit_availability.view("exit", "alice", "hour", at)
+        latest = restored["intervals"][-1]
+        self.assertEqual(latest["overall"], [0, 0, 1, 0])
+        self.assertEqual(latest["sample"], {
+            "probe": {key: value for key, value in probe.items() if not key.startswith("_")},
+            "transport": {"kind": "awg", "state": "up", "at": at - 30},
+            "issues": ["udp"], "udp_enabled": True,
+        })
 
     def test_group_diagnostic_checks_its_tunnel_without_following_fallback(self):
         data = self.enterContext(tempfile.TemporaryDirectory())
