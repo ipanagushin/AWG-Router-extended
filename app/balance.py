@@ -80,12 +80,17 @@ def eligible(member: dict, pk: str | None) -> bool:
     return clients is None or pk in clients
 
 
+def manual_eligible(member: dict, pk: str) -> bool:
+    return member.get("quality", "stable") in USABLE_QUALITY and eligible(member, pk)
+
+
 class Balancer:
     def __init__(self):
         self.exit_rate: dict[str, list[float]] = {}            # выход → [от клиентов, к клиентам], байт/с
         self.client_rate: dict[tuple[str, str], list[float]] = {}   # (клиент, выход) → то же
         self.assign: dict[str, str] = {}       # клиент → id выхода
         self.moved: dict[str, float] = {}      # клиент → когда переносили
+        self.manual: set[str] = set()
         self._last: float | None = None
         self._imb_since: float | None = None
         self._last_move = 0.0
@@ -180,7 +185,8 @@ class Balancer:
         return min(members, key=lambda m: (QUALITY_RANK[m.get("quality", "stable")],
                    round(loads[m["id"]] / QUANT), active[m["id"]] / w[m["id"]], total[m["id"]] / w[m["id"]]))["id"]
 
-    def plan(self, members: list[dict], clients: list[str], now: float, *, hold: bool = False) -> dict[str, str]:
+    def plan(self, members: list[dict], clients: list[str], now: float, *, hold: bool = False,
+             manual: dict[str, str] | None = None) -> dict[str, str]:
         """members — [{"id", "up", "down"}] рабочих выходов балансировки (ограничения в Мбит/с или
         None) в порядке списка; clients — ключи клиентов «как у всех». → {клиент: id выхода}."""
         by_id = {m["id"]: m for m in members}
@@ -198,18 +204,32 @@ class Balancer:
         per_exit = self.counts()
         typical = self._typical()
         tested = [m for m in members if m.get("quality", "stable") in USABLE_QUALITY]
+        requests = manual or {}
+        self.manual = {pk for pk in self.manual if pk in self.assign and now - self.moved[pk] < CLIENT_PAUSE}
         for pk in sorted(clients):
             current = by_id.get(self.assign.get(pk))
+            requested = by_id.get(requests.get(pk))
+            if requested and not manual_eligible(requested, pk):
+                requested = None
+            if requested:
+                self.manual.add(pk)
+                self.moved[pk] = now
+            elif pk in self.manual:
+                if current and manual_eligible(current, pk):
+                    continue
+                self.manual.discard(pk)
+            if requested is not None and requested is current:
+                continue
             rank = QUALITY_RANK[current.get("quality", "stable")] if current else 0
             better = [m for m in tested if QUALITY_RANK[m.get("quality", "stable")] < rank and eligible(m, pk)] \
                 if not hold and rank >= QUALITY_RANK["slow"] else []
-            if current is None or not eligible(current, pk) or better:
+            if requested or current is None or not eligible(current, pk) or better:
                 prev = self.assign.pop(pk, None)
-                uid = self.pick(better or [m for m in members if eligible(m, pk)], loads)
+                uid = requested["id"] if requested else self.pick(better or [m for m in members if eligible(m, pk)], loads)
                 if uid is None:
                     continue
                 self.assign[pk] = uid
-                if prev is not None:
+                if requested or prev is not None:
                     self.moved[pk] = now
                 # Нагрузка выхода растёт с каждым назначенным клиентом. Без этого все клиенты упавшего
                 # выхода уходили на один и тот же самый свободный выход (нагрузки считались один раз).
@@ -294,14 +314,18 @@ class GroupBalancer:
         self.assign: dict[str, str] = {}
         self.overloaded: dict[str, float] = {}
         self.moved: dict[str, float] = {}
+        self.manual: set[str] = set()
         self.last_move = -math.inf
         self.decisions: dict[str, dict] = {}
 
     def plan(self, members: list[dict], owners: dict[str, str | None], stats: Balancer,
              threshold: float, now: float, *, all_owners: dict | None = None,
-             hold: bool = False) -> dict[str, str]:
+             hold: bool = False, manual: dict[str, str] | None = None) -> dict[str, str]:
         all_owners = owners if all_owners is None else all_owners
         by_id = {m["id"]: m for m in members}
+        requested = {pk: uid for pk, uid in (manual or {}).items()
+                     if pk in owners and uid in by_id and manual_eligible(by_id[uid], pk)}
+        self.manual = {pk for pk in self.manual if pk in owners and now - self.moved[pk] < CLIENT_PAUSE}
         self.decisions = {}
         stable = [m["id"] for m in members if m["quality"] == "stable"]
         slow_exits = [m["id"] for m in members if m["quality"] == "slow"]
@@ -331,12 +355,17 @@ class GroupBalancer:
             candidate = by_id.get(uid)
             if pk not in owners or not candidate or not eligible(candidate, pk):
                 return False
+            if pk in requested:
+                return requested[pk] == uid
+            if pk in self.manual and manual_eligible(candidate, pk):
+                return True
             if hold or candidate["quality"] == "stable" or solo_at_capacity(pk, uid):
                 return True
             alternatives = stable + slow_exits if candidate["quality"] == "lossy" else stable
             return not any(eligible(by_id[i], pk) for i in alternatives)
 
         self.assign = {pk: uid for pk, uid in previous.items() if keep_current(pk, uid)}
+        self.manual.intersection_update(self.assign)
         self.moved = {pk: at for pk, at in self.moved.items() if pk in owners}
         counts = stats.counts()
         local_counts: dict[str, int] = {}
@@ -375,6 +404,12 @@ class GroupBalancer:
             rates[uid] = [rates[uid][0] + r[0], rates[uid][1] + r[1]]
 
         for pk, owner in sorted(owners.items()):
+            if pk in requested:
+                if pk not in self.assign:
+                    place(pk, requested[pk], "manual_move")
+                self.manual.add(pk)
+                self.moved[pk] = now
+                continue
             if pk in self.assign:
                 continue
             local = [uid for uid in own.get(owner, []) if eligible(by_id[uid], pk)]

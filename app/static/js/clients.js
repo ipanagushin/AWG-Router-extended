@@ -647,6 +647,66 @@ async function copyText(text) {
   toast(t("toast.copied"));
 }
 
+async function openClientExitMove(pk, trigger) {
+  const path = "client-exit-move/" + encodeURIComponent(pk);
+  trigger.disabled = true;
+  try {
+    const { current, pending, exits } = await api("GET", path);
+    if (!trigger.isConnected || !trigger.getClientRects().length || $("#modal2").open) return;
+    const targets = exits.filter((u) => u.id !== pending && (pending || u.id !== current?.id));
+    if (!targets.length) {
+      toast(t(pending ? "cl.move_exit_queued" : "cl.move_exit_no_targets"));
+      return;
+    }
+    const exitLabel = (u) => {
+      const duplicate = [...exits, current].some((other) => other && other.id !== u.id && other.name === u.name);
+      return duplicate ? `${u.name} · ${u.owner || u.id}` : u.name;
+    };
+    const currentLabel = current ? exitLabel(current) : t("cl.move_exit_unassigned");
+    openModal2(
+      t("cl.move_exit"),
+      `<p class="small muted">${esc(t("cl.move_exit_current"))} <bdi><strong>${esc(currentLabel)}</strong></bdi></p>
+      <label class="field"><span>${esc(t("cl.move_exit_destination"))}</span>
+        <select id="c-move-destination" data-field="exit">
+          <option value="" disabled selected>${esc(t("cl.move_exit_pick"))}</option>
+          ${targets.map((u) => `<option value="${esc(u.id)}">${esc(exitLabel(u))}</option>`).join("")}
+        </select>
+        <span class="hint">${esc(t("cl.move_exit_hint"))}</span>
+      </label>`,
+      `<button class="btn" data-close>${esc(t("btn.cancel"))}</button>
+      <button class="btn primary" id="c-move-confirm" disabled>${esc(t("cl.move_exit_apply"))}</button>`
+    );
+    const dialog = $("#modal2");
+    dialog.addEventListener(
+      "close",
+      () => {
+        if (!dialog.open && trigger.isConnected) trigger.focus({ preventScroll: true });
+      },
+      { once: true }
+    );
+    const select = $("#c-move-destination", dialog);
+    const confirm = $("#c-move-confirm", dialog);
+    select.onchange = () => (confirm.disabled = !select.value);
+    confirm.onclick = async () => {
+      select.disabled = confirm.disabled = true;
+      try {
+        const { queued } = await api("POST", path, { exit: select.value });
+        if (dialog.open && confirm.isConnected) closeModal2();
+        if (queued) toast(t("cl.move_exit_queued"));
+        refresh();
+      } catch (e) {
+        if (!(e instanceof AuthError)) toast(e.message, true);
+        select.disabled = confirm.disabled = false;
+        if (dialog.open && confirm.isConnected) markField(e, dialog);
+      }
+    };
+  } catch (e) {
+    if (!(e instanceof AuthError)) toast(e.message, true);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
 function editClient(pk, section = null) {
   const c = S.clients.find((x) => x.public_key === pk);
   if (!c) return;
@@ -657,6 +717,7 @@ function editClient(pk, section = null) {
     rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules)
   };
   const group = groupAdmin();
+  const canMoveExit = !group && c.enabled && c.balanced && !c.fixed_exit_assigned;
   let view = section || (c.has_config ? "connect" : group ? "manage" : "route");
   const L = c.limits || {};
   const heldByGroup = !c.enabled && L.auto_off === "group_exit";
@@ -712,6 +773,7 @@ function editClient(pk, section = null) {
         <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(S.routing.default) }) })}</select>
         <span class="hint">${esc(t("cl.default_exit_hint"))}</span>
       </label>
+      ${canMoveExit ? `<div class="actions field"><button type="button" class="btn sm" id="c-move-exit">${esc(t("cl.move_exit"))}</button></div>` : ""}
       <div class="field"><span>${esc(t("cl.rules"))}</span>
         <div class="seg" id="c-mode"><button type="button" data-v="inherit">${esc(t("cl.rules_global"))}</button><button type="button" data-v="custom">${esc(t("cl.rules_own"))}</button></div>
       </div>
@@ -753,6 +815,8 @@ function editClient(pk, section = null) {
   const clientTabs = $("#c-view");
   const modalBody = clientTabs.closest(".modal-body");
   modalBody.before(clientTabs);
+  const moveExit = $("#c-move-exit");
+  if (moveExit) moveExit.onclick = () => openClientExitMove(pk, moveExit);
 
   const pin = $("#c-fixed");
   const fallback = $("#c-fixed-fallback");

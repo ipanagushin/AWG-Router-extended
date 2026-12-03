@@ -15,7 +15,7 @@ os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
 
 from app import balance, checks, nftgen, totp, updates  # noqa: E402
-from app.api import auth, backup, clients, exits, state  # noqa: E402
+from app.api import auth, backup, clients, exits, routing, state  # noqa: E402
 from app.engine import Engine, sni  # noqa: E402
 from app.engine.common import HelperRT, UpRT  # noqa: E402
 from app.engine.routes import RoutesMixin  # noqa: E402
@@ -66,6 +66,15 @@ class GroupAccountTest(unittest.TestCase):
         for enabled in (False, True):
             auth.edit_account(SimpleNamespace(json=lambda: {"enabled": enabled}), "anna")
             self.assertIsNone(auth.session_account(updated))
+
+    def test_group_admin_cannot_manually_move_even_own_client(self):
+        self.store.mutate(lambda st: st.update(client_owners={"own": "anna"}))
+        for verb, handler in (("GET", routing.client_exit_move_options), ("POST", routing.move_client_exit)):
+            req = self.request(auth.app.scopes.get(handler), pk="own")
+            req.method, req.path = verb, "/api/client-exit-move/own"
+            with self.assertRaises(HTTPError) as err:
+                auth.auth_mw(req)
+            self.assertEqual(err.exception.code, 403)
 
     def test_create_client_requires_live_exit_or_system_exception(self):
         self.store.mutate(lambda st: st.update(
@@ -1032,6 +1041,105 @@ class GroupRoutingTest(unittest.TestCase):
             self.assertEqual(routes.default_out(st, "peer"), want)
             self.assertTrue(Store.can_add_client(st, "anna"))  # временный отказ не отменяет первичную проверку
         self.assertEqual(routes.default_out(st, "legacy-peer"), "direct")
+
+
+class ManualExitMoveTest(unittest.TestCase):
+    def setUp(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.engine = Engine(Store(os.path.join(directory, "state.json")))
+        self.store = self.engine.store
+        self.pk = "A" * 43 + "="
+        self.engine.clients = [{"public_key": self.pk, "ip": "10.8.1.2", "enabled": True}]
+        self.enterContext(mock.patch.object(routing, "engine", self.engine))
+        self.enterContext(mock.patch.object(routing, "store", self.store))
+
+        def seed(st):
+            st["routing"]["balance"] = {"on": True, "skip": ["skipped"]}
+            st["clients"][self.pk] = {"outbound": "inherit", "note": "keep this"}
+            st["upstreams"] = [
+                dict(id="home", num=1, name="Home", owner="anna", verified=True),
+                dict(id="reserve", num=2, name="Reserve"),
+                dict(id="private", num=3, name="Private", owner="boris", verified=True,
+                     pool_access={"scope": "owner", "clients": []}),
+                dict(id="skipped", num=4, name="Skipped"),
+                dict(id="disabled", num=5, name="Disabled", enabled=False),
+                dict(id="new", num=6, name="Unverified", owner="anna"),
+            ]
+        self.store.mutate(seed)
+        self.engine.rt = {u["id"]: object() for u in self.store.snapshot()["upstreams"]}
+        self.engine.health = {uid: {"healthy": True} for uid in self.engine.rt}
+
+    def move(self, uid):
+        return routing.move_client_exit(SimpleNamespace(json=lambda: {"exit": uid}), self.pk)
+
+    def apply_routes(self, status="applied"):
+        st = self.store.snapshot()
+        self.engine._balance(st)
+        self.engine._prepare_group_balance(st)
+        self.engine._finish_group_balance(status)
+        return self.engine.default_out(st, self.pk)
+
+    def test_group_manual_move_reports_apply_and_retries_without_changing_client_settings(self):
+        self.store.mutate(lambda st: st.update(client_owners={self.pk: "anna"}))
+        self.assertEqual(self.apply_routes(), "up:home")
+        self.engine.health["reserve"]["group_quality"] = "slow"
+        before = self.store.snapshot()
+        options = routing.client_exit_move_options(None, self.pk)
+        self.assertEqual(options["current"]["id"], "home")
+        self.assertEqual([u["id"] for u in options["exits"]], ["home", "reserve"])
+        self.assertEqual(self.move("home"), {"queued": False})
+        self.assertEqual(self.move("reserve"), {"queued": True})
+        self.assertTrue(self.engine.wake.is_set())
+        self.apply_routes("failed")
+        options = routing.client_exit_move_options(None, self.pk)
+        self.assertEqual((options["current"]["id"], options["pending"]), ("home", "reserve"))
+        self.assertEqual(self.apply_routes(), "up:reserve")
+        self.assertEqual(self.apply_routes(), "up:reserve")
+        self.assertEqual(self.store.snapshot(), before)
+        journal = self.engine.balance_journal.recent_for("anna")
+        self.assertEqual([(r["reason"], r["status"]) for r in journal[:2]],
+                         [("manual_move", "applied"), ("manual_move", "failed")])
+        self.engine.health["reserve"].update(healthy=False, group_quality="unreachable")
+        self.assertEqual(self.apply_routes(), "up:home")
+
+    def test_system_balancing_uses_manual_exit_then_resumes_automatically(self):
+        self.engine.balancer.assign[self.pk] = "home"
+        self.assertEqual(self.apply_routes(), "up:home")
+        self.engine.health["reserve"]["group_quality"] = "slow"
+        self.assertEqual(self.move("reserve"), {"queued": True})
+        self.assertEqual(self.apply_routes(), "up:reserve")
+        self.assertEqual(self.apply_routes(), "up:reserve")
+        row, = self.engine.balance_journal.summary(None)["recent"]
+        self.assertEqual((row["scope"], row["reason"], row["from"], row["to"]),
+                         ("default", "manual_move", "home", "reserve"))
+        self.engine.balancer.moved[self.pk] -= balance.CLIENT_PAUSE
+        self.assertEqual(self.apply_routes(), "up:home")
+
+    def test_declines_ineligible_exits_and_rechecks_after_queuing(self):
+        for uid in ("private", "skipped", "disabled", "new", "missing", ["reserve"]):
+            with self.subTest(uid=uid), self.assertRaises(HTTPError) as err:
+                self.move(uid)
+            self.assertEqual((err.exception.code, err.exception.detail.key), (409, "err.client_exit_unavailable"))
+        self.assertFalse(self.engine.wake.is_set())
+        self.engine.balancer.assign[self.pk] = "home"
+        self.apply_routes()
+        self.move("reserve")
+        self.engine.health["reserve"]["healthy"] = False
+        self.assertEqual(self.apply_routes(), "up:home")
+        self.assertIsNone(routing.client_exit_move_options(None, self.pk)["pending"])
+        self.assertFalse(self.engine.balance_journal.summary(None)["recent"])
+
+    def test_disabled_manual_and_pinned_clients_are_rejected(self):
+        self.engine.clients[0]["enabled"] = False
+        with self.assertRaises(HTTPError) as err:
+            self.move("reserve")
+        self.assertEqual(err.exception.detail.key, "err.client_exit_not_auto")
+        self.engine.clients[0]["enabled"] = True
+        for policy in ({"outbound": "direct"}, {"fixed_exit": "home", "fixed_fallback": "auto"}):
+            self.store.mutate(lambda st: st["clients"].update({self.pk: policy}))
+            with self.assertRaises(HTTPError) as err:
+                self.move("reserve")
+            self.assertEqual(err.exception.detail.key, "err.client_exit_not_auto")
 
 
 class SharedPoolTest(unittest.TestCase):

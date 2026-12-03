@@ -3958,6 +3958,19 @@ dialog:has(.journal-history) {
   --modal-width: 940px;
   --modal-workspace-height: 720px;
 }
+#modal2:has(#c-move-destination) {
+  --modal-width: 420px;
+  block-size: auto;
+}
+#modal2:has(#c-move-destination) > #modal2-body {
+  block-size: auto;
+}
+#modal2:has(#c-move-destination) :is(.modal-body > p, .modal-body > .field) {
+  margin-block-start: 0;
+}
+#modal2:has(#c-move-destination) .modal-body > .field {
+  margin-block-end: 0;
+}
 @media (min-width: 601px) {
   dialog:has(#c-view, #u-kind, .journal-history) {
     --modal-top: clamp(16px, 3dvh, 30px);

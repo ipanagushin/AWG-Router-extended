@@ -103,6 +103,16 @@ class RoutesMixin:
                 and (not u.get("owner") or u.get("verified"))
                 and self.resolve("up:" + u["id"], st) == u["num"]]
 
+    def client_balance_scope(self, st: dict, client: dict) -> str | None:
+        if not client.get("ip") or not client.get("enabled", True):
+            return None
+        policy = self.policy_for(st, client["public_key"])
+        if policy.get("fixed_exit"):
+            return None
+        if policy["group"]:
+            return "group"
+        return "default" if policy["balanced"] else None
+
     # ------------------------------------------------- балансировка в правиле (1.24.0, #53)
     def rule_members(self, st: dict, r: dict) -> list[dict]:
         """Рабочие выходы балансировки правила — как balance_members, в порядке, отмеченном в правиле."""
@@ -208,10 +218,20 @@ class RoutesMixin:
         members = self.balance_members(st)
         pks = [c["public_key"] for c in self.clients if c.get("ip")
                and self.policy_for(st, c["public_key"])["balanced"]]
-        self.bal = self.balancer.plan(members, pks, time.time(), hold=getattr(self, "node_health", {}).get("hold", False))
+        manual: dict[str, dict[str, str]] = {"default": {}, "group": {}}
+        requests = getattr(self, "_manual_exit_moves", {})
+        if requests:
+            for client in self.clients:
+                pk = client["public_key"]
+                if pk in requests:
+                    scope, uid = requests[pk]
+                    if self.client_balance_scope(st, client) == scope:
+                        manual[scope][pk] = uid
+        self.bal = self.balancer.plan(members, pks, time.time(), hold=getattr(self, "node_health", {}).get("hold", False),
+                                      manual=manual["default"])
         self.bal_new = self.balancer.pick([m for m in members if balance.eligible(m, None)])
         self.bal_nums = {m["num"] for m in members}
-        self._assign_groups(st)
+        self._assign_groups(st, manual["group"])
         mv = self.balancer.last_move
         if mv and mv.get("logged") is None:
             mv["logged"] = True
@@ -240,14 +260,22 @@ class RoutesMixin:
             if u["id"] in verified:
                 u["verified"] = True
 
-    def _assign_groups(self, st: dict) -> None:
+    def _assign_groups(self, st: dict, manual: dict[str, str] | None = None) -> None:
         options = st["routing"].get("balance") or {}
         owners = {c["public_key"]: st.get("client_owners", {}).get(c["public_key"])
                   for c in self.clients if c.get("ip") and c.get("enabled", True)
                   and self.policy_for(st, c["public_key"])["group"]}
-        skip = set(options.get("skip") or [])
+        members = self.group_balance_members(st) if owners else []
+        threshold = options.get("group_load", balance.GROUP_DEFAULTS["group_load"]) / 100
+        self.group_balance_owners = owners
+        self.group_bal = self.group_balancer.plan(members, owners, self.balancer, threshold, time.monotonic(),
+                                                  all_owners=st.get("client_owners", {}),
+                                                  hold=getattr(self, "node_health", {}).get("hold", False), manual=manual)
+
+    def group_balance_members(self, st: dict) -> list[dict]:
+        skip = set((st["routing"].get("balance") or {}).get("skip") or [])
         members = []
-        for u in st["upstreams"] if owners else ():
+        for u in st["upstreams"]:
             uid = u["id"]
             quality = self.health.get(uid, {}).get("group_quality", "stable")
             if not self._group_exit_available(st, u, skip):
@@ -255,11 +283,7 @@ class RoutesMixin:
             quota = min(1, self.traffic.out_used(uid) / u["quota"]) if u.get("quota") else 0
             members.append({**self._member(st, u), "owner": u.get("owner"), "quality": quality, "quota_used": quota,
                             "preference": u.get("group_preference")})
-        threshold = options.get("group_load", balance.GROUP_DEFAULTS["group_load"]) / 100
-        self.group_balance_owners = owners
-        self.group_bal = self.group_balancer.plan(members, owners, self.balancer, threshold, time.monotonic(),
-                                                  all_owners=st.get("client_owners", {}),
-                                                  hold=getattr(self, "node_health", {}).get("hold", False))
+        return members
 
     def _group_exit_available(self, st: dict, u: dict, skip) -> bool:
         uid = u["id"]

@@ -143,6 +143,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._exit_incidents_loaded = False
         self.group_balance_owners: dict[str, str | None] = {}
         self._group_applied: dict[str, str | None] = {}
+        self._bal_applied: dict[str, str] = {}
+        self._manual_exit_moves: dict[str, tuple[str, str]] = {}
         self._group_applied_exits: dict[str, dict] = {}
         self._group_current_exits: dict[str, dict] = {}
         self._group_pending: dict[str, dict] = {}
@@ -424,15 +426,27 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._group_current_exits = {uid: {"name": u.get("name") or uid, "owner": u.get("owner")} for uid, u in exits.items()}
         options = st["routing"].get("balance") or {}
         skipped = set(options.get("skip") or [])
-        for pk, group in self.group_balance_owners.items():
-            src, dst = self._group_applied.get(pk), self.group_bal.get(pk)
+        planned = {pk: ("group", group, self._group_applied.get(pk), self.group_bal.get(pk))
+                   for pk, group in self.group_balance_owners.items()}
+        for pk, (scope, uid) in list(self._manual_exit_moves.items()):
+            assignments = self.group_bal if scope == "group" else self.bal
+            client = clients.get(pk)
+            if not client or self.client_balance_scope(st, client) != scope or assignments.get(pk) != uid:
+                # The client policy or destination may have changed since validation.
+                self._manual_exit_moves.pop(pk)
+            elif scope == "default":
+                planned[pk] = (scope, None, self._bal_applied.get(pk), uid)
+        for pk, (scope, group, src, dst) in planned.items():
             if src == dst:
                 continue
+            manual = self._manual_exit_moves.get(pk) == (scope, dst)
             previous = self._group_pending.get(pk)
-            if previous and previous["from"] == src and previous["to"] == dst and previous["group"] == group:
+            if (previous and previous["from"] == src and previous["to"] == dst and previous["group"] == group
+                    and (not manual or previous["reason"] == "manual_move")):
                 pending[pk] = previous
                 continue
-            decision = dict(self.group_balancer.decisions.get(pk) or {})
+            decision = ({"from": src, "reason": "manual_move"} if manual
+                        else dict(self.group_balancer.decisions.get(pk) or {}))
             cause_source = decision.pop("from", None)
             decision.pop("to", None)
             reason = decision.pop("reason", "route_changed")
@@ -456,7 +470,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             loss_pct = balance.sample_loss(sample) if reason == "packet_loss" else 0
             if reason == "packet_loss" and not loss_pct and (tls := sample.get("tls")) and not tls[0]:
                 reason = "probe_unreachable"
-            pending[pk] = {"scope": "group", "decided_at": now, "client": pk,
+            pending[pk] = {"scope": scope, "decided_at": now, "client": pk,
                            "client_name": clients[pk].get("name") or clients[pk].get("ip") or pk[:8],
                            "group": group, "from": src, "from_name": source.get("name"), "from_owner": source.get("owner"),
                            "to": dst, "to_name": destination.get("name"), "to_owner": destination.get("owner"),
@@ -483,6 +497,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             log.exception("group balance journal")
         if status == "applied":
             self._group_applied = {pk: self.group_bal.get(pk) for pk in self.group_balance_owners}
+            self._bal_applied = dict(self.bal)
+            self._manual_exit_moves.clear()
             self._group_applied_exits = self._group_current_exits
             self._group_pending = {}
             self._group_failed.clear()
