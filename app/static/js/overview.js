@@ -816,7 +816,6 @@ const qualitySignalStates = [
 ];
 
 function qualityIntervalSummary(slot, date, range, total) {
-  if (!slot) return esc(t("quality.timeline_current"));
   const state = Math.max(0, slot.overall.findLastIndex(Boolean));
   const coverage =
     total > 1 && state
@@ -840,18 +839,15 @@ function qualityTimeline(row) {
           ],
           qualityTimelinePeriod
         )}
-        <div class="seg quality-heatmap-nav">
-          <button type="button" data-cell-nav="-1" aria-label="${esc(t("quality.timeline_previous"))}" disabled></button>
+        <div class="seg speed-period quality-heatmap-nav">
+          <button type="button" data-cell-nav="-1" aria-label="${esc(t("quality.timeline_previous"))}" title="${esc(t("quality.timeline_previous"))}" disabled></button>
           <button type="button" data-cell-nav="1" aria-label="${esc(t("quality.timeline_next"))}" disabled></button>
         </div>
       </div>
     </div>
     <div id="quality-timeline-data" data-quality-exit="${esc(row.id)}"></div>
     <div class="quality-timeline-footer">
-      <div class="quality-timeline-detail">
-        <div class="quality-interval-summary" aria-live="polite">${qualityIntervalSummary()}</div>
-        <button type="button" data-quality-live hidden>${esc(t("quality.timeline_live"))}</button>
-      </div>
+      <div class="quality-interval-summary" aria-live="polite" aria-atomic="true"></div>
       <ul class="quality-timeline-legend">
         ${qualitySignalStates
           .map((label, state) => `<li><i data-state="${state}" aria-hidden="true"></i>${esc(t(label))}</li>`)
@@ -874,7 +870,6 @@ function paintQualityTimeline(output, timeline, data, latest, selected) {
   const card = output.closest(".quality-card");
   const observation = $(".quality-observation", card);
   const time = dateFmt({ hour: "2-digit", minute: "2-digit" });
-  const clockWithSeconds = dateFmt({ hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const day = dateFmt({ day: "numeric", month: "short" });
   const shortDateTime = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
   const dateTime = dateFmt(shortDateTime);
@@ -916,7 +911,6 @@ function paintQualityTimeline(output, timeline, data, latest, selected) {
   const buttons = $$(".quality-heatmap-column", output);
   const [previous, next] = $$("[data-cell-nav]", timeline);
   const summary = $(".quality-interval-summary", timeline);
-  const live = $("[data-quality-live]", timeline);
   const select = (index, inspect, focus = false) => {
     selected = index;
     if (inspect) output.dataset.selectedTime = String(start + index * step);
@@ -925,13 +919,11 @@ function paintQualityTimeline(output, timeline, data, latest, selected) {
       button.tabIndex = i === index ? 0 : -1;
       button.setAttribute("aria-pressed", String(inspect && i === index));
     }
-    live.hidden = !inspect;
     previous.disabled = inspect && index === 0;
     next.disabled = !inspect;
-    next.setAttribute(
-      "aria-label",
-      t(inspect && index === intervals.length - 1 ? "quality.timeline_live" : "quality.timeline_next")
-    );
+    const nextLabel = t(inspect && index === intervals.length - 1 ? "quality.timeline_live" : "quality.timeline_next");
+    next.setAttribute("aria-label", nextLabel);
+    next.title = nextLabel;
     if (inspect) {
       card.dataset.historical = "true";
       observation.innerHTML = qualityChecks(null, {
@@ -940,11 +932,10 @@ function paintQualityTimeline(output, timeline, data, latest, selected) {
       });
       const from = dateAt(index);
       const to = endAt(index);
-      const clock = step === resolution || to.getSeconds() ? clockWithSeconds : time;
-      const range =
-        day.format(from) === day.format(to)
-          ? clock.formatRange(from, to)
-          : `${clock.format(from)} - ${clock.format(to)}`;
+      const startTime = time.format(from);
+      const endTime = time.format(to);
+      const range = startTime === endTime ? startTime : `${startTime} - ${endTime}`;
+      summary.title = interval(index);
       summary.innerHTML = qualityIntervalSummary(
         intervals[index],
         day.formatRange(from, to),
@@ -953,7 +944,8 @@ function paintQualityTimeline(output, timeline, data, latest, selected) {
       );
     } else {
       showLiveQuality(output);
-      summary.innerHTML = qualityIntervalSummary();
+      summary.textContent = "";
+      summary.removeAttribute("title");
     }
     if (focus) buttons[index].focus({ preventScroll: true });
   };
@@ -961,7 +953,6 @@ function paintQualityTimeline(output, timeline, data, latest, selected) {
     select(selected, false);
     previous.focus({ preventScroll: true });
   };
-  live.onclick = returnToLive;
   previous.onclick = () => {
     select(card.dataset.historical === "true" ? selected - 1 : latest, true);
     if (previous.disabled) next.focus({ preventScroll: true });
@@ -969,6 +960,11 @@ function paintQualityTimeline(output, timeline, data, latest, selected) {
   next.onclick = () => {
     if (selected === intervals.length - 1) returnToLive();
     else select(selected + 1, true);
+  };
+  timeline.onkeydown = (event) => {
+    if (event.key !== "Escape" || card.dataset.historical !== "true") return;
+    event.preventDefault();
+    returnToLive();
   };
   select(selected, output.dataset.selectedTime !== undefined);
   const columns = $(".quality-heatmap-columns", output);
@@ -981,7 +977,9 @@ function paintQualityTimeline(output, timeline, data, latest, selected) {
     if (!step) return;
     event.preventDefault();
     const direction = getComputedStyle(columns).direction === "rtl" ? -1 : 1;
-    select(Math.min(intervals.length - 1, Math.max(0, selected + step * direction)), true, true);
+    const target = selected + step * direction;
+    if (target === intervals.length && card.dataset.historical === "true") returnToLive();
+    else select(Math.min(intervals.length - 1, Math.max(0, target)), true, true);
   };
 }
 
@@ -991,7 +989,6 @@ async function fillQualityTimeline() {
   const timeline = output.closest(".quality-timeline");
   const navigation = $(".quality-heatmap-nav", timeline);
   const previousArrow = $("[data-cell-nav='-1']", navigation);
-  const live = $("[data-quality-live]", timeline);
   const period = qualityTimelinePeriod;
   const previous = qualityTimelineRequests.get(output);
   const now = performance.now();
@@ -1002,8 +999,9 @@ async function fillQualityTimeline() {
   if (!same) {
     delete output.dataset.selectedTime;
     for (const button of $$("[data-cell-nav]", navigation)) button.disabled = true;
-    $(".quality-interval-summary", timeline).innerHTML = qualityIntervalSummary();
-    live.hidden = true;
+    const summary = $(".quality-interval-summary", timeline);
+    summary.textContent = "";
+    summary.removeAttribute("title");
     showLiveQuality(output);
     output.innerHTML = `<div class="quality-heatmap-empty muted">${esc(t("ls.loading"))}</div>`;
   }
@@ -1023,8 +1021,7 @@ async function fillQualityTimeline() {
       paintQualityTimeline(output, timeline, data, latest, retained ? index : latest);
       if (focusedNav && active.disabled) {
         ($("[data-cell-nav]:enabled", navigation) || previousArrow).focus({ preventScroll: true });
-      } else if (active === live && live.hidden) previousArrow.focus({ preventScroll: true });
-      else if (focusedCell) $("[data-cell][tabindex='0']", output)?.focus({ preventScroll: true });
+      } else if (focusedCell) $("[data-cell][tabindex='0']", output)?.focus({ preventScroll: true });
       request.signature = signature;
     }
   } catch (e) {

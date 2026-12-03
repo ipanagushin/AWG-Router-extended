@@ -1271,6 +1271,7 @@ textarea.short {
   background: var(--activity-own);
 }
 .speed-head,
+.quality-timeline-head,
 .speed-times,
 .speed-foot {
   display: flex;
@@ -1284,11 +1285,13 @@ textarea.short {
   gap: 4px 12px;
   flex-wrap: wrap;
 }
-.speed-head {
+.speed-head,
+.quality-timeline-head {
   align-items: center;
   gap: 7px 12px;
 }
-.speed-head h3 {
+.speed-head h3,
+.quality-timeline-head h3 {
   font-size: 0.96rem;
 }
 .speed-period button {
@@ -1718,7 +1721,6 @@ textarea.short {
   padding-top: 11px;
   border-top: 1px solid var(--rule);
 }
-.quality-timeline-head,
 .quality-picker-many {
   display: flex;
   flex-wrap: wrap;
@@ -1729,18 +1731,12 @@ textarea.short {
 .quality-timeline-head {
   margin-bottom: 8px;
 }
-.quality-timeline-head h3 {
-  font-size: 0.94rem;
-}
 .quality-timeline-tools {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px 8px;
   min-width: 0;
-}
-.quality-timeline-tools > .seg > button {
-  min-block-size: 34px;
 }
 .quality-heatmap-columns {
   display: grid;
@@ -1826,7 +1822,7 @@ textarea.short {
 .quality-heatmap-nav [data-cell-nav] {
   display: grid;
   place-items: center;
-  inline-size: 34px;
+  inline-size: 32px;
   padding: 0;
   color: var(--ink-2);
   -webkit-tap-highlight-color: transparent;
@@ -1850,7 +1846,6 @@ textarea.short {
   transform: none;
 }
 .quality-timeline-footer,
-.quality-timeline-detail,
 .quality-interval-summary,
 .quality-interval-date {
   display: flex;
@@ -1863,13 +1858,16 @@ textarea.short {
   gap: 4px 16px;
   margin-top: 5px;
 }
-.quality-timeline-detail {
+.quality-interval-summary {
   min-width: 0;
   color: var(--muted);
   font-size: 0.76rem;
   line-height: 1.25;
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
+}
+.quality-interval-summary:empty {
+  position: absolute;
 }
 .quality-interval-summary .node-interval-note {
   flex-basis: 100%;
@@ -1879,20 +1877,6 @@ textarea.short {
 }
 .quality-interval-date bdi {
   white-space: nowrap;
-}
-.quality-timeline-detail [data-quality-live] {
-  min-block-size: 32px;
-  padding: 2px 6px;
-  border: 0;
-  border-radius: 4px;
-  background: none;
-  color: var(--ink-2);
-  font-size: inherit;
-  cursor: pointer;
-}
-.quality-timeline-detail [data-quality-live]:hover {
-  color: var(--primary);
-  text-decoration: underline;
 }
 .quality-history-state i,
 .quality-timeline-legend i {
@@ -2152,12 +2136,6 @@ textarea.short {
   .quality-timeline-head {
     flex-direction: column;
     align-items: flex-start;
-  }
-  .quality-timeline-tools > .seg > button {
-    min-block-size: 44px;
-  }
-  .quality-heatmap-nav [data-cell-nav] {
-    inline-size: 44px;
   }
   .quality-route-name {
     font-size: 0.78rem;
