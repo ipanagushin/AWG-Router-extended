@@ -20,7 +20,7 @@ from app.engine import Engine, sni  # noqa: E402
 from app.engine.common import HelperRT, UpRT  # noqa: E402
 from app.engine.routes import RoutesMixin  # noqa: E402
 from app.engine.speed import SpeedMixin  # noqa: E402
-from app.engine.tunnels import GROUP_ICMP_EVERY, TunnelsMixin  # noqa: E402
+from app.engine.tunnels import GROUP_ICMP_MAX_INTERVAL, GROUP_ICMP_MIN_INTERVAL, TunnelsMixin  # noqa: E402
 from app.store import Store  # noqa: E402
 from app.web import HTTPError  # noqa: E402
 
@@ -1124,6 +1124,7 @@ class SharedPoolTest(unittest.TestCase):
 
     def test_probe_is_restricted_to_the_exit_interface_and_mark(self):
         r = UpRT(3, "config", "target")
+        r.group_icmp_due = 0
         target = mock.Mock()
         result = {"latency_ms": 123, "tls": [2, 2], "udp": [[2, 3], [0, 3]], "endpoint": [0, 4]}
         target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(result))
@@ -1137,28 +1138,64 @@ class SharedPoolTest(unittest.TestCase):
         target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({
             **result, "udp": [[0, 3], [0, 3]], "endpoint": [3, 4]}))
         first_icmp = r.group_icmp_probes[-1]
-        start = r.group_icmp_at
-        with mock.patch("app.engine.tunnels.time.monotonic", return_value=start + GROUP_ICMP_EVERY - 1):
+        next_round = r.group_icmp_due
+        with mock.patch("app.engine.tunnels.time.monotonic", return_value=next_round - 1):
             TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
         self.assertEqual(target.ns.call_args.args[0][2:], [str(nftgen.mark_for(3)), "--health", r.iface, "--udp"])
         self.assertEqual(r.group_probes[-1]["udp_loss_pct"], 100)
         self.assertIsNone(r.group_probes[-1]["endpoint"])
         self.assertEqual(r.group_icmp_probes, (first_icmp,))
 
-        with mock.patch("app.engine.tunnels.time.monotonic", return_value=start + GROUP_ICMP_EVERY):
+        with mock.patch("app.engine.tunnels.time.monotonic", return_value=next_round):
             TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
         self.assertIn("--endpoint=192.0.2.2", target.ns.call_args.args[0])
         self.assertEqual(r.group_probes[-1]["endpoint_loss_pct"], 25)
 
+    def test_icmp_waits_at_least_an_hour_and_reschedules_each_exit_independently(self):
+        first = UpRT(3, "config", "target")
+        second = UpRT(4, "config", "target")
+        target = mock.Mock()
+        target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({
+            "latency_ms": 42, "tls": [2, 2], "udp": [[3, 3], [3, 3]], "endpoint": [4, 4],
+        }))
+        start = 100
+        later = 70 * 60
+        with (
+            mock.patch("app.engine.tunnels.time.monotonic") as clock,
+            mock.patch("app.engine.tunnels.random.uniform",
+                       side_effect=[GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL, later, GROUP_ICMP_MIN_INTERVAL])
+            as jitter,
+        ):
+            def measure(exit_rt, elapsed):
+                clock.return_value = start + elapsed
+                TunnelsMixin._probe_group_exit(target, exit_rt, f"192.0.2.{exit_rt.num}", True)
+                args = target.ns.call_args.args[0]
+                self.assertIn("--udp", args)
+                self.assertEqual(exit_rt.group_probes[-1]["tls"], [2, 2])
+                return any(arg.startswith("--endpoint=") for arg in args)
+
+            self.assertFalse(measure(first, 0))
+            self.assertFalse(measure(second, 0))
+            self.assertEqual(first.group_icmp_due, start + GROUP_ICMP_MIN_INTERVAL)
+            self.assertEqual(second.group_icmp_due, start + GROUP_ICMP_MAX_INTERVAL)
+            self.assertFalse(measure(first, GROUP_ICMP_MIN_INTERVAL - 1))
+            self.assertTrue(measure(first, GROUP_ICMP_MIN_INTERVAL))
+            self.assertFalse(measure(second, GROUP_ICMP_MAX_INTERVAL - 1))
+            self.assertTrue(measure(second, GROUP_ICMP_MAX_INTERVAL))
+            self.assertEqual(first.group_icmp_due, start + GROUP_ICMP_MIN_INTERVAL + later)
+            self.assertEqual(second.group_icmp_due, start + GROUP_ICMP_MAX_INTERVAL + GROUP_ICMP_MIN_INTERVAL)
+            self.assertFalse(measure(first, GROUP_ICMP_MIN_INTERVAL * 2))
+            self.assertEqual(jitter.call_args_list, [mock.call(GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL)] * 4)
+
     def test_probe_rejects_invalid_counts_and_resets_the_baseline_on_owner_or_endpoint_change(self):
         r = UpRT(3, "config", "target")
+        r.group_icmp_due = 0
         target = mock.Mock()
         good = {"latency_ms": 21, "tls": [2, 2], "udp": [[3, 3], [3, 3]], "endpoint": [4, 4]}
 
         def measure(result, endpoint, owner):
             target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(result))
-            now = max(0, r.group_icmp_at + GROUP_ICMP_EVERY)
-            with mock.patch("app.engine.tunnels.time.monotonic", return_value=now):
+            with mock.patch("app.engine.tunnels.time.monotonic", return_value=r.group_icmp_due):
                 TunnelsMixin._probe_group_exit(target, r, endpoint, True, owner)
 
         silent = {**good, "udp": [[0, 3], [0, 3]], "endpoint": [0, 4]}
@@ -1362,7 +1399,7 @@ class SharedPoolTest(unittest.TestCase):
             e._update_group_health(None, st)
             self.assertEqual(e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row), [])
 
-            r.group_icmp_probes = ({**failed_icmp, "at": at - GROUP_ICMP_EVERY}, failed_icmp)
+            r.group_icmp_probes = ({**failed_icmp, "at": at - GROUP_ICMP_MIN_INTERVAL}, failed_icmp)
             e._update_group_health(None, st)
             self.assertEqual(state._quality_row(u, "anna")["issues"], ["endpoint"])
             self.assertTrue(state._pool_overview(st, "anna")[0][0]["probe_warning"])

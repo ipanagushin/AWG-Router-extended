@@ -5,6 +5,7 @@ from __future__ import annotations
 import ipaddress
 import json
 import os
+import random
 import re
 import subprocess
 import threading
@@ -22,7 +23,8 @@ from .diag import PROBE
 
 SOCK_DIR = "/var/run/amneziawg"
 GROUP_PROBE_EVERY = 30
-GROUP_ICMP_EVERY = 10 * 60
+GROUP_ICMP_MIN_INTERVAL = 60 * 60
+GROUP_ICMP_MAX_INTERVAL = 90 * 60
 PROBE_STALE = 5 * 60
 RERESOLVE_AFTER = 30     # туннель с именем в Endpoint не отвечает столько секунд после запуска — разбираем заново
 RERESOLVE_EVERY = 60     # и потом не чаще, чем раз в столько секунд
@@ -571,10 +573,10 @@ class TunnelsMixin:
                                if p.get("_owner", owner) == owner and p.get("_endpoint", endpoint) == endpoint)[-samples:]
                 icmp_window = tuple(
                     s for s in r.group_icmp_probes if s["_owner"] == owner and s["_endpoint"] == endpoint
-                    and 0 <= wall - s["at"] <= GROUP_ICMP_EVERY * (samples + 1)
+                    and 0 <= wall - s["at"] <= GROUP_ICMP_MAX_INTERVAL * (samples + 1)
                 )[-samples:]
                 last_icmp = icmp_window[-1] if icmp_window else None
-                if last_icmp and wall - last_icmp["at"] > 2 * GROUP_ICMP_EVERY:
+                if last_icmp and wall - last_icmp["at"] > 2 * GROUP_ICMP_MIN_INTERVAL:
                     last_icmp = None
                 icmp_probe = (
                     {key: last_icmp[key] for key in ("at", "endpoint", "endpoint_loss_pct")} if last_icmp else None
@@ -691,7 +693,10 @@ class TunnelsMixin:
         def loss_pct(pair):
             return round(100 * (pair[1] - pair[0]) / pair[1])
 
-        check_icmp = bool(endpoint) and time.monotonic() - r.group_icmp_at >= GROUP_ICMP_EVERY
+        now = time.monotonic()
+        if endpoint and r.group_icmp_due is None:
+            r.group_icmp_due = now + random.uniform(GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL)
+        check_icmp = bool(endpoint) and r.group_icmp_due is not None and now >= r.group_icmp_due
         try:
             extra = ([f"--endpoint={endpoint}"] if check_icmp else []) + (["--udp"] if udp else [])
             p = t.ns(["python3", PROBE, str(nftgen.mark_for(r.num)), "--health", r.iface, *extra],
@@ -741,7 +746,7 @@ class TunnelsMixin:
             pass
         finally:
             if check_icmp:
-                r.group_icmp_at = time.monotonic()
+                r.group_icmp_due = time.monotonic() + random.uniform(GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL)
             r.group_probe_busy = False
 
     def _watch_connecting(self) -> None:
