@@ -103,6 +103,117 @@ class GroupAccountTest(unittest.TestCase):
             auth.auth_mw(req)
             self.assertNotIn("accounts", state.get_state(req))
 
+    def test_owner_can_grant_exit_access_with_revision_without_delegating_management(self):
+        auth.create_account("boris", "boris-test-password")
+        auth.create_account("vera", "vera-test-password")
+        self.store.mutate(lambda st: st.update(upstreams=[{"id": "u1", "owner": "anna", "name": "Exit",
+                                                          "verified": True}]))
+        eng = Engine(self.store)
+        outgoing = self.request("exit", uid="u1")
+        auth.auth_mw(outgoing)
+
+        def change(group, enabled, revision, request=outgoing):
+            request.json = lambda: {"group": group, "enabled": enabled, "expected_revision": revision}
+            return exits.edit_exit_sharing(request, "u1")
+
+        with (mock.patch.object(exits, "engine", eng), mock.patch.object(exits, "store", self.store)):
+            change("boris", True, None)
+            first = self.store.snapshot()["upstreams"][0]
+            self.assertTrue(Store.can_add_client(self.store.snapshot(), "boris"))
+            self.assertFalse(Store.can_add_client(self.store.snapshot(), "vera"))
+            self.assertTrue(Store.pool_allows(first, "vera-peer", "vera"))
+            self.assertNotIn("pool_access", first)
+            with self.assertRaises(HTTPError) as err:
+                change("vera", True, None)
+            self.assertEqual(err.exception.code, 409)
+            with self.assertRaises(HTTPError) as err:
+                auth._account_permission(self.store.snapshot(), "boris", "exit", {"uid": "u1"})
+            self.assertEqual(err.exception.code, 403)
+            change("boris", False, first["share_revision"], SimpleNamespace(account=None))
+            with self.assertRaises(HTTPError) as err:
+                change("boris", True, first["share_revision"])
+            self.assertEqual(err.exception.code, 409)
+        self.assertFalse(Store.can_add_client(self.store.snapshot(), "boris"))
+
+    def test_closed_shared_exit_keeps_pool_and_individual_key_access_separate(self):
+        auth.create_account("boris", "boris-test-password")
+        auth.create_account("vera", "vera-test-password")
+        self.store.mutate(lambda st: st.update(
+            upstreams=[{"id": "u1", "num": 1, "owner": "anna", "name": "Private", "verified": True,
+                        "pool_access": {"scope": "owner", "clients": ["vera-key"]}}],
+            client_owners={"vera-key": "vera", "boris-key": "boris"},
+        ))
+        eng = Engine(self.store)
+        owner = self.request("exit", uid="u1")
+        auth.auth_mw(owner)
+        owner.json = lambda: {"group": "boris", "enabled": True, "expected_revision": None}
+        with (mock.patch.object(exits, "engine", eng), mock.patch.object(exits, "store", self.store),
+              mock.patch.object(state, "engine", eng)):
+            sharing = exits.edit_exit_sharing(owner, "u1")["sharing"]
+            self.assertEqual(sharing["mode"], "owner")
+            self.assertEqual(sharing["impacts"]["boris"], {"auto": 0, "block": 0, "last": True})
+            st = self.store.snapshot()
+            u, = st["upstreams"]
+            self.assertTrue(Store.can_add_client(st, "boris"))
+            self.assertFalse(Store.can_add_client(st, "vera"))
+            self.assertTrue(Store.pool_allows(u, "vera-key", "vera"))
+            self.assertFalse(Store.pool_allows(u, "another-vera-key", "vera"))
+            self.assertEqual(state._visible_group_exits(st, "vera")[0][0]["scope"], "key")
+            self.assertEqual(state._visible_group_exits(st, "boris")[0][0]["scope"], "shared")
+            with self.assertRaises(HTTPError) as err:
+                exits.get_exit_sharing(SimpleNamespace(account="boris"), "u1")
+            self.assertEqual(err.exception.code, 403)
+
+            self.store.mutate(lambda s: s["clients"].update({"boris-key": {
+                **Store.pin_fields("u1", shared=True), "fixed_fallback": "block"}}))
+            revoke = {"group": "boris", "enabled": False, "expected_revision": sharing["revision"],
+                      "expected_impact": sharing["impacts"]["boris"]}
+            owner.json = lambda: revoke
+            with self.assertRaises(HTTPError) as err:
+                exits.edit_exit_sharing(owner, "u1")
+            self.assertEqual(err.exception.detail.key, "err.exit_share_impact_changed")
+            revoke["expected_impact"] = exits.get_exit_sharing(owner, "u1")["impacts"]["boris"]
+            self.assertEqual(revoke["expected_impact"]["block"], 1)
+            exits.edit_exit_sharing(owner, "u1")
+            st = self.store.snapshot()
+            self.assertFalse(Store.pool_allows(st["upstreams"][0], "boris-key", "boris"))
+            self.assertTrue(Store.pool_allows(st["upstreams"][0], "vera-key", "vera"))
+
+    def test_backup_roundtrips_group_grants_and_protects_shared_pins_from_old_panels(self):
+        auth.create_account("boris", "boris-test-password")
+        peer = "A" * 43 + "="
+        def seed(st):
+            st["upstreams"] = [{"id": "u1", "num": 1, "name": "Exit", "owner": "anna", "verified": True,
+                                "config": "socks5://192.0.2.2:1080", "shared_groups": ["boris"],
+                                "pool_access": {"scope": "owner", "clients": []}}]
+            st["client_owners"] = {peer: "boris"}
+            st["clients"][peer] = {**Store.pin_fields("u1", shared=True), "fixed_fallback": "block"}
+        self.store.mutate(seed)
+        with mock.patch.object(backup, "store", self.store):
+            saved = backup.make_backup()
+        self.assertEqual(saved["format"], backup.SHARED_EXIT_BACKUP_FORMAT)
+        old_pin = saved["state"]["clients"][peer]["fixed_exit"]
+        self.assertFalse(checks.ID_RE.fullmatch(old_pin))
+        restored = self.store.snapshot()
+        backup.restore_state(restored, backup.clean_backup_state(saved["state"]))
+        u, = restored["upstreams"]
+        self.assertEqual(u["owner"], "anna")
+        self.assertEqual(u["shared_groups"], ["boris"])
+        self.assertTrue(Store.pool_allows(u, peer, "boris"))
+        self.assertFalse(Store.pool_allows(u, "other", "vera"))
+        self.assertEqual(Store.fixed_exit(restored["clients"][peer]), "u1")
+        self.assertEqual(restored["clients"][peer]["fixed_fallback"], "block")
+        body = {"backup": saved}
+        eng = Engine(self.store)
+        with (mock.patch.object(backup, "store", self.store), mock.patch.object(backup, "engine", eng),
+              mock.patch.object(eng, "refresh_lists")):
+            req = SimpleNamespace(json=lambda _: body)
+            with self.assertRaises(HTTPError) as err:
+                backup.restore_backup(req)
+            self.assertEqual(err.exception.detail.key, "err.backup_sharing_groups_changed")
+            body["confirmed_sharing_groups"] = ["anna", "boris"]
+            self.assertTrue(backup.restore_backup(req)["ok"])
+
     def test_group_state_shares_installed_release_without_update_status(self):
         req = self.request("session")
         auth.auth_mw(req)
@@ -478,7 +589,7 @@ class GroupAccountTest(unittest.TestCase):
         self.assertNotIn("fixed_exit", restored)
         self.assertNotIn("fixed_fallback", restored)
 
-    def test_pool_overview_shows_only_allowed_exits_and_public_metadata(self):
+    def test_group_exit_overview_shows_only_allowed_exits_and_public_metadata(self):
         st = self.store.snapshot()
         st["client_owners"] = {"peer": "anna", "another": "boris"}
         selected = lambda pk: {"scope": "selected", "clients": [pk]}
@@ -505,17 +616,17 @@ class GroupAccountTest(unittest.TestCase):
               mock.patch.object(state.engine, "acct_state", "ok"),
               mock.patch.object(state.engine.balancer, "rate", return_value=[125000, 625000]),
               mock.patch.object(state.engine.traffic, "out_used", return_value=115)):
-            rows, active = state._pool_overview(st, "anna")
+            rows, active = state._visible_group_exits(st, "anna")
             with mock.patch.object(state.engine, "acct_state", "off"):
-                without_accounting, unknown = state._pool_overview(st, "anna")
+                without_accounting, unknown = state._visible_group_exits(st, "anna")
             health["shared"].update(group_quality="stable", probe_issues=["udp"], path_probe={"udp": [[2, 3], [3, 3]]})
-            latest, _ = state._pool_overview(st, "anna")
+            latest, _ = state._visible_group_exits(st, "anna")
         self.assertEqual(active, 3)
         self.assertIsNone(unknown)
         self.assertEqual(rows, [
             {"name": "Shared", "scope": "pool", "status": "slow", "rate_down": 50, "rate_up": 10, "quota": 100,
              "remaining": 0, "speed": [125000, 625000], "active_clients": 3, "latency_ms": 180},
-            {"name": "Selected", "scope": "pool", "status": "unavailable", "rate_down": None, "rate_up": None, "quota": None,
+            {"name": "Selected", "scope": "key", "status": "unavailable", "rate_down": None, "rate_up": None, "quota": None,
              "remaining": None, "speed": None, "active_clients": 1, "latency_ms": None},
             {"name": "Pending", "scope": "own", "status": "checking", "rate_down": None, "rate_up": None, "quota": 150,
              "remaining": 35, "speed": None, "active_clients": 0, "latency_ms": None},
@@ -694,7 +805,8 @@ class GroupAccountTest(unittest.TestCase):
             "client": {"put_limits", "create_share", "renew_share", "delete_share", "put_client", "put_client_cps",
                        "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns",
                        "client_speed_history"},
-            "exit": {"get_upstream_config", "edit_upstream", "get_exit_delete_info", "del_upstream", "probe_upstream"},
+            "exit": {"get_upstream_config", "edit_upstream", "get_exit_delete_info", "del_upstream", "probe_upstream",
+                     "edit_exit_sharing", "get_exit_sharing"},
         }
         actual = {}
         for handler, scope in auth.app.scopes.items():
@@ -847,6 +959,35 @@ class GroupTotpTest(unittest.TestCase):
 
 
 class GroupRoutingTest(unittest.TestCase):
+    def test_revoked_shared_pin_follows_fallback_even_when_exit_is_still_public(self):
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(directory, "state.json")))
+        st = e.store.snapshot()
+        u = {"id": "exit", "num": 1, "owner": "anna", "verified": True, "shared_groups": ["boris"]}
+        st["upstreams"] = [u]
+        st["client_owners"] = {"peer": "boris"}
+        st["clients"]["peer"] = {**Store.pin_fields("exit", shared=True), "fixed_fallback": "block"}
+        st["routing"].update(default="direct", rules=[])
+        e.clients = [{"public_key": "peer", "ip": "10.8.1.2"}]
+        e.health = {"exit": {"healthy": True}}
+        e.rt = {"exit": object()}
+        self.assertEqual(e.default_out(st, "peer"), "up:exit")
+
+        u["shared_groups"].clear()
+        self.assertEqual(e.resolve_client("up:exit", st, "peer"), 1)
+        self.assertEqual(e.default_out(st, "peer"), "block")
+        st["clients"]["peer"]["fixed_fallback"] = "auto"
+        e._assign_groups(st)
+        self.assertEqual(e.default_out(st, "peer"), "up:exit")
+        self.assertEqual(e.group_balancer.decisions["peer"]["selection"], "pool_spare")
+
+        u["pool_access"] = {"scope": "owner", "clients": []}
+        e._assign_groups(st)
+        self.assertEqual(e.default_out(st, "peer"), "block")
+        u["shared_groups"].append("boris")
+        self.assertEqual(e.default_out(st, "peer"), "up:exit")
+        self.assertEqual(e.resolve_client("up:exit", st, "other"), "block")
+
     def test_group_balancing_indicator_matches_the_actual_policy_for_both_roles(self):
         data = self.enterContext(tempfile.TemporaryDirectory())
         e = Engine(Store(os.path.join(data, "state.json")))
@@ -1146,6 +1287,46 @@ class SharedPoolTest(unittest.TestCase):
     @staticmethod
     def member(uid, owner, quality="stable", quota=0):
         return {"id": uid, "owner": owner, "up": 100, "down": 100, "quality": quality, "quota_used": quota}
+
+    def test_shared_exit_moves_the_client_that_relieves_the_congested_direction(self):
+        source = {**self.member("home", "anna"), "shared_groups": {"boris"}}
+        reserve = self.member("reserve", None)
+        group, stats = balance.GroupBalancer(), balance.Balancer()
+        owners = {"owner": "anna", "recipient": "boris"}
+        group.assign = dict.fromkeys(owners, "home")
+        stats.exit_rate = {"home": [6_000_000, 11_750_000]}
+        stats.client_rate = {("owner", "home"): [6_000_000, 2_000_000],
+                             ("recipient", "home"): [0, 4_000_000]}
+        group.plan([source, reserve], owners, stats, .85, 0)
+        self.assertEqual(group.plan([source, reserve], owners, stats, .85, balance.SUSTAIN),
+                         {"owner": "home", "recipient": "reserve"})
+
+    def test_granted_exit_is_preferred_over_pool_but_not_over_own_exit(self):
+        group, stats = balance.GroupBalancer(), balance.Balancer()
+        own = self.member("own", "boris")
+        granted = {**self.member("granted", "anna"), "shared_groups": {"boris"}}
+        public = self.member("public", None)
+        owners = {"peer": "boris"}
+        self.assertEqual(group.plan([public, granted, own], owners, stats, .85, 0), {"peer": "own"})
+        self.assertEqual(group.plan([public, granted], owners, stats, .85, 1), {"peer": "granted"})
+        self.assertEqual(group.plan([public], owners, stats, .85, 2), {"peer": "public"})
+        self.assertEqual(group.plan([public, granted], owners, stats, .85, 3), {"peer": "granted"})
+
+    def test_congested_exit_moves_pool_first_then_owner_and_grantees_on_equal_terms(self):
+        source = {**self.member("home", "anna"), "shared_groups": {"boris"}}
+        target = self.member("reserve", None)
+        for expected, client_rates in (("visitor", (3_500_000, 3_000_000, 2_500_000)),
+                                       ("owner", (4_000_000, 3_000_000, 0)),
+                                       ("recipient", (3_000_000, 4_000_000, 0))):
+            with self.subTest(expected=expected):
+                group, stats = balance.GroupBalancer(), balance.Balancer()
+                owners = {"owner": "anna", "recipient": "boris", "visitor": "vera"}
+                group.assign = dict.fromkeys(owners, "home")
+                stats.exit_rate = {"home": [0, 11_750_000]}
+                stats.client_rate = {(client, "home"): [0, rate] for client, rate in zip(owners, client_rates)}
+                group.plan([source, target], owners, stats, .85, 0)
+                selected = group.plan([source, target], owners, stats, .85, balance.SUSTAIN)
+                self.assertEqual([pk for pk, uid in selected.items() if uid == "reserve"], [expected])
 
     def test_access_limits_initial_assignment_and_invalidates_old_assignment(self):
         private = {**self.member("private", None), "allowed_clients": {"allowed"}}
@@ -1512,7 +1693,7 @@ class SharedPoolTest(unittest.TestCase):
             self.assertEqual(row["status"], "stable")
             self.assertEqual(row["issues"], [])
             self.assertEqual(row["probe"]["endpoint"], [0, 4])
-            self.assertNotIn("probe_warning", state._pool_overview(st, "anna")[0][0])
+            self.assertNotIn("probe_warning", state._visible_group_exits(st, "anna")[0][0])
             self.assertEqual(e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row), [])
 
             measured_loss = {**probe, "endpoint_loss_pct": 100}
@@ -1525,7 +1706,7 @@ class SharedPoolTest(unittest.TestCase):
             r.group_icmp_probes = ({**failed_icmp, "at": at - GROUP_ICMP_MIN_INTERVAL}, failed_icmp)
             e._update_group_health(None, st)
             self.assertEqual(state._quality_row(u, "anna")["issues"], ["endpoint"])
-            self.assertTrue(state._pool_overview(st, "anna")[0][0]["probe_warning"])
+            self.assertTrue(state._visible_group_exits(st, "anna")[0][0]["probe_warning"])
 
             next_at = at + 150
             r.group_probes = (measured_loss, {**probe, "at": next_at, "endpoint": None})

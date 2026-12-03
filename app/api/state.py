@@ -17,6 +17,7 @@ from ..store import Store
 from ..traffic import SPEED_LONG_WINDOW, SPEED_WINDOW, month_key, speed_period_keys
 from ..updates import installed_release
 from . import auth, clients, routing, server, telegram
+from .exits import exit_sharing_view
 from ..engine.common import KERNEL_MIN
 from ..engine.node_health import MAX_AGE as NODE_SAMPLE_MAX_AGE
 
@@ -74,12 +75,20 @@ def _pool_exit_status(st: dict, u: dict, skip) -> str:
 
 def _pool_visible(u: dict, account: str, keys: set, skip: set) -> bool:
     access = u.get("pool_access")
-    return u["id"] not in skip and (not access or access["scope"] == "owner" and u.get("owner") == account
+    return u["id"] not in skip and (not access or access["scope"] == "owner" and account in Store.full_exit_groups(u)
                                     or bool(keys.intersection(access["clients"])))
 
 
-def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
-    """Ровно те поля пула, которые нужны администратору группы."""
+def _exit_scope(u: dict, account: str) -> str:
+    if u.get("owner") == account:
+        return "own"
+    if account in Store.full_exit_groups(u):
+        return "shared"
+    return "key" if u.get("pool_access") else "pool"
+
+
+def _visible_group_exits(st: dict, account: str) -> tuple[list[dict], int | None]:
+    """Ограниченные сведения о выходах, доступных группе или отдельным клиентам."""
     keys = {pk for pk, owner in st.get("client_owners", {}).items() if owner == account}
     skip = set((st["routing"].get("balance") or {}).get("skip") or [])
     accounting = engine.acct_state == "ok"
@@ -98,8 +107,10 @@ def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
         status = _pool_exit_status(st, u, skip)
         quota = u.get("quota")
         active = active_by_exit.get(uid, set())
-        active_in_pool.update(active)
-        rows.append({"name": u["name"], "scope": "own" if u.get("owner") == account else "pool",
+        scope = _exit_scope(u, account)
+        if scope == "pool":
+            active_in_pool.update(active)
+        rows.append({"name": u["name"], "scope": scope,
                      "status": status, "rate_down": u.get("rate_down"),
                      "rate_up": u.get("rate_up"), "quota": quota,
                      "latency_ms": health.get("group_latency_ms") if u.get("enabled", True) else None,
@@ -425,6 +436,8 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
         if account and owner != account:
             continue
         cp = st["clients"].get(pk, {})
+        fixed = Store.fixed_exit(cp)
+        choices = [u["id"] for u in st["upstreams"] if Store.can_pin_exit(u, pk, owner, account)]
         pol = engine.policy_for(st, pk)
         out = engine.default_out(st, pk, pol)
         effective = engine.resolve_client(out, st, pk)
@@ -441,13 +454,14 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
                        if bot_name and c["public_key"] in share_of else None,
             "cps": clients.cps_view(st.get("cps", {}).get(pk)),
             "host": host if host and ":" not in host and (not ingress_ips or host in ingress_ips) else None,
-            "fixed_exit": cp.get("fixed_exit") if not account or cp.get("fixed_exit") in own_exits else None,
-            "fixed_exit_assigned": bool(cp.get("fixed_exit")),
-            "fixed_fallback": cp.get("fixed_fallback", "block") if cp.get("fixed_exit") else None,
-            "manual_route": bool(cp.get("fixed_exit") or cp.get("outbound", "inherit") != "inherit"),
+            "fixed_exit": fixed if not account or fixed in own_exits or fixed in choices else None,
+            "fixed_exit_assigned": bool(fixed),
+            "fixed_access_revoked": bool(cp.get("shared_fixed_exit") and not any(
+                fixed == u["id"] and owner in Store.full_exit_groups(u) for u in st["upstreams"])),
+            "fixed_fallback": cp.get("fixed_fallback", "block") if fixed else None,
+            "manual_route": bool(fixed or cp.get("outbound", "inherit") != "inherit"),
             "balanced": bool(pol.get("group") or pol["balanced"]),
-            "fixed_choices": [u["id"] for u in st["upstreams"] if u.get("owner") == account
-                              and Store.pool_allows(u, pk, owner)],
+            "fixed_choices": choices,
         }
         if actual and (not account or actual["id"] in own_exits or
                        actual["id"] not in skipped and Store.pool_allows(actual, pk, owner)):
@@ -468,8 +482,8 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
                     exit_traffic.append({"direct": True, **totals})
                 elif u := exits_by_id.get(uid):
                     if uid in own_exits or (uid not in skipped and Store.pool_allows(u, pk, owner)):
-                        exit_traffic.append({"name": u["name"], "scope": "own" if uid in own_exits else "pool", **totals})
-            active_exits = [{"name": u["name"], "scope": "own" if uid in own_exits else "pool"}
+                        exit_traffic.append({"name": u["name"], "scope": _exit_scope(u, account), **totals})
+            active_exits = [{"name": u["name"], "scope": _exit_scope(u, account)}
                             for uid in set(recent.get(pk, ())) if (u := exits_by_id.get(uid))
                             and (uid in own_exits or uid not in skipped and Store.pool_allows(u, pk, owner))]
             active_exits.sort(key=lambda exit: (exit["name"], exit["scope"]))
@@ -480,8 +494,11 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
                        default=out if not out.startswith("up:") or out[3:] in own_exits else "block",
                        effective=effective if effective in ("direct", "block") or actual and actual["id"] in own_exits else "block",
                        shared_exit=bool(shared),
-                       shared_exit_name=actual["name"] if shared and actual["id"] not in skipped else None,
-                       shared_pool=bool(shared and pol.get("group")),
+                       shared_exit_name=actual["name"] if shared and (
+                           actual["id"] not in skipped or account in Store.full_exit_groups(actual)) else None,
+                       shared_exit_id=actual["id"] if shared and account in Store.full_exit_groups(actual) else None,
+                       shared_exit_scope=_exit_scope(actual, account) if shared else None,
+                       shared_pool=bool(shared and pol.get("group") and _exit_scope(actual, account) == "pool"),
                        pool_traffic=pool_traffic,
                        active_exits=active_exits,
                        exit_traffic=sorted(exit_traffic, key=lambda x: -(x["month_rx"] + x["month_tx"])))
@@ -517,28 +534,41 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
     primary_ids = {u["id"] for u in primary.values()}
     quality = [_quality_row(u, account) for u in _quality_exits(st, account)]
     if account:
-        pool, pool_active = _pool_overview(st, account)
-        upstreams = []
+        available, pool_active = _visible_group_exits(st, account)
+        upstreams, shared_exits = [], []
+        skip = (st["routing"].get("balance") or {}).get("skip") or ()
         for u in st["upstreams"]:
             if u.get("owner") == account:
                 view = _upstream_view(st, u, set(), {})
-                view.update(refs=[], fallback="block", effective="block", quota_action="notify", primary=u["id"] in primary_ids)
+                view.update(refs=[], fallback="block", effective="block", quota_action="notify",
+                            primary=u["id"] in primary_ids, sharing=exit_sharing_view(u, engine))
                 upstreams.append(view)
+            elif account in Store.full_exit_groups(u):
+                uid = u["id"]
+                health = engine.health.get(uid, {})
+                shared_exits.append({"id": uid, "name": u["name"], "status": _pool_exit_status(st, u, ()),
+                                     "automatic": uid not in skip, "public": not u.get("pool_access"),
+                                     "probe_warning": bool(health.get("probe_issues")),
+                                     "latency_ms": health.get("group_latency_ms") if u.get("enabled", True) else None})
         return {"account": {"username": account, "role": "group"}, "demo": config.DRY_RUN,
                 "security": {"totp": bool(st.get("panel_accounts", {}).get(account, {}).get("totp")),
                              "session_hours": auth.SESSION_TTL // 3600},
                 "target": {"exists": t.exists} if t else None,
                 "engine": {"last_reconcile": engine.last_reconcile}, "phase": phase, "node_health": node,
                 "clients": rows, "client_total": len(engine.clients), "bot_invites": bool(bot_name), "upstreams": upstreams,
+                "shared_exits": shared_exits,
                 "group_traffic": {key: sum(row["traffic"].get(key, 0) for row in rows)
                                   for key in ("total_rx", "total_tx")},
-                "hosts": hosts, "pool": pool, "pool_active_clients": pool_active, "exit_quality": quality,
+                "hosts": hosts, "pool": [u for u in available if u["scope"] == "pool"],
+                "key_exits": [u for u in available if u["scope"] == "key"],
+                "pool_active_clients": pool_active, "exit_quality": quality,
                 "exit_probe_targets": PROBE_TARGETS,
                 "balance_activity": _balance_overview(st, account, local_day),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
                 "version": installed_release(),
                 "can_create_clients": group_access.can_create(engine, st, account),
-                "group_exit_warning": group_access.warning(st, account, time.time()) if rows else None,
+                "group_exit_warning": group_access.warning(st, account, time.time(),
+                                                           include_revoked_grace=True) if rows else None,
                 "routing": {"default": "block", "rules": []}, "lists": [], "settings": {}}
     bal_members = {m["id"] for m in engine.balance_members(st)}
     bal_counts = _counts(engine.bal)
@@ -576,6 +606,7 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
         "tg_path": notify.paths.view(notify.cfg_of(st)["via"]),
         "upstreams": [{**_upstream_view(st, u, bal_members, bal_counts), "primary": u["id"] in primary_ids,
                        "pool_access": u.get("pool_access"),
+                       "sharing": exit_sharing_view(u, engine),
                        "group_clients": group_counts.get(u["id"], 0)}
                       for u in st["upstreams"]],
         "balance": {"members": sorted(bal_members), "new": engine.bal_new},

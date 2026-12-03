@@ -1080,7 +1080,7 @@ function banners() {
       const detail = warning.suspended
         ? t("group_exit.resume")
         : t("group_exit.deadline", { date: fmtDeadline(warning.deadline) });
-      h += `<div class="banner ${warning.suspended ? "bad" : "warn"} group-exit-banner">
+      h += `<div class="banner ${warning.suspended ? "bad" : warning.early ? "" : "warn"} group-exit-banner">
         <div><b>${esc(t(title))}</b><div>${esc(detail)}</div></div>
         ${tab === "exits" ? "" : `<button type="button" class="btn sm" data-goto="exits">${esc(t("tab.exits"))}</button>`}
       </div>`;

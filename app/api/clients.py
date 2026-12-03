@@ -228,17 +228,19 @@ def put_client(req, pk):
         if pk not in st["clients"] and engine.clients and not any(x["public_key"] == pk for x in engine.clients):
             bad("err.client_gone", 404)
         old = st["clients"].get(pk) or {}
-        previous = old.get("fixed_exit")
+        previous = Store.fixed_exit(old)
         fixed = body.get("fixed_exit", previous)
+        shared = bool(old.get("shared_fixed_exit"))
         if fixed is not None and fixed != previous:
             u = Store.upstream(st, fixed) if isinstance(fixed, str) else None
-            if not u or u.get("owner") != account or not Store.pool_allows(
-                    u, pk, st.get("client_owners", {}).get(pk)):
+            owner = st.get("client_owners", {}).get(pk)
+            if not u or not Store.can_pin_exit(u, pk, owner, account):
                 bad("err.bad_value", field="fixed_exit")
+            shared = bool(account and u.get("owner") != account)
         # У закреплений из старого состояния отсутствие настройки означает блокировку.
         pin = {}
         if fixed:
-            pin["fixed_exit"] = fixed
+            pin.update(Store.pin_fields(fixed, shared))
             if "fixed_fallback" in body:
                 pin["fixed_fallback"] = checks.fixed_fallback(body["fixed_fallback"])
             elif fixed != previous:
@@ -251,6 +253,7 @@ def put_client(req, pk):
             c = {**old, "note": str(body.get("note", old.get("note")) or "")[:120]}
             c.pop("fixed_exit", None)
             c.pop("fixed_fallback", None)
+            c.pop("shared_fixed_exit", None)
             c.update(pin)
             st["clients"][pk] = c
             return []

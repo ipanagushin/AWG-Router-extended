@@ -4020,6 +4020,130 @@ dialog:has(.journal-history) {
 .modal-foot[hidden] {
   display: none;
 }
+.exit-sharing-label {
+  margin-block: 4px 8px;
+}
+.exit-share-count {
+  margin-inline-start: 4px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.shared-exit-list,
+.exit-share-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border-block-start: 1px solid var(--rule);
+}
+.shared-exit-row,
+.exit-share-member {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 12px;
+  padding-block: 10px;
+  border-block-end: 1px solid var(--rule);
+}
+.shared-exit-info,
+.shared-exit-status {
+  display: grid;
+  gap: 3px;
+}
+.shared-exit-info,
+.exit-share-member > bdi {
+  overflow-wrap: anywhere;
+}
+.shared-exit-status {
+  justify-items: end;
+  text-align: end;
+}
+.exit-share {
+  display: grid;
+  gap: 18px;
+}
+.exit-share p {
+  margin: 0;
+}
+.exit-share-mode {
+  display: grid;
+  gap: 5px;
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border-radius: var(--control-radius);
+}
+.exit-share-mode > div {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 12px;
+}
+.exit-share-mode > button {
+  justify-self: start;
+}
+.exit-share-form {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: end;
+  gap: 6px 10px;
+}
+.exit-share-form .field {
+  min-width: 0;
+  margin: 0;
+}
+.exit-share-form > p {
+  grid-column: 1 / -1;
+}
+.exit-share-members h3,
+.exit-share-confirm h3 {
+  margin: 0 0 6px;
+  font-size: 0.94rem;
+}
+.exit-share-member {
+  transition: background-color 140ms ease;
+}
+.exit-share-member:focus-within {
+  background: var(--surface-2);
+}
+.exit-share-confirm {
+  padding: 10px 12px;
+  background: var(--surface-2);
+  border-radius: var(--control-radius);
+}
+.exit-share-confirm ul {
+  margin: 6px 0 10px;
+  padding-inline-start: 18px;
+  font-size: 0.87rem;
+}
+#exit-share-feedback {
+  margin: 10px 0 0;
+}
+.client-fixed-fields {
+  display: grid;
+  gap: 10px;
+  margin-block: 0 14px;
+}
+.client-fixed-fields .field {
+  margin: 0;
+}
+@media (max-width: 460px) {
+  .exit-share-form {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .exit-share-form > button {
+    justify-self: start;
+  }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .exit-share-confirm {
+    animation: exit-share-reveal 140ms ease-out both;
+  }
+  @keyframes exit-share-reveal {
+    from {
+      opacity: 0;
+      transform: translateY(-4px);
+    }
+  }
+}
 .client-delete-short {
   display: none;
 }

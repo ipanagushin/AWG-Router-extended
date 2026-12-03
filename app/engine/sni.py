@@ -11,6 +11,7 @@ import time
 
 from .. import config, domains, lists, nftgen, shaping, system
 from ..i18n import Msg
+from ..store import Store
 from .common import APP_DIR, LOG_DIR, RUN_DIR, HelperRT, _sha, _trim_log, log
 
 SNIPROXY = os.path.join(APP_DIR, "sniproxy.py")
@@ -281,9 +282,15 @@ class SniMixin:
         h = _sha(json.dumps([cfg, mt], sort_keys=True))
         target_key = f"{t.key}|{listen}|{config.SNI_PROXY_PORT}"
         key = target_key
-        restricted = [(u["id"], u.get("owner"), u["pool_access"])
+        restricted = [(u["id"], u.get("owner"), u["pool_access"], u.get("shared_groups", []))
                       for u in st["upstreams"] if u.get("pool_access")]
-        pins = {pk: cp["fixed_exit"] for pk, cp in st["clients"].items() if cp.get("fixed_exit")}
+        pins = {}
+        for pk, cp in st["clients"].items():
+            if uid := Store.fixed_exit(cp):
+                u = Store.upstream(st, uid)
+                permitted = not cp.get("shared_fixed_exit") or (u is not None and
+                    st.get("client_owners", {}).get(pk) in Store.full_exit_groups(u))
+                pins[pk] = (uid, cp.get("fixed_fallback"), permitted)
         if restricted or pins:
             # При смене доступа уже открытые соединения посредника должны заново пройти выбор выхода.
             key += "|access=" + _sha(json.dumps([restricted, pins], sort_keys=True))

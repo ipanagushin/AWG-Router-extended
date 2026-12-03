@@ -330,9 +330,16 @@ class GroupBalancer:
         stable = [m["id"] for m in members if m["quality"] == "stable"]
         slow_exits = [m["id"] for m in members if m["quality"] == "slow"]
         own: dict[str | None, list[str]] = {}
+        shared: dict[str, list[str]] = {}
         standby = {m["id"] for m in members if m.get("preference") == "standby"}
         for uid in stable:
             own.setdefault(by_id[uid]["owner"], []).append(uid)
+            for group in by_id[uid].get("shared_groups", ()):
+                shared.setdefault(group, []).append(uid)
+
+        def pool_only(uid, group):
+            member = by_id[uid]
+            return member["owner"] != group and group not in member.get("shared_groups", ())
         caps = stats.capacities(members)
         rates = {uid: stats.rate(uid) for uid in by_id}
         loads = {uid: stats._load(r, caps[uid]) for uid, r in rates.items()}
@@ -416,6 +423,8 @@ class GroupBalancer:
             stable_allowed = [uid for uid in stable if eligible(by_id[uid], pk)]
             local_spare = [uid for uid in local if projected(pk, uid) < threshold]
             regular_spare = [uid for uid in local_spare if uid not in standby]
+            granted = [uid for uid in shared.get(owner, ()) if eligible(by_id[uid], pk)]
+            granted_spare = [uid for uid in granted if projected(pk, uid) < threshold]
             pool_spare = [uid for uid in stable_allowed if projected(pk, uid) < threshold]
             allowed = [uid for uid in by_id if eligible(by_id[uid], pk)]
             slow = [uid for uid in allowed if by_id[uid]["quality"] == "slow"]
@@ -425,8 +434,9 @@ class GroupBalancer:
                       "access_changed" if not eligible(by_id[src], pk) else
                       "packet_loss" if by_id[src]["quality"] == "lossy" else "high_latency")
             saturated_by_peer = [uid for uid in allowed if solo_at_capacity(pk, uid)]
-            tiers = (("own", regular_spare or local_spare or saturated_by_peer), ("pool_spare", pool_spare),
-                     ("own_busy", local), ("stable", stable_allowed), ("slow_pool", foreign_slow),
+            tiers = (("own", regular_spare or local_spare or saturated_by_peer), ("shared", granted_spare),
+                     ("pool_spare", pool_spare), ("own_busy", local), ("shared_busy", granted),
+                     ("stable", stable_allowed), ("slow_pool", foreign_slow),
                      ("allowed", slow or allowed))
             for selection, choices in tiers:
                 if choices:
@@ -439,10 +449,12 @@ class GroupBalancer:
                                           "selection": "no_route", "candidates": 0}
 
         if not hold and now - self.last_move >= STEP:
-            # Сначала освобождаем перегруженные выходы от резервного трафика других групп.
+            congested_moves = []
+            regular_move = None
+
             def move_order(item):
                 pk, src = item
-                return by_id[src]["owner"] == owners[pk], -max(stats.client_rate.get((pk, src), (0, 0)))
+                return not pool_only(src, owners[pk]), -max(stats.client_rate.get((pk, src), (0, 0)))
 
             for pk, src in sorted(self.assign.items(), key=move_order):
                 if now - self.moved.get(pk, -math.inf) < CLIENT_PAUSE:
@@ -451,38 +463,55 @@ class GroupBalancer:
                 local = [uid for uid in own.get(owner, []) if uid != src and eligible(by_id[uid], pk)
                          and projected(pk, uid) < threshold]
                 regular = [uid for uid in local if uid not in standby]
+                granted = [uid for uid in shared.get(owner, ()) if uid != src and eligible(by_id[uid], pk)
+                           and projected(pk, uid) < threshold]
                 source_rate = stats.client_rate.get((pk, src), (0, 0))
                 active = active_on.get(src, set())
                 sustained = now - self.overloaded.get(src, math.inf)
                 congested = sustained >= SUSTAIN and pk in active and len(active) > 1
                 borrowed = by_id[src]["owner"] != owner
                 if congested:
-                    destinations = regular or local
-                    reason = "sustained_load"
-                elif borrowed or src in standby:
+                    remaining = stats._load([max(rates[src][i] - source_rate[i], 0) for i in range(2)], caps[src])
+                    fuller_access = borrowed or sum(not pool_only(src, all_owners.get(peer)) for peer in active) > 1
+                    viable = [uid for uid in stable if uid != src and eligible(by_id[uid], pk)
+                              and (fuller_access or by_id[uid]["owner"] == owner)
+                              and projected(pk, uid) < threshold
+                              and max(remaining, projected(pk, uid)) <= GAIN * loads[src]]
+                    if not viable:
+                        continue
+                    tiers = (regular, local, granted, viable)
+                    destinations = next(choices for tier in tiers if (choices := [uid for uid in tier if uid in viable]))
+                    uid = min(destinations, key=lambda uid: projected(pk, uid))
+                    relief = loads[src] - max(remaining, projected(pk, uid))
+                    detail = {"sustained_seconds": round(sustained), "active_on_source": len(active),
+                              "source_projected_pct": round(remaining * 100, 1), "candidates": len(destinations)}
+                    # Move pool traffic first. Among clients with the same access priority,
+                    # pick the move that does the most to relieve the bottleneck.
+                    congested_moves.append(((not pool_only(src, owner), -relief), pk, uid, detail))
+                    continue
+                if regular_move is not None:
+                    continue
+                if borrowed or src in standby:
                     returns = local if borrowed else regular
                     spare = [uid for uid in returns if projected(pk, uid) < threshold - QUANT]
                     destinations = [uid for uid in spare if uid not in standby] or spare
                     reason = "return_own" if borrowed else "leave_standby"
+                    if not destinations and pool_only(src, owner):
+                        destinations = [uid for uid in granted if projected(pk, uid) < threshold - QUANT]
+                        reason = "return_shared"
                 else:
                     destinations = []
-                if congested and not destinations:
-                    destinations = [uid for uid in stable if uid != src and eligible(by_id[uid], pk)
-                                    and projected(pk, uid) < threshold]
-                if congested:
-                    remaining = stats._load([max(rates[src][i] - source_rate[i], 0) for i in range(2)], caps[src])
-                    shared_ok = borrowed or sum(all_owners.get(peer) == owner for peer in active) > 1
-                    destinations = [uid for uid in destinations
-                                    if (shared_ok or by_id[uid]["owner"] == owner)
-                                    and max(remaining, projected(pk, uid)) <= GAIN * loads[src]]
                 if not destinations and not borrowed and src not in standby and max(recent.get(pk, (0, 0))) < ACTIVE_BPS:
                     destinations = [uid for uid in regular if (local_counts.get(uid, 0) + 1) / weight(uid)
                                     < local_counts[src] / weight(src) and loads[uid] <= loads[src] + QUANT]
                     reason = "spread_idle"
                 if destinations:
-                    detail = {"sustained_seconds": round(sustained), "active_on_source": len(active),
-                              "source_projected_pct": round(remaining * 100, 1)} if congested else {}
-                    place(pk, best(destinations, owner), reason, candidates=len(destinations), **detail)
-                    self.last_move = self.moved[pk] = now
-                    break
+                    regular_move = pk, best(destinations, owner), reason, {"candidates": len(destinations)}
+            if congested_moves:
+                _, pk, uid, detail = min(congested_moves, key=lambda move: move[0])
+                regular_move = pk, uid, "sustained_load", detail
+            if regular_move:
+                pk, uid, reason, detail = regular_move
+                place(pk, uid, reason, **detail)
+                self.last_move = self.moved[pk] = now
         return dict(self.assign)

@@ -112,34 +112,39 @@ function viewClients() {
 }
 function clientRoute(c) {
   const wanted = c.fixed_exit ? "up:" + c.fixed_exit : c.policy.outbound !== "inherit" ? c.policy.outbound : c.default;
-  const preferred = wanted?.startsWith("up:") ? upstreamById(wanted.slice(3)) : null;
+  const preferredId = wanted?.startsWith("up:") ? wanted.slice(3) : null;
+  const preferred =
+    preferredId && (upstreamById(preferredId) || (S.shared_exits || []).find((u) => u.id === preferredId));
   const upstream = upstreamByNum(c.effective);
   const blocked = c.enabled && !c.shared_exit && c.effective === "block";
   const reserve = c.fixed_exit_assigned && c.balanced;
   if (!c.enabled) return { name: "", note: "", blocked, preferred };
   if (blocked) {
     const explicit = wanted === "block" && !c.balanced && !c.fixed_exit_assigned;
-    const note = reserve
-      ? t("cl.route_no_reserve")
-      : preferred
-        ? t("cl.route_exit_down", { name: preferred.name })
-        : "";
+    const note = c.fixed_access_revoked
+      ? t("sharing.fixed_revoked")
+      : reserve
+        ? t("cl.route_no_reserve")
+        : preferred
+          ? t("cl.route_exit_down", { name: preferred.name })
+          : "";
     return { name: t(explicit ? "out.block" : "cl.route_unavailable"), note, blocked, preferred };
   }
   const name = c.shared_exit
     ? c.shared_exit_name || t("acc.shared_exit")
     : upstream?.name || t(c.effective === "direct" ? "out.direct" : "out.deleted");
-  const fallback = reserve || (preferred && preferred !== upstream);
+  const fallback = reserve || (preferred && preferred.id !== (upstream?.id || c.shared_exit_id));
   let note = "";
   if (fallback) {
     note = t("cl.route_reserve");
-    if (preferred) note += " " + t("out.instead", { name: preferred.name });
+    if (c.fixed_access_revoked) note += " · " + t("sharing.fixed_revoked");
+    else if (preferred) note += " " + t("out.instead", { name: preferred.name });
   } else if (!c.shared_pool) {
     if (c.fixed_exit_assigned) note = t("cl.route_pinned");
     else if (c.manual_route) note = t("cl.manual");
     else if (c.balanced) note = t("pool.fixed_auto");
   }
-  const scope = c.shared_exit ? "pool" : upstream ? "own" : null;
+  const scope = c.shared_exit ? c.shared_exit_scope || "pool" : upstream ? "own" : null;
   return { name, note, blocked, preferred, scope };
 }
 
@@ -723,22 +728,30 @@ function editClient(pk, section = null) {
   const heldByGroup = !c.enabled && L.auto_off === "group_exit";
   const fixed = c.fixed_exit || (c.fixed_exit_assigned ? "_" : "");
   const fixedFallback = c.fixed_fallback || (fixed ? "block" : "auto");
-  const exits = S.upstreams.filter((u) => (c.fixed_choices || []).includes(u.id));
+  const choices = new Set(c.fixed_choices || []);
+  const ownExits = S.upstreams.filter((u) => choices.has(u.id));
+  const grantedExits = (S.shared_exits || []).filter((u) => choices.has(u.id));
+  const exitOptions = (list) =>
+    list
+      .map((u) => `<option value="${esc(u.id)}" ${u.id === fixed ? "selected" : ""}>${esc(u.name)}</option>`)
+      .join("");
+  const exitGroup = (list, title) =>
+    list.length ? `<optgroup label="${esc(t(title))}">${exitOptions(list)}</optgroup>` : "";
   const fixedField =
-    fixed || exits.length
-      ? `<label class="field"><span>${esc(t("pool.fixed"))}</span>
+    fixed || choices.size
+      ? `<div class="client-fixed-fields"><label class="field"><span>${esc(t("pool.fixed"))}</span>
     <select id="c-fixed" data-field="fixed_exit"><option value="">${esc(t("pool.fixed_auto"))}</option>
-      ${fixed && !exits.some((u) => u.id === fixed) ? `<option value="${esc(fixed)}" selected>${esc(t("pool.fixed_unavailable"))}</option>` : ""}
-      ${exits.map((u) => `<option value="${esc(u.id)}" ${u.id === fixed ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>
-    <span class="hint">${esc(t("pool.fixed_hint"))}</span></label>
+      ${fixed && !choices.has(fixed) ? `<option value="${esc(fixed)}" selected>${esc(t("pool.fixed_unavailable"))}</option>` : ""}
+      ${group ? exitGroup(ownExits, "quality.own_exits") + exitGroup(grantedExits, "sharing.received") : exitOptions(ownExits)}</select>
+    ${c.fixed_access_revoked ? `<span class="hint" id="c-fixed-revoked">${esc(t("sharing.fixed_revoked"))}</span>` : ""}</label>
     <label class="field" id="c-fixed-fallback-field" ${fixed ? "" : "hidden"}>
-      <span>${esc(t("pool.fixed_failover"))}</span>
-      <select id="c-fixed-fallback" data-field="fixed_fallback">
+      <span>${esc(t("sharing.fallback_label"))}</span>
+      <select id="c-fixed-fallback" data-field="fixed_fallback" aria-describedby="c-fixed-explanation">
         <option value="auto" ${fixedFallback === "auto" ? "selected" : ""}>${esc(t("pool.fixed_failover_auto"))}</option>
         <option value="block" ${fixedFallback === "block" ? "selected" : ""}>${esc(t("pool.fixed_failover_block"))}</option>
       </select>
-      <span class="hint">${esc(t("pool.fixed_failover_hint"))}</span>
-    </label>`
+      <span class="hint" id="c-fixed-explanation">${esc(t("sharing.fallback_" + fixedFallback))}</span>
+    </label></div>`
       : "";
   const rateField = (key, id) => {
     const cap = c.default_rates?.[key];
@@ -820,11 +833,17 @@ function editClient(pk, section = null) {
 
   const pin = $("#c-fixed");
   const fallback = $("#c-fixed-fallback");
-  if (pin)
+  if (pin) {
+    fallback.onchange = () => {
+      $("#c-fixed-explanation").textContent = t("sharing.fallback_" + fallback.value);
+    };
     pin.onchange = () => {
       $("#c-fixed-fallback-field").hidden = !pin.value;
       fallback.value = pin.value === fixed ? fixedFallback : "auto";
+      if ($("#c-fixed-revoked")) $("#c-fixed-revoked").hidden = pin.value !== fixed;
+      fallback.onchange();
     };
+  }
   const hostSel = $("#c-host");
   if (hostSel)
     hostSel.onchange = async () => {

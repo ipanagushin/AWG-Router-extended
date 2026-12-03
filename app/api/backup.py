@@ -17,13 +17,14 @@ from .. import (awgconf, awgserver, checks, cps, group_access, notify,
 from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
-from ..store import DEFAULT_STATE, Store
+from ..store import DEFAULT_STATE, Store, new_id
 from ..version import VERSION
 from . import auth
 
 log = logging.getLogger("awgr")
 # ------------------------------------------------------- резервная копия
 BACKUP_FORMAT = "awg-router-backup"
+SHARED_EXIT_BACKUP_FORMAT = "awg-router-backup-shared-exits"
 SERVER_FILES = ("clientsTable", "wireguard_psk.key", "wireguard_server_public_key.key")
 
 
@@ -54,8 +55,14 @@ def make_backup() -> dict:
             files = {name: text for name in (conf,) + SERVER_FILES
                      if (text := t.read_file(f"{t.dir}/{name}")) is not None}
             srv = {"kind": t.kind, "conf": conf, "files": files}
+    rates = Store.group_default_rates(st)
+    shared = {name for u in st["upstreams"] for name in u.get("shared_groups", ())}
     accounts = st.pop("panel_accounts", {})
-    st.pop("group_exit_outages", None)
+    warnings = {name: outage["warn_at"] for name, outage in st.pop("group_exit_outages", {}).items()
+                if name in accounts and outage.get("reason") == "revoked"}
+    if warnings:
+        st["revoked_exit_warnings"] = warnings
+    has_shared_exits = shared or warnings or any(c.get("shared_fixed_exit") for c in st["clients"].values())
     owners = st.pop("client_owners", {})
     groups = {name: {"clients": [], "exits": []} for name in sorted(accounts)}
     for pk, name in sorted(owners.items()):
@@ -76,11 +83,14 @@ def make_backup() -> dict:
         if owner in groups:
             groups[owner]["exits"].append(u["id"])
         u.pop("verified", None)
+        u.pop("share_revision", None)
     for name, group in groups.items():
         account = accounts[name]
         if account.get("primary_exit") in group["exits"]:
             group["primary_exit"] = account["primary_exit"]
-        if account.get("last_rates"):
+        if name in shared and not group["exits"] and name in rates:
+            group["last_rates"] = rates[name]
+        elif account.get("last_rates"):
             group["last_rates"] = account["last_rates"]
         if "allow_no_exit" in account:
             group["allow_no_exit"] = account["allow_no_exit"]
@@ -88,7 +98,8 @@ def make_backup() -> dict:
     if scopes:
         # Older panels use these allowlists when they cannot restore group ownership.
         st["pool_access_backup"] = {"group_clients": sorted(owners), "exits": scopes}
-    return {"format": BACKUP_FORMAT, "version": 1, "panel_version": VERSION, "created": time.time(),
+    return {"format": SHARED_EXIT_BACKUP_FORMAT if has_shared_exits else BACKUP_FORMAT,
+            "version": 1, "panel_version": VERSION, "created": time.time(),
             "host": engine.srv.public_host(st), "state": st, "traffic": engine.traffic.export(),
             "server": srv}
 
@@ -174,6 +185,8 @@ def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) 
     и сертификате. Адрес клиента из копии (#37) остаётся, только если он есть и у этого сервера."""
     own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "awg_domain", "extra_hosts", "panel_name")}
     accounts = st.get("panel_accounts", {})
+    live_warnings = {name: row for name, row in st.get("group_exit_outages", {}).items() if row.get("reason") == "revoked"} \
+        if keep_live_group_pauses else {}
     paused = {pk for pk, limit in st.get("limits", {}).items() if limit.get("auto_off") == group_access.AUTO_OFF} \
         if keep_live_group_pauses else set()
     if "groups" not in new:
@@ -192,6 +205,11 @@ def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) 
         restore_groups(st, accounts, exits, groups)
     if accounts:
         st["panel_accounts"] = accounts
+    for name, at in st.pop("revoked_exit_warnings", {}).items():
+        if name not in live_warnings or live_warnings[name]["warn_at"] > at:
+            live_warnings[name] = {"warn_at": at, "reason": "revoked"}
+    if live_warnings:
+        st["group_exit_outages"] = live_warnings
     if keep_live_group_pauses:
         limits = st.setdefault("limits", {})
         for limit in limits.values():
@@ -227,6 +245,8 @@ def restore_groups(st: dict, accounts: dict, exits: dict, groups: dict) -> None:
     for u in st["upstreams"]:
         if owner := owned_exits.get(u["id"]):
             u["owner"] = owner
+            if u.get("shared_groups") or exits.get(u["id"], {}).get("share_revision"):
+                u["share_revision"] = new_id("s")
             previous = exits.get(u["id"], {})
             if previous.get("owner") == owner and previous.get("verified") and previous.get("config") == u["config"]:
                 u["verified"] = True
@@ -412,6 +432,25 @@ def clean_backup_state(new: dict) -> dict:
         st["pool_access_backup"] = {"group_clients": group, "exits": clean_scopes}
     if "groups" in new:
         st["groups"] = clean_backup_groups(obj("groups"), st)
+    groups = st.get("groups", {})
+    if "revoked_exit_warnings" in new:
+        warnings = obj("revoked_exit_warnings")
+        if any(name not in groups or type(at) is not int or at <= 0 for name, at in warnings.items()):
+            fail("revoked_exit_warnings")
+        st["revoked_exit_warnings"] = warnings
+    exit_owners = {uid: name for name, group in groups.items() for uid in group["exits"]}
+    for i, u in enumerate(raw_ups):
+        if "shared_groups" not in u:
+            continue
+        names = u["shared_groups"]
+        owner = exit_owners.get(u["id"])
+        if not isinstance(names, list) or any(not isinstance(n, str) or n not in groups or n == owner for n in names):
+            fail(f"upstreams[{i}].shared_groups")
+        if names:
+            e = st["upstreams"][i]
+            if not owner or (e.get("pool_access") or {}).get("scope") == "selected":
+                fail(f"upstreams[{i}].shared_groups")
+            e["shared_groups"] = sorted(set(names))
 
     # политики клиентов
     for pk, c in obj("clients").items():
@@ -420,11 +459,14 @@ def clean_backup_state(new: dict) -> dict:
         if not isinstance(c, dict):
             fail(f)
         st["clients"][pk] = {**at(f, lambda: checks.client_policy(st, c)), "name": str(c.get("name") or "")[:60]}
-        if c.get("fixed_exit") is not None:
-            uid = c["fixed_exit"]
+        if c.get("fixed_exit") is not None or "shared_fixed_exit" in c:
+            uid = Store.fixed_exit(c)
             if not isinstance(uid, str) or not checks.ID_RE.fullmatch(uid):
                 fail(f + ".fixed_exit")
-            st["clients"][pk]["fixed_exit"] = uid
+            shared = "shared_fixed_exit" in c
+            if shared and c["shared_fixed_exit"] != uid:
+                fail(f + ".shared_fixed_exit")
+            st["clients"][pk].update(Store.pin_fields(uid, shared))
             if "fixed_fallback" in c:
                 st["clients"][pk]["fixed_fallback"] = at(f + ".fixed_fallback",
                                                          lambda: checks.fixed_fallback(c["fixed_fallback"]))
@@ -551,11 +593,25 @@ def clean_server_files(srv: dict, kind: str) -> tuple[awgserver.ServerConf, dict
     return sc, out
 
 
+def backup_sharing_groups(backup: dict) -> set[str]:
+    groups = set(backup.get("revoked_exit_warnings", ()))
+    exit_ids = {policy["shared_fixed_exit"] for policy in backup["clients"].values() if policy.get("shared_fixed_exit")}
+    for u in backup["upstreams"]:
+        if names := u.get("shared_groups"):
+            groups.update(names)
+            exit_ids.add(u["id"])
+    groups.update(name for name, group in backup.get("groups", {}).items()
+                  if exit_ids.intersection(group["exits"])
+                  or any(backup["clients"].get(pk, {}).get("shared_fixed_exit") for pk in group["clients"]))
+    return groups
+
+
 @app.post("/api/restore")
 def restore_backup(req):
     body = req.json(BACKUP_BODY)
     b = body.get("backup")
-    if not isinstance(b, dict) or b.get("format") != BACKUP_FORMAT or not isinstance(b.get("state"), dict):
+    if not isinstance(b, dict) or b.get("format") not in (BACKUP_FORMAT, SHARED_EXIT_BACKUP_FORMAT) \
+            or not isinstance(b.get("state"), dict):
         bad("err.backup_format")
     if not all(k in b["state"] for k in ("routing", "upstreams", "lists", "settings")):
         bad("err.backup_format")
@@ -574,8 +630,15 @@ def restore_backup(req):
         sc, srv_files = clean_server_files(srv, t.kind)
 
     restarted = False
+    share_groups = backup_sharing_groups(new)
+    def restore(st):
+        overlapping = sorted(share_groups & st.get("panel_accounts", {}).keys())
+        if overlapping and body.get("confirmed_sharing_groups") != overlapping:
+            bad("err.backup_sharing_groups_changed", 409)
+        restore_state(st, new, keep_live_group_pauses=sc is None)
+
     with engine.lock:
-        store.mutate(lambda st: restore_state(st, new, keep_live_group_pauses=sc is None))
+        store.mutate(restore)
         engine.traffic.replace(b.get("traffic") or {})
         if sc is not None:
             cur = engine.srv.load(t)[0] if t.read_file(t.conf_path) else None

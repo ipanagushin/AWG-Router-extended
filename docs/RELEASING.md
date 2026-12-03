@@ -61,6 +61,8 @@ sudo env AWGR_REPO=ipanagushin/AWG-Router-extended AWGR_BRANCH=main awg-router u
 
 The normal installer updates only the panel. Keep the recovery image and pre-update configuration available. Use a previous build of Extended to roll back an Extended installation. An upstream panel does not understand the fork's group and exit policy fields.
 
+Backups with shared exits, shared pins or a pending grace period after revocation use a separate format. Restore them with a build that supports exit sharing. Before rolling back, check the current exit restrictions against the snapshot you intend to use. If a once-public exit was restricted after the snapshot, preserve that restriction in the older build or keep the exit disabled during rollback. Check both new connections and existing pins before enabling traffic.
+
 <a id="ru"></a>
 
 ## Канал релизов
@@ -119,3 +121,5 @@ sudo env AWGR_REPO=ipanagushin/AWG-Router-extended AWGR_BRANCH=main awg-router u
 ```
 
 Обычное обновление заменяет только панель. Сохраните прежний образ и конфигурацию для возврата. Для отката установки Extended используйте предыдущую сборку Extended и сохранённую копию. Схема оригинальной панели не поддерживает данные групп и политики выходов форка.
+
+Копии с общими выходами, закреплениями на них или действующим сроком после отзыва используют отдельный формат. Восстанавливайте их сборкой с поддержкой общего доступа. Перед откатом сверьте текущие ограничения выходов со снимком. Если после создания снимка публичный выход закрыли, сохраните ограничение в старой версии или отключите выход на время отката. Перед включением трафика проверьте новые соединения и сохранённые закрепления.

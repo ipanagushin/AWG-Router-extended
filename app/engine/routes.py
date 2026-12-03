@@ -66,7 +66,7 @@ class RoutesMixin:
         """Политика в терминах настроек (до резолва), с учётом настроек клиента."""
         g = st["routing"]
         cp = st["clients"].get(pk or "", {})
-        if fixed := cp.get("fixed_exit"):
+        if fixed := Store.fixed_exit(cp):
             automatic = cp.get("fixed_fallback") == "auto" and not self._fixed_exit_available(
                 st, fixed, pk, prefer_stable=True)
             return {"rules": [], "group": True if automatic else None, "default": "up:" + fixed, "custom": True,
@@ -282,7 +282,8 @@ class RoutesMixin:
                 continue
             quota = min(1, self.traffic.out_used(uid) / u["quota"]) if u.get("quota") else 0
             members.append({**self._member(st, u), "owner": u.get("owner"), "quality": quality, "quota_used": quota,
-                            "preference": u.get("group_preference")})
+                            "preference": u.get("group_preference"),
+                            "shared_groups": Store.full_exit_groups(u) - {u.get("owner")}})
         return members
 
     def _group_exit_available(self, st: dict, u: dict, skip) -> bool:
@@ -351,6 +352,9 @@ class RoutesMixin:
         quality = self.health.get(uid, {}).get("group_quality", "stable")
         if not (u is not None and uid in self.rt and quality in balance.USABLE_QUALITY
                 and self.resolve_client("up:" + uid, st, pk) == u["num"]):
+            return False
+        if st["clients"].get(pk, {}).get("shared_fixed_exit") and (
+                st.get("client_owners", {}).get(pk) not in Store.full_exit_groups(u)):
             return False
         if quality != "lossy" or not prefer_stable or self.node_health.get("hold"):
             return True

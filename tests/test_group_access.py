@@ -116,6 +116,46 @@ class GroupExitAccessTest(unittest.TestCase):
             self.engine, st, "anna", self.now + self.day - 60)))
         self.assertEqual(self.warning_at(self.day)["reason"], "unavailable")
 
+    def test_revoking_last_granted_exit_does_not_remove_pool_access_before_pause(self):
+        u = {**self.own, "owner": "boris", "shared_groups": ["anna"], "rate_down": 50, "rate_up": 25}
+        self.add_exits(u)
+        self.assertTrue(group_access.can_create(self.engine, self.store.snapshot(), "anna"))
+        self.run_at(0)
+        self.assertIsNone(self.warning_at(0))
+        request = SimpleNamespace(account=None, json=lambda: {
+            "group": "anna", "enabled": False, "expected_revision": None})
+        with (mock.patch.object(exits, "engine", self.engine), mock.patch.object(exits, "store", self.store),
+              mock.patch.object(exits.time, "time", return_value=self.now)):
+            exits.edit_exit_sharing(request, "ua")
+        st = self.store.snapshot()
+        self.assertFalse(group_access.can_create(self.engine, st, "anna"))
+        self.assertEqual(Store.group_default_rates(st)["anna"], {"rate_down": 50, "rate_up": 25})
+        self.assertTrue(Store.pool_allows(st["upstreams"][0], "active", "anna"))
+        self.assertIsNone(self.warning_at(0))
+        self.assertTrue(group_access.warning(st, "anna", self.now, include_revoked_grace=True)["early"])
+        deadline = group_access.REMOVAL_GRACE + self.day * 7
+        self.assertEqual(self.warning_at(deadline - 1)["reason"], "revoked")
+        self.run_at(deadline - 1)
+        self.assertIn("active", self.enabled())
+        self.run_at(deadline)
+        self.assertNotIn("active", self.enabled())
+        self.store.mutate(lambda st: st["upstreams"][0].update(shared_groups=["anna"]))
+        self.run_at(deadline + 1)
+        self.assertIn("active", self.enabled())
+        self.assertNotIn("manual", self.enabled())
+        self.assertNotIn("quota", self.enabled())
+
+    def test_shared_rate_limit_survives_revocation_when_group_can_use_pool(self):
+        u = {**self.own, "owner": "boris", "shared_groups": ["anna"], "rate_down": 50, "rate_up": 25}
+        self.add_exits(u)
+        self.store.mutate(lambda st: st["panel_accounts"]["anna"].update(allow_no_exit=True))
+        request = SimpleNamespace(account=None, json=lambda: {
+            "group": "anna", "enabled": False, "expected_revision": None})
+        with (mock.patch.object(exits, "engine", self.engine), mock.patch.object(exits, "store", self.store)):
+            exits.edit_exit_sharing(request, "ua")
+        self.assertEqual(Store.group_default_rates(self.store.snapshot())["anna"], {"rate_down": 50, "rate_up": 25})
+        self.assertTrue(group_access.can_create(self.engine, self.store.snapshot(), "anna"))
+
     def test_disabled_exit_is_reported_as_disabled(self):
         self.add_exits({**self.own, "enabled": False})
         self.run_at(0)

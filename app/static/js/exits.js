@@ -54,12 +54,10 @@ function poolExitName(u, tip, opened = null) {
 }
 function viewPool() {
   const order = Object.keys(POOL_STATUS_DOTS);
-  const exits = (S.pool || [])
-    .filter((u) => u.scope !== "own")
-    .sort(
-      (a, b) =>
-        order.indexOf(poolDisplayStatus(a)) - order.indexOf(poolDisplayStatus(b)) || a.name.localeCompare(b.name, LANG)
-    );
+  const exits = [...(S.pool || [])].sort(
+    (a, b) =>
+      order.indexOf(poolDisplayStatus(a)) - order.indexOf(poolDisplayStatus(b)) || a.name.localeCompare(b.name, LANG)
+  );
   const active = S.pool_active_clients;
   const activeLabel = esc(t("pool.active_clients"));
   const rows = exits
@@ -73,7 +71,8 @@ function viewPool() {
     })
     .join("");
   return `<section class="section">
-    <div class="section-head"><h2>${esc(t("pool.title"))}</h2>
+    <div class="section-head"><div><h2>${esc(t("pool.title"))}</h2>
+      <p class="small muted">${esc(t("sharing.pool_description"))}</p></div>
       ${active != null && exits.length ? `<p class="small"><b>${esc(t("pool.active_total", { n: active }))}</b></p>` : ""}</div>
     ${rows && S.acct?.state === "off" ? `<div class="notice warn">${esc(t("ex.acct_unavailable"))}</div>` : ""}
     ${
@@ -84,7 +83,7 @@ function viewPool() {
         <th title="${esc(t("pool.active_hint"))}">${activeLabel}</th>
         <th>${esc(t("pool.load"))}</th><th>${esc(t("ex.rate"))}</th></tr></thead>
       <tbody>${rows}</tbody></table></div>`
-        : `<div class="panel empty">${esc(t("bal.no_exits"))}</div>`
+        : `<p class="small muted">${esc(t("sharing.no_pool_exits"))}</p>`
     }
     ${active != null && rows ? `<p class="small muted">${esc(t("pool.active_hint"))}</p>` : ""}
   </section>`;
@@ -112,7 +111,32 @@ function exitTrafficDetails(u, showSpeed = true) {
     ${showSpeed && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u, false)}</b></div>` : ""}`;
 }
 function viewExitPool() {
-  return viewExits() + (groupAdmin() ? viewPool() : "");
+  if (!groupAdmin()) return viewExits();
+  const owned = viewExits();
+  const shared = viewSharedExits();
+  return (S.upstreams.length ? owned + shared : shared + owned) + viewKeyExits(S.key_exits || []) + viewPool();
+}
+
+function viewSharedExits() {
+  const exits = S.shared_exits || [];
+  if (!exits.length) return "";
+  const rows = exits
+    .map(
+      (u) => `<li class="shared-exit-row"><div class="shared-exit-info">
+      <b><bdi>${esc(u.name)}</bdi></b><small class="muted">${esc(t(u.public ? "sharing.mode_shared" : "sharing.mode_owner"))}${u.automatic ? "" : ` · ${esc(t("sharing.manual_only"))}`}</small></div>
+      <div class="shared-exit-status">${poolStatusHtml(poolDisplayStatus(u))}${u.latency_ms == null ? "" : `<small class="muted">${esc(t("probe.ms", { n: u.latency_ms }))}</small>`}</div></li>`
+    )
+    .join("");
+  return `<section class="section"><div class="section-head"><div><h2>${esc(t("sharing.received"))}</h2>
+    <p class="small muted">${esc(t("sharing.received_description"))}</p></div></div>
+    <ul class="shared-exit-list">${rows}</ul></section>`;
+}
+
+function viewKeyExits(exits) {
+  if (!exits.length) return "";
+  return `<section class="section"><div class="section-head"><div><h2>${esc(t("sharing.key_exits"))}</h2>
+    <p class="small muted">${esc(t("sharing.key_description"))}</p></div></div><ul class="shared-exit-list">
+    ${exits.map((u) => `<li class="shared-exit-row"><bdi>${esc(u.name)}</bdi>${poolStatusHtml(poolDisplayStatus(u))}</li>`).join("")}</ul></section>`;
 }
 
 let exitPreview = null;
@@ -230,7 +254,7 @@ function viewExits() {
           ${group && accounting && u.enabled && u.over_quota ? `<div class="small warn-text">${esc(t("st.quota"))}</div>` : ""}
           ${handshake ? `<div class="exit-health-note small muted">${esc(handshake)}</div>` : ""}
         </div>
-        ${!group && u.pool_access ? `<div class="small muted">${esc(t("pool.scope_" + u.pool_access.scope))}</div>` : ""}
+        ${u.sharing ? `<div class="exit-sharing-label small muted">${esc(t("sharing.mode_" + (u.sharing.mode || "shared")))}${u.sharing.pending ? ` · <span role="status">${esc(t("sharing.pending"))}</span>` : ""}</div>` : !group && u.pool_access ? `<div class="small muted">${esc(t("pool.scope_" + u.pool_access.scope))}</div>` : ""}
         ${!group && u.owner && u.group_preference !== "normal" ? `<div class="small muted">${esc(t("pool.preference"))} · ${esc(t("pool.pref_" + u.group_preference))}</div>` : ""}
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
         <div class="kv">
@@ -260,6 +284,7 @@ function viewExits() {
         <div class="actions">
           <button class="btn sm" data-icon="probe" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>
           <button class="btn sm" data-icon="edit" data-edit="${u.id}">${esc(t("btn.edit"))}</button>
+          ${u.sharing ? `<button class="btn sm" data-share-exit="${u.id}">${esc(t("sharing.manage"))}${u.sharing.groups.length ? ` <span class="exit-share-count">${esc(fmtNum(u.sharing.groups.length))}</span>` : ""}</button>` : ""}
           ${u.owner && !u.primary ? `<button class="btn sm" data-icon="primary" data-primary="${u.id}" title="${esc(t("acc.primary_hint"))}">${esc(t("acc.make_primary"))}</button>` : ""}
           <button class="btn sm danger" data-icon="delete" data-del="${u.id}" aria-label="${esc(t("btn.delete"))}" title="${esc(t("btn.delete"))}"><span>${esc(t("btn.delete"))}</span></button>
           <span class="probe-res" data-probe-res="up:${u.id}">${probeHtml("up:" + u.id)}</span>
@@ -294,7 +319,7 @@ function viewExits() {
       <button class="btn primary" id="add-up">${esc(t("ov.add_exit"))}</button>
     </div>
     ${off}${shapingNotice()}
-    ${cards ? (group ? `<div class="panel owned-exit-list">${cards}</div>` : cards) : `<div class="panel empty"><p>${esc(t("ex.empty"))}</p><p class="small">${esc(t("ex.empty_hint"))}</p></div>`}
+    ${cards ? (group ? `<div class="panel owned-exit-list">${cards}</div>` : cards) : group ? `<p class="small muted">${esc(t("sharing.no_owned"))}</p>` : `<div class="panel empty"><p>${esc(t("ex.empty"))}</p><p class="small">${esc(t("ex.empty_hint"))}</p></div>`}
     ${direct}
   </section>`;
 }
@@ -313,6 +338,7 @@ bind.exits = () => {
   const add = () => editUpstream(null);
   $("#add-up").onclick = add;
   $$("[data-edit]").forEach((b) => (b.onclick = () => editUpstream(b.dataset.edit)));
+  $$("[data-share-exit]").forEach((b) => (b.onclick = () => openExitSharing(upstreamById(b.dataset.shareExit))));
   $$("[data-primary]").forEach(
     (b) =>
       (b.onclick = async () => {
@@ -356,6 +382,181 @@ bind.exits = () => {
   $$("[data-del]").forEach((b) => (b.onclick = () => deleteUpstream(upstreamById(b.dataset.del))));
 };
 
+async function openExitSharing(u) {
+  if (!u?.sharing) return;
+  openModal(
+    t("sharing.title", { name: u.name }),
+    `<div id="exit-share-content" class="exit-share" aria-busy="true"></div><p id="exit-share-feedback" class="small" role="status" hidden></p>`,
+    `<button class="btn" data-close>${esc(t("btn.close"))}</button>`
+  );
+  const root = $("#exit-share-content");
+  const feedback = $("#exit-share-feedback");
+  const endpoint = `upstreams/${encodeURIComponent(u.id)}/sharing`;
+  const isOpen = () => root.isConnected && root.closest("dialog").open;
+  let sharing = u.sharing;
+  let confirmed = null;
+  let login = "";
+  let ready = false;
+
+  function message(text, error = false) {
+    feedback.hidden = !text;
+    feedback.classList.toggle("err", error);
+    feedback.textContent = text;
+  }
+
+  function watchApply(revision, attempts = 8) {
+    if (!attempts) return;
+    setTimeout(async () => {
+      if (!isOpen() || sharing.revision !== revision || feedback.textContent !== t("sharing.saved_pending")) return;
+      try {
+        const current = await api("GET", endpoint);
+        if (
+          !isOpen() ||
+          current.revision !== revision ||
+          sharing.revision !== revision ||
+          feedback.textContent !== t("sharing.saved_pending")
+        )
+          return;
+        if (current.pending) watchApply(revision, attempts - 1);
+        else message(t("sharing.saved"));
+      } catch (e) {
+        if (!(e instanceof AuthError)) watchApply(revision, attempts - 1);
+      }
+    }, 850);
+  }
+
+  function render() {
+    const mode = sharing.mode || "shared";
+    const modeHint =
+      mode === "shared" ? "sharing.pool_stays" : mode === "owner" ? "sharing.owner_hint" : "err.exit_share_selected";
+    root.setAttribute("aria-busy", String(!ready));
+    root.innerHTML = `<section class="exit-share-mode">
+      <div><span class="small muted">${esc(t("sharing.mode_label"))}</span><strong>${esc(t("sharing.mode_" + mode))}</strong></div>
+      <p class="small muted">${esc(t(modeHint))}</p>
+      ${mode === "selected" && !groupAdmin() ? `<button type="button" class="btn sm" data-share-edit>${esc(t("btn.edit"))}</button>` : ""}
+    </section>
+    ${
+      mode === "selected"
+        ? ""
+        : `<form id="exit-share-form" class="exit-share-form">
+      <label class="field"><span>${esc(t("sharing.login"))}</span>
+        <input id="exit-share-group" type="text" value="${esc(login)}" required minlength="2" maxlength="32" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false" ${ready ? "" : "disabled"}></label>
+      <button class="btn primary" type="submit" ${ready ? "" : "disabled"}>${esc(t("sharing.grant"))}</button>
+      <p class="small muted">${esc(t("sharing.hint"))}</p>
+    </form>`
+    }
+    <section class="exit-share-members"><h3>${esc(t("sharing.members"))}</h3>
+      ${
+        sharing.groups.length
+          ? `<ul class="exit-share-list">${sharing.groups
+              .map(
+                (group) => `<li class="exit-share-member"><bdi dir="ltr">${esc(group)}</bdi>
+        <button type="button" class="btn sm" data-revoke-group="${esc(group)}" ${ready && group !== confirmed ? "" : "disabled"}>${esc(t("sharing.revoke"))}</button></li>`
+              )
+              .join("")}</ul>`
+          : `<p class="small muted">${esc(t("sharing.no_groups"))}</p>`
+      }
+    </section>
+    ${confirmed ? shareRevokePanel(confirmed, mode, sharing.impacts[confirmed]) : ""}`;
+  }
+
+  const change = async (group, enabled) => {
+    const inputs = $$("button, input", root).filter((el) => !el.disabled);
+    inputs.forEach((el) => (el.disabled = true));
+    message("");
+    try {
+      const result = await api("PUT", endpoint, {
+        group,
+        enabled,
+        expected_revision: sharing.revision,
+        ...(!enabled ? { expected_impact: sharing.impacts[group] } : {})
+      });
+      if (!isOpen()) return;
+      sharing = result.sharing;
+      confirmed = null;
+      login = "";
+      render();
+      $("#exit-share-group", root)?.focus();
+      message(t(sharing.pending ? "sharing.saved_pending" : "sharing.saved"));
+      if (sharing.pending) watchApply(sharing.revision);
+      void refresh();
+    } catch (e) {
+      if (e instanceof AuthError || !isOpen()) return;
+      if (["err.exit_shares_changed", "err.exit_share_impact_changed", "err.exit_share_selected"].includes(e.key)) {
+        try {
+          sharing = await api("GET", endpoint);
+          if (!isOpen()) return;
+          if (!sharing.groups.includes(confirmed)) confirmed = null;
+          render();
+        } catch (loading) {
+          if (!(loading instanceof AuthError) && isOpen()) message(loading.message, true);
+          return;
+        }
+      }
+      message(e.message, true);
+    } finally {
+      inputs.forEach((el) => (el.disabled = false));
+    }
+  };
+  root.addEventListener("input", (event) => {
+    if (event.target.id === "exit-share-group") login = event.target.value;
+  });
+  root.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const group = login.trim();
+    if (sharing.groups.includes(group)) {
+      message(t("sharing.already_granted"), true);
+      return;
+    }
+    if (!$("#exit-share-form button", root).disabled) void change(group, true);
+  });
+  root.addEventListener("click", async (event) => {
+    const button = event.target.closest("button");
+    if (!button || button.disabled) return;
+    if (button.hasAttribute("data-share-edit")) {
+      closeModal();
+      await editUpstream(u.id);
+      $("#u-pool-scope")?.focus();
+    } else if (button.dataset.revokeGroup) {
+      confirmed = button.dataset.revokeGroup;
+      render();
+      $("[data-share-cancel]", root).focus();
+      message("");
+    } else if (button.hasAttribute("data-share-cancel")) {
+      const previous = confirmed;
+      confirmed = null;
+      render();
+      $$("[data-revoke-group]", root)
+        .find((el) => el.dataset.revokeGroup === previous)
+        ?.focus();
+    } else if (button.hasAttribute("data-share-confirm")) {
+      void change(confirmed, false);
+    }
+  });
+
+  render();
+  try {
+    sharing = await api("GET", endpoint);
+    if (!isOpen()) return;
+    ready = true;
+    render();
+  } catch (e) {
+    if (!(e instanceof AuthError) && isOpen()) message(e.message, true);
+  }
+}
+
+function shareRevokePanel(group, mode, impact) {
+  const details = [t(mode === "shared" ? "sharing.revoke_pool" : "sharing.revoke_closed")];
+  if (impact.auto) details.push(t("sharing.impact_auto", { n: impact.auto }));
+  if (impact.block) details.push(t("sharing.impact_block", { n: impact.block }));
+  if (impact.last) details.push(t("sharing.impact_last"));
+  return `<section class="exit-share-confirm" aria-labelledby="exit-share-confirm-title">
+    <h3 id="exit-share-confirm-title">${esc(t("sharing.confirm_title", { group }))}</h3>
+    <ul>${details.map((detail) => `<li>${esc(detail)}</li>`).join("")}</ul>
+    <div class="actions"><button type="button" class="btn sm" data-share-cancel>${esc(t("btn.cancel"))}</button>
+      <button type="button" class="btn sm danger" data-share-confirm>${esc(t("sharing.revoke"))}</button></div></section>`;
+}
+
 /** удаление выхода: если он где-то используется — выбрать, что встанет на его место */
 async function deleteUpstream(u) {
   let info;
@@ -366,10 +567,12 @@ async function deleteUpstream(u) {
     return;
   }
   const expected = info.pins.map((c) => c.key);
+  const expectedSharing = { expected_pins: expected, expected_share_revision: info.share_revision };
+  const sharingImpact = info.shared_count ? t("sharing.delete_impact", { n: info.shared_count }) : "";
   if (!info.refs.length && !info.pins.length) {
-    if (!confirm(t("ex.delete_confirm", { name: u.name }))) return;
+    if (!confirm([t("ex.delete_confirm", { name: u.name }), sharingImpact].filter(Boolean).join("\n"))) return;
     try {
-      await api("DELETE", "upstreams/" + u.id, { expected_pins: expected });
+      await api("DELETE", "upstreams/" + u.id, expectedSharing);
       toast(t("toast.exit_deleted"));
       refresh();
     } catch (err) {
@@ -388,6 +591,7 @@ async function deleteUpstream(u) {
   openModal(
     t("ex.delete_title", { name: u.name }),
     `
+    ${sharingImpact ? `<p>${esc(sharingImpact)}</p>` : ""}
     ${
       info.refs.length
         ? `<p style="margin-top:0">${esc(t("ex.delete_used"))}</p>
@@ -415,7 +619,7 @@ async function deleteUpstream(u) {
       replacement = $("#del-repl"),
       button = $("#del-go");
     if (pin && !pin.reportValidity()) return;
-    const body = { expected_pins: expected };
+    const body = { ...expectedSharing };
     if (pin) body.replace_fixed = pin.value === "auto" ? null : pin.value;
     if (replacement) body.replace = replacement.value;
     button.disabled = true;
@@ -478,14 +682,15 @@ function socksBuild(f) {
 function poolAccessFields(u) {
   const access = u?.pool_access;
   const picked = new Set(access?.clients || []);
+  const hasGroups = Boolean(u?.sharing?.groups.length);
   return `<label class="field"><span>${esc(t("pool.access"))}</span>
     <select id="u-pool-scope" data-field="pool_access">${["shared", "owner", "selected"]
       .map(
         (scope) =>
-          `<option value="${scope}" ${scope === (access?.scope || "shared") ? "selected" : ""}>${esc(t("pool.scope_" + scope))}</option>`
+          `<option value="${scope}" ${scope === (access?.scope || "shared") ? "selected" : ""} ${scope === "selected" && hasGroups ? "disabled" : ""}>${esc(t("pool.scope_" + scope))}</option>`
       )
-      .join("")}</select></label>
-    <details id="u-pool-clients" ${access ? "open" : "hidden"}><summary>${esc(t("pool.scope_selected"))}</summary>
+      .join("")}</select>${hasGroups ? `<span class="hint">${esc(t("err.exit_unshare_first"))}</span>` : ""}</label>
+    <details id="u-pool-clients" ${access ? "open" : "hidden"}><summary>${esc(t(access?.scope === "selected" ? "sharing.selected_clients" : "sharing.key_exceptions"))}</summary>
       <div class="check-cols pool-client-list">${S.clients
         .map(
           (c) => `<label class="check">
@@ -693,6 +898,9 @@ async function editUpstream(id) {
       const list = $("#u-pool-clients");
       list.hidden = scope.value === "shared";
       list.open = !list.hidden;
+      $("summary", list).textContent = t(
+        scope.value === "selected" ? "sharing.selected_clients" : "sharing.key_exceptions"
+      );
     };
   draw();
   $("#u-save").onclick = async () => {

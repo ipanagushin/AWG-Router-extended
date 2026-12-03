@@ -7,20 +7,26 @@
 Туннель AWG заменён veth — для маршрутизации разницы нет.
 Запуск: PYTHONPATH=<pyroute2>:. python3 tests/netns_e2e.py
 """
+import copy
 import http.client
 import json
 import os
+import select
 import socket
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from types import SimpleNamespace
 
 from pyroute2 import IPRoute, NetNS, netns
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
-from app import config, nftgen, web  # noqa: E402
+from app import balance, config, nftgen, web  # noqa: E402
+from app.engine.routes import RoutesMixin  # noqa: E402
+from app.store import DEFAULT_STATE, Store  # noqa: E402
 
 NS = ["cli", "amz", "inet", "up1"]
 TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "metadata": "169.254.169.254"}
@@ -38,6 +44,41 @@ try:
     s.connect((sys.argv[1],80)); print(s.recv(100).decode())
 except OSError as e: print("FAIL", type(e).__name__, e.errno)
 """
+STREAM_SERVER = """
+import socket
+with socket.create_server(('0.0.0.0', 8080), reuse_port=False) as listener:
+    print('ready', flush=True)
+    peer, _ = listener.accept()
+    with peer:
+        while data := peer.recv(1):
+            peer.sendall(data)
+"""
+STREAM_CLIENT = """
+import socket, sys
+with socket.create_connection((sys.argv[1], 8080), timeout=1, source_address=('10.8.1.2', 0)) as conn:
+    while sys.stdin.buffer.read(1):
+        try:
+            conn.sendall(b'x')
+            print('ok' if conn.recv(1) == b'x' else 'blocked', flush=True)
+        except OSError:
+            print('blocked', flush=True)
+"""
+
+
+@contextmanager
+def stream_peer(ns, script, *args):
+    with subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--", sys.executable, "-c", script, *args],
+                          stdin=subprocess.PIPE, stdout=subprocess.PIPE) as proc:
+        try:
+            yield proc
+        finally:
+            if proc.poll() is None:
+                proc.kill()
+
+
+def stream_reply(proc):
+    ready, _, _ = select.select([proc.stdout], [], [], 4)
+    return proc.stdout.readline().strip() if ready else b""
 
 
 def sh(ns, *cmd, **kw):
@@ -200,6 +241,64 @@ def panel_ipv4_only():
         srv.server_close()
 
 
+def shared_exit_routes():
+    with NetNS("cli") as ip:
+        for addr in ("10.8.1.4", "10.8.1.5"):
+            ip.addr("add", index=ip.link_lookup(ifname="c0")[0], address=addr, prefixlen=24)
+    rt = RoutesMixin()
+    rt.balancer, rt.group_balancer = balance.Balancer(), balance.GroupBalancer()
+    rt.bal_nums, rt.rbal_nums, rt._sniff_slots = set(), set(), {}
+    rt.over_quota = lambda _: False
+    rt.labels_on = lambda: False
+    rt.parsed = lambda _: SimpleNamespace(address="10.8.1.3", mtu=1280, kind="awg")
+    rt.rt = {"u1": object()}
+    rt.health = {"u1": {"healthy": True}}
+    rt.clients = [{"public_key": group, "ip": ip} for group, ip in
+                  (("anna", "10.8.1.4"), ("boris", "10.8.1.2"), ("vera", "10.8.1.5"))]
+    st = copy.deepcopy(DEFAULT_STATE)
+    u = {"id": "u1", "num": 1, "name": "Shared", "owner": "anna", "verified": True, "shared_groups": ["boris"]}
+    st["upstreams"] = [u]
+    st["client_owners"] = {peer["public_key"]: peer["public_key"] for peer in rt.clients}
+    st["clients"] = {"boris": {**Store.pin_fields("u1", shared=True), "fixed_fallback": "block"}}
+
+    def apply():
+        rt._assign_groups(st)
+        nft("amz", rt.build_ruleset(SimpleNamespace(iface="awg0"), st))
+
+    apply()
+    checks = [expect("предоставленный выход доступен закреплённому клиенту", "foreign", "UP1"),
+              expect("публичный выход доступен через пул", "foreign", "UP1", src="10.8.1.5")]
+    u["pool_access"] = {"scope": "owner", "clients": []}
+    apply()
+    checks += [expect("закрытие пула сохраняет доступ получателя", "foreign", "UP1"),
+               expect("закрытие пула убирает маршрут гостя", "foreign", "FAIL", src="10.8.1.5")]
+    u["shared_groups"].clear()
+    st["clients"]["boris"]["fixed_fallback"] = "auto"
+    apply()
+    checks += [expect("отзыв закрытого выхода убирает маршрут получателя", "foreign", "FAIL"),
+               expect("отзыв сохраняет выход владельца", "foreign", "UP1", src="10.8.1.4")]
+    u.pop("pool_access")
+    st["clients"]["boris"]["fixed_fallback"] = "block"
+    apply()
+    checks += [expect("отозванное закрепление блокирует трафик при публичном выходе", "foreign", "FAIL")]
+    u["shared_groups"].append("boris")
+    apply()
+    with stream_peer("up1", STREAM_SERVER) as server:
+        assert stream_reply(server) == b"ready", "stream server did not start"
+        with stream_peer("cli", STREAM_CLIENT, TARGETS["foreign"]) as client:
+            client.stdin.write(b"x")
+            client.stdin.flush()
+            checks += [check("закреплённый клиент открыл TCP-соединение", stream_reply(client) == b"ok")]
+            u["shared_groups"].clear()
+            apply()
+            client.stdin.write(b"x")
+            client.stdin.flush()
+            checks += [check("отзыв останавливает уже открытое TCP-соединение", stream_reply(client) == b"blocked")]
+    st["clients"]["boris"]["fixed_fallback"] = "auto"
+    apply()
+    return checks + [expect("автовыбор после отзыва использует публичный пул", "foreign", "UP1")]
+
+
 def main():
     results = panel_ipv4_only()
     procs = setup()
@@ -263,6 +362,7 @@ def main():
         assert sh("amz", "nft", "delete", "table", "ip", "ts").returncode == 0
         panel_apply({"rules": [], "default": 1}, {})
         results += [expect("без правил: RU тоже через выход", "russian", "UP1")]
+        results += shared_exit_routes()
         # туннель исчез (упал amneziawg-go): маршрут по таблице → unreachable, утечки нет
         panel_apply(g, {})
         with NetNS("amz") as ip:

@@ -67,6 +67,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._sniff_slots: dict[tuple, int] = {}  # номера меток sniproxy.py у политик (nftgen.sniff_marks)
         self.ruleset: str = ""
         self.last_apply: float | None = None
+        self.applied_exit_shares: dict[str, str] = {}
         self.last_error: str | None = None
         self.last_reconcile: float | None = None
         self.events: list[dict] = []
@@ -666,16 +667,24 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self._prepare_group_balance(st)
                 except Exception:  # noqa: BLE001
                     log.exception("group balance journal preparation")
+            shares = {u["id"]: u["share_revision"] for u in st["upstreams"] if u.get("share_revision")}
+            sharing_ready = True
             try:
                 sniff = self._sync_sni(t, st)
             except Exception as e:  # noqa: BLE001
                 log.exception("sniproxy")
+                if shares != self.applied_exit_shares:
+                    sharing_ready = False
+                    self._stop_sni()
                 self.sni_state = {"state": "error", "error": msg_of(e)}
                 sniff = None        # правила по доменам не действуют, по адресам — как обычно
             try:
                 self._sync_dns(t, st)
             except Exception as e:  # noqa: BLE001
                 log.exception("dnsproxy")
+                if shares != self.applied_exit_shares:
+                    sharing_ready = False
+                    self._stop_dns()
                 self.dns_state = {"state": "error", "error": msg_of(e)}
 
             if self._quic_key != t.key:              # другое ядро (новая цель) — проверить заново
@@ -736,6 +745,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                         self.dns.proc.send_signal(signal.SIGUSR1)
                     except OSError:
                         pass
+            if sharing_ready:
+                self.applied_exit_shares = shares
             self._finish_group_balance("applied")
             self._save_hold(t, st)
             self._sync_rules(t)

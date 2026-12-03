@@ -23,16 +23,21 @@ def days(st: dict) -> int:
     return value if type(value) is int and 1 <= value <= MAX_DAYS else DEFAULT_DAYS
 
 
-def can_create(engine, st: dict, owner: str) -> bool:
-    return Store.can_add_client(st, owner, lambda u: engine._group_exit_available(st, u, ()))
+def can_create(engine, st: dict, owner: str, *, excluding: str | None = None) -> bool:
+    # Excluding an exit from automatic balancing does not prevent clients from pinning to it.
+    return Store.can_add_client(st, owner, lambda u: u["id"] != excluding and engine._group_exit_available(st, u, ()))
 
 
-def warning(st: dict, owner: str | None, now: float) -> dict | None:
+def warning(st: dict, owner: str | None, now: float, *, include_revoked_grace: bool = False) -> dict | None:
     outage = st.get("group_exit_outages", {}).get(owner)
-    if not outage or exempt(st, owner) or now < outage["warn_at"]:
+    if not outage or exempt(st, owner):
+        return None
+    early = now < outage["warn_at"]
+    if early and not (include_revoked_grace and outage["reason"] == "revoked"):
         return None
     deadline = outage["warn_at"] + days(st) * DAY
-    return {"deadline": deadline, "reason": outage["reason"], "suspended": now >= deadline}
+    return {"deadline": deadline, "reason": outage["reason"], "suspended": now >= deadline,
+            **({"early": True} if early else {})}
 
 
 def suspended(st: dict, owner: str | None, now: float) -> bool:
@@ -46,14 +51,14 @@ def warnings(st: dict, now: float) -> list[dict]:
     return sorted(rows, key=lambda row: (row["deadline"], row["username"]))
 
 
-def removed(engine, st: dict, owner: str, now: float) -> None:
+def removed(engine, st: dict, owner: str, now: float, *, reason: str = "removed") -> None:
     if owner not in st.get("panel_accounts", {}) or owner not in st.get("client_owners", {}).values() \
             or can_create(engine, st, owner):
         return
     outages = st.setdefault("group_exit_outages", {})
     warn_at = int(now) + REMOVAL_GRACE
     if owner not in outages or warn_at < outages[owner]["warn_at"]:
-        outages[owner] = {"warn_at": warn_at, "reason": "removed"}
+        outages[owner] = {"warn_at": warn_at, "reason": reason}
 
 
 def _client_limit(engine, pk: str, limit: dict, now: float) -> dict:
@@ -80,20 +85,15 @@ def reconcile(engine, now: float | None = None) -> None:
     owners = st.get("client_owners", {})
     groups = {owners.get(client["public_key"]) for client in engine.clients} & accounts.keys()
     restored = {owner for owner in groups if exempt(st, owner)}
-    configured, enabled = set(), set()
+    configured, enabled, checking = set(), set(), set()
     for u in st["upstreams"]:
-        owner = u.get("owner")
-        if owner in groups:
-            configured.add(owner)
-            if u.get("enabled", True):
-                enabled.add(owner)
-                if owner not in restored and engine._group_exit_available(st, u, ()):
-                    restored.add(owner)
-
-    checking = set()
-    for u in st["upstreams"]:
-        owner = u.get("owner")
-        if owner not in enabled or owner in restored or not u.get("enabled", True):
+        related = groups & Store.full_exit_groups(u)
+        configured.update(related)
+        if not related or not u.get("enabled", True):
+            continue
+        enabled.update(related)
+        if u.get("verified") and engine._group_exit_available(st, u, ()):
+            restored.update(related)
             continue
         h = engine.health.get(u["id"], {})
         awaiting_probe = h.get("group_quality") == "checking"
@@ -101,7 +101,7 @@ def reconcile(engine, now: float | None = None) -> None:
         # дольше прогрева движка. Пока нет результата, приостанавливать группу нельзя.
         if (awaiting_probe and u.get("verified") and h.get("healthy")) or (
                 now < engine.group_access_ready_at and (not h or h.get("state") == "connecting" or awaiting_probe)):
-            checking.add(owner)
+            checking.update(related)
 
     old = st.get("group_exit_outages", {})
     outages = {owner: old[owner] for owner in groups - restored if owner in old}
