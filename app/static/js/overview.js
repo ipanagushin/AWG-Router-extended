@@ -816,7 +816,7 @@ const qualitySignalStates = [
 ];
 
 function qualityIntervalSummary(slot, date, range, total) {
-  if (!slot) return `<strong>${esc(t("quality.timeline_current"))}</strong>`;
+  if (!slot) return esc(t("quality.timeline_current"));
   const state = Math.max(0, slot.overall.findLastIndex(Boolean));
   const coverage =
     total > 1 && state
@@ -840,20 +840,24 @@ function qualityTimeline(row) {
           ],
           qualityTimelinePeriod
         )}
-        <button type="button" class="btn sm" data-quality-live aria-pressed="true">${esc(t("quality.timeline_live"))}</button>
+        <div class="seg quality-heatmap-nav">
+          <button type="button" data-cell-nav="-1" aria-label="${esc(t("quality.timeline_previous"))}" disabled></button>
+          <button type="button" data-cell-nav="1" aria-label="${esc(t("quality.timeline_next"))}" disabled></button>
+        </div>
       </div>
     </div>
     <div id="quality-timeline-data" data-quality-exit="${esc(row.id)}"></div>
-    <div class="quality-heatmap-nav">
-      <button type="button" class="btn" data-cell-nav="-1" aria-label="${esc(t("quality.timeline_previous"))}" disabled></button>
-      <div class="quality-interval-summary" aria-live="polite">${qualityIntervalSummary()}</div>
-      <button type="button" class="btn" data-cell-nav="1" aria-label="${esc(t("quality.timeline_next"))}" disabled></button>
+    <div class="quality-timeline-footer">
+      <div class="quality-timeline-detail">
+        <div class="quality-interval-summary" aria-live="polite">${qualityIntervalSummary()}</div>
+        <button type="button" data-quality-live hidden>${esc(t("quality.timeline_live"))}</button>
+      </div>
+      <ul class="quality-timeline-legend">
+        ${qualitySignalStates
+          .map((label, state) => `<li><i data-state="${state}" aria-hidden="true"></i>${esc(t(label))}</li>`)
+          .join("")}
+      </ul>
     </div>
-    <ul class="quality-timeline-legend">
-      ${qualitySignalStates
-        .map((label, state) => `<li><i data-state="${state}" aria-hidden="true"></i>${esc(t(label))}</li>`)
-        .join("")}
-    </ul>
   </section>`;
 }
 
@@ -865,7 +869,7 @@ function showLiveQuality(output) {
   delete card.dataset.historical;
 }
 
-function paintQualityTimeline(output, navigation, live, data, latest, selected) {
+function paintQualityTimeline(output, timeline, data, latest, selected) {
   const { start, step, resolution, intervals, until = Infinity } = data;
   const card = output.closest(".quality-card");
   const observation = $(".quality-observation", card);
@@ -910,8 +914,9 @@ function paintQualityTimeline(output, navigation, live, data, latest, selected) 
     </div>
   </div>`;
   const buttons = $$(".quality-heatmap-column", output);
-  const [previous, next] = $$("[data-cell-nav]", navigation);
-  const summary = $(".quality-interval-summary", navigation);
+  const [previous, next] = $$("[data-cell-nav]", timeline);
+  const summary = $(".quality-interval-summary", timeline);
+  const live = $("[data-quality-live]", timeline);
   const select = (index, inspect, focus = false) => {
     selected = index;
     if (inspect) output.dataset.selectedTime = String(start + index * step);
@@ -920,7 +925,7 @@ function paintQualityTimeline(output, navigation, live, data, latest, selected) 
       button.tabIndex = i === index ? 0 : -1;
       button.setAttribute("aria-pressed", String(inspect && i === index));
     }
-    live.setAttribute("aria-pressed", String(!inspect));
+    live.hidden = !inspect;
     previous.disabled = inspect && index === 0;
     next.disabled = !inspect;
     next.setAttribute(
@@ -952,16 +957,18 @@ function paintQualityTimeline(output, navigation, live, data, latest, selected) 
     }
     if (focus) buttons[index].focus({ preventScroll: true });
   };
-  live.onclick = () => select(selected, false);
+  const returnToLive = () => {
+    select(selected, false);
+    previous.focus({ preventScroll: true });
+  };
+  live.onclick = returnToLive;
   previous.onclick = () => {
     select(card.dataset.historical === "true" ? selected - 1 : latest, true);
     if (previous.disabled) next.focus({ preventScroll: true });
   };
   next.onclick = () => {
-    if (selected === intervals.length - 1) {
-      select(selected, false);
-      live.focus({ preventScroll: true });
-    } else select(selected + 1, true);
+    if (selected === intervals.length - 1) returnToLive();
+    else select(selected + 1, true);
   };
   select(selected, output.dataset.selectedTime !== undefined);
   const columns = $(".quality-heatmap-columns", output);
@@ -983,6 +990,7 @@ async function fillQualityTimeline() {
   if (!output) return;
   const timeline = output.closest(".quality-timeline");
   const navigation = $(".quality-heatmap-nav", timeline);
+  const previousArrow = $("[data-cell-nav='-1']", navigation);
   const live = $("[data-quality-live]", timeline);
   const period = qualityTimelinePeriod;
   const previous = qualityTimelineRequests.get(output);
@@ -994,8 +1002,8 @@ async function fillQualityTimeline() {
   if (!same) {
     delete output.dataset.selectedTime;
     for (const button of $$("[data-cell-nav]", navigation)) button.disabled = true;
-    $(".quality-interval-summary", navigation).innerHTML = qualityIntervalSummary();
-    live.setAttribute("aria-pressed", "true");
+    $(".quality-interval-summary", timeline).innerHTML = qualityIntervalSummary();
+    live.hidden = true;
     showLiveQuality(output);
     output.innerHTML = `<div class="quality-heatmap-empty muted">${esc(t("ls.loading"))}</div>`;
   }
@@ -1012,8 +1020,10 @@ async function fillQualityTimeline() {
       const lastMeasured = data.intervals.findLastIndex(({ overall }) => overall.slice(1).some(Boolean));
       const latest = lastMeasured < 0 ? data.intervals.length - 1 : lastMeasured;
       const focusedCell = output.contains(active);
-      paintQualityTimeline(output, navigation, live, data, latest, retained ? index : latest);
-      if (focusedNav && active.disabled) live.focus({ preventScroll: true });
+      paintQualityTimeline(output, timeline, data, latest, retained ? index : latest);
+      if (focusedNav && active.disabled) {
+        ($("[data-cell-nav]:enabled", navigation) || previousArrow).focus({ preventScroll: true });
+      } else if (active === live && live.hidden) previousArrow.focus({ preventScroll: true });
       else if (focusedCell) $("[data-cell][tabindex='0']", output)?.focus({ preventScroll: true });
       request.signature = signature;
     }
