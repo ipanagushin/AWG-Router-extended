@@ -9,13 +9,16 @@ import time
 
 from .. import (awgconf, balance, checks, config, countries, group_access, hostnet, limits, lists, notify,
                 selfupdate, totp)
+from ..exit_availability import PERIODS as AVAILABILITY_PERIODS
 from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_access, panel_origin, panel_url, store, tls, updates)
+from ..probe import TARGETS as PROBE_TARGETS
 from ..store import Store
-from ..traffic import month_key
+from ..traffic import SPEED_LONG_WINDOW, SPEED_WINDOW, month_key, speed_period_keys
 from ..updates import installed_release
 from . import auth, clients, routing, server, telegram
 from ..engine.common import KERNEL_MIN
+from ..engine.node_health import MAX_AGE as NODE_SAMPLE_MAX_AGE
 
 # -------------------------------------------------------------------- state
 def _upstream_view(st: dict, u: dict, bal_members: set | None = None, bal_counts: dict | None = None) -> dict:
@@ -60,13 +63,19 @@ def _pool_exit_status(st: dict, u: dict, skip) -> str:
     health = engine.health.get(u["id"], {})
     quality = health.get("group_quality")
     if engine._group_exit_available(st, u, skip):
-        return "slow" if quality == "slow" else "available"
+        return quality if quality in ("slow", "lossy") else "available"
     if u.get("enabled", True) and quality != "unreachable" and (
         quality == "checking" or health.get("state") == "connecting"
         or health.get("healthy") and u.get("owner") and not u.get("verified")
     ):
         return "checking"
     return "unavailable"
+
+
+def _pool_visible(u: dict, account: str, keys: set, skip: set) -> bool:
+    access = u.get("pool_access")
+    return u["id"] not in skip and (not access or access["scope"] == "owner" and u.get("owner") == account
+                                    or bool(keys.intersection(access["clients"])))
 
 
 def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
@@ -83,10 +92,7 @@ def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
     rows = []
     for u in st["upstreams"]:
         uid = u["id"]
-        access = u.get("pool_access")
-        if uid in skip or access and not (
-            access["scope"] == "owner" and u.get("owner") == account or keys.intersection(access["clients"])
-        ):
+        if not _pool_visible(u, account, keys, skip):
             continue
         health = engine.health.get(uid, {})
         status = _pool_exit_status(st, u, skip)
@@ -100,8 +106,59 @@ def _pool_overview(st: dict, account: str) -> tuple[list[dict], int | None]:
                      "active_clients": len(active) if accounting else None,
                      "remaining": max(0, quota - engine.traffic.out_used(uid)) if accounting and quota else None,
                      "speed": [round(x) for x in engine.balancer.rate(uid)]
-                     if accounting and status in ("available", "slow") else None})
+                     if accounting and status in ("available", "slow", "lossy") else None,
+                     **({"probe_warning": True} if status in ("available", "checking") and health.get("probe_issues") else {})})
     return rows, len(active_in_pool) if accounting else None
+
+
+def _quality_exits(st: dict, account: str | None) -> list[dict]:
+    if account is None:
+        return st["upstreams"]
+    return [u for u in st["upstreams"] if u.get("owner") == account]
+
+
+def _quality_scope(u: dict, account: str | None) -> str:
+    return "own" if u.get("owner") == account else "pool"
+
+
+def _quality_row(u: dict, account: str | None) -> dict:
+    uid = u["id"]
+    health = engine.health.get(uid, {})
+    target = engine.target
+    if not u.get("enabled", True):
+        status = "disabled"
+    elif target is None or not target.exists:
+        status = "monitor_unavailable"
+    elif health.get("state") in ("down", "error", "stale"):
+        status = "transport_down"
+    elif health.get("group_probe_stale"):
+        status = "checking"
+    else:
+        status = health.get("group_quality") or "checking"
+    measured = status not in ("disabled", "monitor_unavailable")
+    return {"id": uid, "name": u["name"], "scope": _quality_scope(u, account), "status": status,
+            "probe": health.get("path_probe") if measured else None,
+            "udp_enabled": health.get("kind") != "socks5" or bool(u.get("quic")),
+            "probe_running": measured and bool(getattr(engine.rt.get(uid), "group_probe_busy", False)),
+            "issues": (health.get("probe_issues") or []) if measured else [],
+            **({"owner": u.get("owner")} if account is None else {})}
+
+
+def _node_view(target, phase: str | None, account: str | None) -> dict:
+    if phase in ("starting", "server_restart", "engine"):
+        service = "starting"
+    elif phase == "server_down" or target is None or not target.exists:
+        service = "down"
+    else:
+        service = "ok"
+    sample = getattr(engine, "node_health", {})
+    same_target = target is not None and sample.get("target_key") == target.key
+    fresh = same_target and 0 <= time.time() - sample.get("at", 0) <= NODE_SAMPLE_MAX_AGE
+    keys = ("status", "at", "tls", "latency_ms")
+    return {"service": service,
+            "hold": bool(same_target and sample.get("hold") and (fresh or service != "ok")),
+            **({key: sample[key] for key in keys} if fresh else {"status": "checking"}),
+            **({"affected": sample.get("affected", 0)} if fresh and account is None else {})}
 
 
 def _group_journal_row(event: dict, account: str, owners: dict, exits: dict, skipped: set) -> dict | None:
@@ -127,19 +184,13 @@ def _group_journal_row(event: dict, account: str, owners: dict, exits: dict, ski
             row[side + "_scope"] = "own" if u.get("owner") == account else "pool"
     if "from" in own_exits and event.get("source_load_pct") is not None:
         row.update(source_load_pct=event["source_load_pct"], threshold_pct=event.get("threshold_pct"))
+    if "from" in own_exits and event.get("source_loss_pct") is not None:
+        row["source_loss_pct"] = event["source_loss_pct"]
     return row
 
 
 @app.get("/api/balance-history/{page}/{snapshot}", scope="session")
 def balance_history(req, page, snapshot):
-    if not re.fullmatch(r"[1-9][0-9]{0,5}", page) or not re.fullmatch(r"[0-9]{1,13}", snapshot):
-        checks.bad("err.bad_value")
-    page_number = int(page)
-    now = int(time.time() * 1000)
-    anchor = int(snapshot) or now
-    days, per_page = 7, 10
-    if not 0 <= now - anchor <= days * 86_400_000:
-        checks.bad("err.bad_value")
     account = auth.request_account(req)
     if account is not None:
         st = store.snapshot()
@@ -150,7 +201,50 @@ def balance_history(req, page, snapshot):
     def project(event):
         return event if account is None else _group_journal_row(event, account, owners, exits, skipped)
 
-    rows = engine.balance_journal.history(anchor / 1000, days, (page_number - 1) * per_page, per_page + 1, project)
+    return _history_page(engine.balance_journal, page, snapshot, project)
+
+
+@app.get("/api/exit-history/{page}/{snapshot}", scope="session")
+def exit_history(req, page, snapshot):
+    account = auth.request_account(req)
+    visible = {u["id"]: u for u in _quality_exits(store.snapshot(), account)} if account is not None else {}
+    headers = getattr(req, "headers", {})
+    selected = headers.get("X-AWGR-Exit")
+
+    def project(event):
+        if selected and event.get("exit") != selected:
+            return None
+        if account is None:
+            return {k: v for k, v in event.items() if k != "audience"}
+        u = visible.get(event.get("exit"))
+        if u is None or event.get("owner") != account:
+            return None
+        return {**{k: event.get(k) for k in ("at", "signal", "status", "previous", "probe")},
+                "name": u["name"], "scope": _quality_scope(u, account)}
+
+    return _history_page(engine.exit_journal, page, snapshot, project)
+
+
+@app.get("/api/exit-availability/{uid}/{period}", scope="session")
+def exit_availability(req, uid, period):
+    if period not in AVAILABILITY_PERIODS:
+        checks.bad("err.bad_value")
+    account = auth.request_account(req)
+    if not any(u["id"] == uid for u in _quality_exits(store.snapshot(), account)):
+        checks.bad("err.not_found", 404)
+    return engine.exit_availability.view(uid, account, period, time.time())
+
+
+def _history_page(journal, page, snapshot, project):
+    if not re.fullmatch(r"[1-9][0-9]{0,5}", page) or not re.fullmatch(r"[0-9]{1,13}", snapshot):
+        checks.bad("err.bad_value")
+    page_number = int(page)
+    now = int(time.time() * 1000)
+    anchor = int(snapshot) or now
+    days, per_page = 7, 10
+    if not 0 <= now - anchor <= days * 86_400_000:
+        checks.bad("err.bad_value")
+    rows = journal.history(anchor / 1000, days, (page_number - 1) * per_page, per_page + 1, project)
     return {"rows": rows[:per_page], "more": len(rows) > per_page, "snapshot": anchor}
 
 
@@ -193,7 +287,8 @@ def _balance_overview(st: dict, account: str | None, local_day: int | None = Non
                      "guest_today": guest_by_exit.get(uid, 0),
                      "latency_ms": health.get("group_latency_ms") if u.get("enabled", True) else None,
                      "rate_down": u.get("rate_down"), "rate_up": u.get("rate_up"),
-                     "speed": [round(x) for x in engine.balancer.rate(uid)] if accounting and status in ("available", "slow") else None})
+                     "speed": [round(x) for x in engine.balancer.rate(uid)]
+                     if accounting and status in ("available", "slow", "lossy") else None})
     out = {"in_pool": len(own_in_pool) if accounting else None, "exits": rows, **summary}
     if account is not None:
         out["owned_exit_clients"] = {key: len(users) if accounting else None
@@ -231,6 +326,15 @@ def _state_tag(out: dict) -> str:
     return hashlib.sha256(json.dumps(out, default=plain).encode()).hexdigest()[:20]
 
 
+def _period_start(headers, name: str, now: float, limit: int) -> int | None:
+    value = headers.get(name, "") if headers else ""
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}", value):
+        stamp = int(value)
+        if stamp % 60 == 0 and 0 <= now - stamp < limit:
+            return stamp
+    return None
+
+
 @app.get("/api/state", scope="session")
 def get_state(req):
     """Состояние для браузера. Заголовок X-State-Tag с отпечатком прошлого ответа: ничего не изменилось —
@@ -238,13 +342,14 @@ def get_state(req):
     всего состояния)."""
     account = auth.request_account(req)
     headers = getattr(req, "headers", None)
-    value = headers.get("X-AWGR-Day-Start", "") if headers else ""
     now = time.time()
-    local_day = int(value) if isinstance(value, str) and re.fullmatch(r"[0-9]{1,12}", value) else None
-    if local_day is not None and (local_day % 60 or not 0 <= now - local_day < 26 * 3600):
-        local_day = None
-    out = _state_view(account, local_day=local_day) if local_day is not None else (
-        _state_view(account) if account else _state_view())
+    local_day = _period_start(headers, "X-AWGR-Day-Start", now, 26 * 3600)
+    starts = {"speed_peak_day": local_day,
+              "speed_peak_hour": _period_start(headers, "X-AWGR-Hour-Start", now, 3600),
+              "speed_peak": _period_start(headers, "X-AWGR-Month-Start", now, 32 * 86400)}
+    starts = {field: ts for field, ts in starts.items() if ts is not None}
+    options = {"local_day": local_day, "peak_keys": speed_period_keys(now, starts)} if starts else {}
+    out = _state_view(account, **options) if account or options else _state_view()
     last = out["engine"].pop("last_reconcile")
     out["tag"] = _state_tag(out)
     out["engine"]["last_reconcile"] = last
@@ -255,7 +360,8 @@ def get_state(req):
            # скорость клиентов сейчас (список клиентов, 1.23.0): меняется на каждом замере — вне отпечатка
            # Браузер вне вкладки «Клиенты» может отказаться от дополнительного опроса AWG.
            "speeds": {} if headers and headers.get("X-Speeds") == "0" else engine.client_speeds()}
-    vol["speed_chart"] = engine.traffic.speed_chart(account, vol["now"])
+    speed_window = SPEED_LONG_WINDOW if headers and headers.get("X-Speed-Window") == "120" else SPEED_WINDOW
+    vol["speed_chart"] = engine.traffic.speed_chart(account, vol["now"], speed_window)
     cutoff = vol["now"] - 180
     vol["client_online"] = sum(
         1 for c in engine.clients
@@ -271,7 +377,7 @@ def get_state(req):
 
 
 def _client_rows(st: dict, account: str | None, default_rates: dict | None = None,
-                 *, bot_name: str | None = None) -> list[dict]:
+                 *, bot_name: str | None = None, peak_keys: dict | None = None) -> list[dict]:
     # Адрес панели и ссылки — один раз на запрос: share_url() на каждого клиента заново копировал всё
     # состояние (panel_url → snapshot), и ответ на тысячу клиентов со ссылками занимал полторы секунды.
     origin = panel_origin()
@@ -281,8 +387,8 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
     ingress_ips = engine.srv.ingress_ips()
     own_exits = {u["id"] for u in st["upstreams"] if u.get("owner") == account} if account else set()
     exits_by_num = {u["num"]: u for u in st["upstreams"]}
-    exits_by_id = {u["id"]: u for u in st["upstreams"]} if account else {}
-    recent = engine.recent_client_exits if account else {}
+    exits_by_id = {u["id"]: u for u in st["upstreams"]}
+    recent = engine.recent_client_exits
     skipped = set((st["routing"].get("balance") or {}).get("skip") or [])
     rows = []
     for c in engine.clients:
@@ -294,12 +400,13 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
         pol = engine.policy_for(st, pk)
         out = engine.default_out(st, pk, pol)
         effective = engine.resolve_client(out, st, pk)
+        actual = exits_by_num.get(effective)
         host = (st.get("chost") or {}).get(pk)
         row = {
             **c,
             "owner": owner,
             "dns": st.get("client_dns", {}).get(pk, []),
-            "traffic": engine.traffic.view(c["public_key"], history=False),
+            "traffic": engine.traffic.view(pk, history=False, peak_keys=peak_keys),
             "limits": limits.view(st.get("limits", {}).get(pk)),
             "share_url": f"{origin}/s/{share_of[c['public_key']]}" if c["public_key"] in share_of else None,
             "bot_url": f"https://t.me/{bot_name}?start={share_of[c['public_key']]}"
@@ -314,10 +421,14 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
             "fixed_choices": [u["id"] for u in st["upstreams"] if u.get("owner") == account
                               and Store.pool_allows(u, pk, owner)],
         }
+        if actual and (not account or actual["id"] in own_exits or
+                       actual["id"] not in skipped and Store.pool_allows(actual, pk, owner)):
+            issue = engine.health.get(actual["id"], {}).get("group_quality")
+            if issue in ("slow", "lossy", "unreachable"):
+                row["exit_issue"] = issue
         if owner and default_rates and owner in default_rates:
             row["default_rates"] = default_rates[owner]
         if account:
-            actual = exits_by_num.get(effective)
             shared = actual and actual["id"] not in own_exits and Store.pool_allows(actual, pk, owner)
             by_out = row["traffic"].get("by_out", {})
             exit_traffic = []
@@ -353,6 +464,8 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
                        "rules_mode": cp.get("rules_mode", "inherit"),
                        "rules": cp.get("rules") or [], "note": cp.get("note", "")},
             "default": out,
+            "active_exits": [{"name": u["name"]} for uid in recent.get(pk, ()) if (u := exits_by_id.get(uid))]
+                            + ([{"name": None, "direct": True}] if "direct" in recent.get(pk, ()) else []),
             # трафик по своим правилам за месяц — только у клиентов со своими правилами (раздел «Правила клиентов»);
             # остальным окно клиента берёт его отдельным запросом (/api/rule-traffic/…): опрос не должен расти
             **({"rule_traffic": engine.traffic.client_rules(c["public_key"])}
@@ -363,15 +476,18 @@ def _client_rows(st: dict, account: str | None, default_rates: dict | None = Non
     return rows
 
 
-def _state_view(account: str | None = None, *, local_day: int | None = None) -> dict:
+def _state_view(account: str | None = None, *, local_day: int | None = None, peak_keys: dict | None = None) -> dict:
     st = store.snapshot()
     t = engine.target
+    phase = engine.phase()
+    node = _node_view(t, phase, account)
     hosts = {"default": engine.srv.client_host(st), "choices": engine.srv.host_choices(st),
              "domain": st["settings"].get("awg_domain")}
     primary = Store.group_primary_exits(st)
     bot_name = telegram.bot.username()
-    rows = _client_rows(st, account, Store.group_default_rates(st, primary), bot_name=bot_name)
+    rows = _client_rows(st, account, Store.group_default_rates(st, primary), bot_name=bot_name, peak_keys=peak_keys)
     primary_ids = {u["id"] for u in primary.values()}
+    quality = [_quality_row(u, account) for u in _quality_exits(st, account)]
     if account:
         pool, pool_active = _pool_overview(st, account)
         upstreams = []
@@ -384,11 +500,12 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
                 "security": {"totp": bool(st.get("panel_accounts", {}).get(account, {}).get("totp")),
                              "session_hours": auth.SESSION_TTL // 3600},
                 "target": {"exists": t.exists} if t else None,
-                "engine": {"last_reconcile": engine.last_reconcile}, "phase": engine.phase(),
+                "engine": {"last_reconcile": engine.last_reconcile}, "phase": phase, "node_health": node,
                 "clients": rows, "client_total": len(engine.clients), "bot_invites": bool(bot_name), "upstreams": upstreams,
                 "group_traffic": {key: sum(row["traffic"].get(key, 0) for row in rows)
                                   for key in ("total_rx", "total_tx")},
-                "hosts": hosts, "pool": pool, "pool_active_clients": pool_active,
+                "hosts": hosts, "pool": pool, "pool_active_clients": pool_active, "exit_quality": quality,
+                "exit_probe_targets": PROBE_TARGETS,
                 "balance_activity": _balance_overview(st, account, local_day),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
                 "version": installed_release(),
@@ -412,7 +529,8 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
         "target_error": engine.target_error,
         "engine": {"last_apply": engine.last_apply, "last_reconcile": engine.last_reconcile,
                    "last_error": engine.last_error, "ruleset_size": len(engine.ruleset)},
-        "phase": engine.phase(),
+        "phase": phase,
+        "node_health": node,
         "routing": st["routing"],
         "hosts": hosts,
         "global_effective": engine.resolve_client(engine.default_out(st, None), st, None),
@@ -433,6 +551,8 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
                        "group_clients": group_counts.get(u["id"], 0)}
                       for u in st["upstreams"]],
         "balance": {"members": sorted(bal_members), "new": engine.bal_new},
+        "exit_quality": quality,
+        "exit_probe_targets": PROBE_TARGETS,
         "group_balance": {k: group_options.get(k, v) for k, v in balance.GROUP_DEFAULTS.items()},
         "group_balance_ranges": balance.GROUP_RANGES,
         "balance_activity": _balance_overview(st, None, local_day),
@@ -462,9 +582,13 @@ def _state_view(account: str | None = None, *, local_day: int | None = None) -> 
 @app.put("/api/settings")
 def put_settings(req):
     body = req.json()
+    quality = checks.balance_quality(body["balance_quality"]) if "balance_quality" in body else {}
 
     def fn(st):
         s = st["settings"]
+        if quality:
+            routing = st["routing"]
+            routing["balance"] = {**(routing.get("balance") or {}), **quality}
         if "list_update_hours" in body:
             s["list_update_hours"] = checks.list_update_hours(body["list_update_hours"])
         if "group_exit_days" in body:
@@ -496,7 +620,7 @@ def put_settings(req):
             domain_changed = store.mutate(fn)
     else:
         domain_changed = store.mutate(fn)
-    if "shaping" in body or "group_exit_days" in body:
+    if quality or "shaping" in body or "group_exit_days" in body:
         engine.trigger()
     if "awg_domain" in body:
         return {"ok": True, "awg_domain_changed": domain_changed}

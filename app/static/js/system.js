@@ -2,6 +2,29 @@
 "use strict";
 
 /* ================================================================ система */
+function balanceQualitySettings() {
+  const options = S.group_balance || {};
+  return `<section class="section" id="system-balance">
+    <div class="section-head"><h2>${esc(t("pool.settings"))}</h2></div>
+    <form class="panel panel-pad" id="s-balance-quality">
+      <div class="grid2 even">
+        ${Object.entries(S.group_balance_ranges || {})
+          .map(
+            ([key, [min, max]]) =>
+              `<label class="field"><span>${esc(t("pool." + key))}</span>
+            <input type="number" name="${key}" data-field="${key}" min="${min}" max="${max}" step="1" required
+              value="${esc(options[key])}"></label>`
+          )
+          .join("")}
+      </div>
+      <label class="check"><input type="checkbox" name="node_guard" ${options.node_guard !== false ? "checked" : ""}>
+        <span>${esc(t("pool.node_guard"))}</span></label>
+      <p class="hint">${esc(t("pool.node_guard_hint"))}</p>
+      <div class="actions"><button type="submit" class="btn sm primary">${esc(t("btn.save"))}</button></div>
+    </form>
+  </section>`;
+}
+
 function viewSystem() {
   const tg = S.target;
   const P = S.panel || {},
@@ -74,6 +97,7 @@ function viewSystem() {
       </div>
     </section>
   </div>
+  ${balanceQualitySettings()}
   ${viewTelegram()}
   <div class="grid2 pair even">
     <section class="section">
@@ -100,6 +124,31 @@ function viewSystem() {
 bind.system = () => {
   bindLang("lang-sys");
   bindUpdate();
+  const qualityForm = $("#s-balance-quality");
+  const initialQuality = { ...S.group_balance };
+  qualityForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const changes = {};
+    for (const input of $$("input", qualityForm)) {
+      const current = input.type === "checkbox" ? input.checked : input.valueAsNumber;
+      if (current !== initialQuality[input.name]) changes[input.name] = current;
+    }
+    if (!Object.keys(changes).length) return;
+    const button = $("button", qualityForm);
+    button.disabled = true;
+    try {
+      await api("PUT", "settings", { balance_quality: changes });
+      toast(t("toast.settings_saved"));
+      await refreshKeep(button);
+    } catch (error) {
+      if (!(error instanceof AuthError)) {
+        toast(error.message, true);
+        markField(error, qualityForm);
+      }
+    } finally {
+      button.disabled = false;
+    }
+  };
   let onStop = S.settings.on_stop || "keep";
   const seg = () => $$("#s-stop button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === onStop));
   $$("#s-stop button").forEach(

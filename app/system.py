@@ -887,6 +887,7 @@ class DemoTarget(Target):
         self.log: list[str] = []
         self.handshakes: dict[str, float] = {}
         self.accounting_rates: dict | None = None
+        self.probe_samples: dict[str, dict] = {}
         self.born = time.time()
         self._seed()
 

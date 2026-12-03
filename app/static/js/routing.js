@@ -564,7 +564,7 @@ async function panelDnsOn(rules) {
 function routingNow() {
   return {
     default: S.routing.default,
-    balance: { on: balOn(), skip: (S.routing.balance && S.routing.balance.skip) || [], ...S.group_balance },
+    balance: { on: balOn(), skip: (S.routing.balance && S.routing.balance.skip) || [] },
     strict: !!S.routing.strict
   };
 }
@@ -585,7 +585,7 @@ function poolStatus(u) {
   if (quotaSwitched(u)) return t("bal.quota");
   if (quality === "checking") return t("pool.checking");
   if (!u.health?.healthy || quality === "unreachable") return t("bal.down");
-  if (quality === "slow") return t("pool.slow");
+  if (quality === "slow" || quality === "lossy") return t("pool." + quality);
   return t("ex.bal_clients", { n: u.bal_clients + u.group_clients });
 }
 function drawPoolStatus() {
@@ -641,15 +641,7 @@ function viewRouting() {
     <div class="panel panel-pad bal-box" id="g-bal-exits">
       <h3>${esc(t("pool.title"))}</h3><p class="small muted">${esc(t("pool.hint"))}</p>
       ${balBox(rd)}
-      <details><summary>${esc(t("pool.settings"))}</summary><div class="row2" style="margin-top:12px">
-        ${Object.entries(S.group_balance_ranges)
-          .map(
-            ([key, [min, max]]) => `
-          <label class="field"><span>${esc(t("pool." + key))}</span><input type="number" min="${min}" max="${max}" step="1"
-            data-pool-option="${key}" data-field="${key}" value="${rd.balance[key]}"></label>`
-          )
-          .join("")}
-      </div></details>
+      <button type="button" class="btn sm" id="g-quality-settings">${esc(t("pool.settings"))}</button>
     </div>
     ${
       S.lists.some((l) => l.kind === "domains") || rd.strict
@@ -761,13 +753,10 @@ bind.routing = () => {
         upd();
       })
   );
-  $$("[data-pool-option]").forEach(
-    (i) =>
-      (i.oninput = () => {
-        draft.balance[i.dataset.poolOption] = i.valueAsNumber;
-        upd();
-      })
-  );
+  $("#g-quality-settings").onclick = () => {
+    goTab("system");
+    $("#system-balance")?.scrollIntoView({ block: "start" });
+  };
   $("#g-reset").onclick = () => {
     routingDraft = null;
     render();

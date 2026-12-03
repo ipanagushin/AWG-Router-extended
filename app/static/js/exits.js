@@ -17,7 +17,20 @@ function poolLoadHtml(u) {
     ? speed
     : `<b>${esc(numFmt({ style: "percent", maximumFractionDigits: 1 }).format(ratio))}</b> <span class="small muted">${speed}</span>`;
 }
-const POOL_STATUS_DOTS = { available: "ok", slow: "warn", checking: "warn", unavailable: "bad" };
+const POOL_STATUS_DOTS = {
+  available: "ok",
+  attention: "warn",
+  slow: "warn",
+  lossy: "warn",
+  checking: "warn",
+  unavailable: "bad"
+};
+const EXIT_WARNINGS = ["attention", "slow", "lossy"];
+
+function poolDisplayStatus(u) {
+  return ["available", "checking"].includes(u.status) && u.probe_warning ? "attention" : u.status;
+}
+
 function poolStatusHtml(status) {
   return `<span class="state"><span class="dot ${POOL_STATUS_DOTS[status]}"></span>${esc(t("pool." + status))}</span>`;
 }
@@ -33,26 +46,31 @@ function statusDotHtml(kind, label, tip, key, opened) {
     </span>`;
 }
 function poolExitName(u, tip, opened = null) {
-  const status = t("pool." + u.status);
+  const display = poolDisplayStatus(u);
+  const status = t("pool." + display);
   const detail = u.latency_ms == null ? status : `${status} (${t("probe.ms", { n: u.latency_ms })})`;
-  return `<span class="pool-exit-name">${statusDotHtml(POOL_STATUS_DOTS[u.status], detail, tip, u.name, opened)}
+  return `<span class="pool-exit-name">${statusDotHtml(POOL_STATUS_DOTS[display], detail, tip, u.name, opened)}
     ${exitNameHtml(u.name, u.scope)}</span>`;
 }
 function viewPool() {
   const order = Object.keys(POOL_STATUS_DOTS);
-  const exits = [...(S.pool || []).entries()].sort(
-    ([, a], [, b]) => order.indexOf(a.status) - order.indexOf(b.status) || a.name.localeCompare(b.name, LANG)
-  );
-  const opened = $(".pool-status-dot[aria-expanded=true]");
+  const exits = (S.pool || [])
+    .filter((u) => u.scope !== "own")
+    .sort(
+      (a, b) =>
+        order.indexOf(poolDisplayStatus(a)) - order.indexOf(poolDisplayStatus(b)) || a.name.localeCompare(b.name, LANG)
+    );
   const active = S.pool_active_clients;
   const activeLabel = esc(t("pool.active_clients"));
   const rows = exits
-    .map(
-      ([index, u]) => `<tr><td>${poolExitName(u, `pool-status-${index}`, opened)}</td>
+    .map((u) => {
+      const status = poolDisplayStatus(u);
+      return `<tr class="${EXIT_WARNINGS.includes(status) ? "exit-probe-warning" : ""}">
+    <td>${exitNameHtml(u.name, u.scope)}</td><td data-m="sub">${poolStatusHtml(status)}</td>
     <td data-m="sub"><span class="m-label">${activeLabel} · </span>${u.active_clients == null ? "—" : esc(fmtNum(u.active_clients))}</td>
     <td data-m="sub"><span class="m-label">${esc(t("pool.load"))}: </span>${poolLoadHtml(u)}</td>
-    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td></tr>`
-    )
+    <td data-m="sub"><span class="m-label">${esc(t("ex.rate"))}: </span>${rateHtml(u.rate_down, u.rate_up, false) || "—"}</td></tr>`;
+    })
     .join("");
   return `<section class="section">
     <div class="section-head"><h2>${esc(t("pool.title"))}</h2>
@@ -62,6 +80,7 @@ function viewPool() {
       rows
         ? `<div class="panel"><table class="table responsive pool-table">
       <thead><tr><th>${esc(t("ex.name"))}</th>
+        <th>${esc(t("quality.availability"))}</th>
         <th title="${esc(t("pool.active_hint"))}">${activeLabel}</th>
         <th>${esc(t("pool.load"))}</th><th>${esc(t("ex.rate"))}</th></tr></thead>
       <tbody>${rows}</tbody></table></div>`
@@ -92,18 +111,27 @@ function exitTrafficDetails(u, showSpeed = true) {
     <div><span>${esc(t("ex.all_time"))}</span><b>${arrows(u.traffic, "total")}</b></div>
     ${showSpeed && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u, false)}</b></div>` : ""}`;
 }
+function viewExitPool() {
+  return viewExits() + (groupAdmin() ? viewPool() : "");
+}
+
 function viewExits() {
   const group = groupAdmin();
   const accounting = acctOn();
-  const cards = S.upstreams
+  const upstreams = group ? [...S.upstreams].sort((a, b) => Number(b.primary) - Number(a.primary)) : S.upstreams;
+  const cards = upstreams
     .map((u) => {
       const h = u.health || {};
+      const issues = u.enabled ? h.probe_issues || [] : [];
+      const warning =
+        h.healthy &&
+        h.group_quality !== "unreachable" &&
+        (issues.length > 0 || EXIT_WARNINGS.includes(h.group_quality));
       const groupReady = h.healthy && u.verified && !["checking", "unreachable"].includes(h.group_quality);
       let st = stateBadge(u);
       if (group && u.enabled && h.healthy) {
         if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
         else if (!u.verified || h.group_quality === "checking") st = poolStatusHtml("checking");
-        else if (h.group_quality === "slow") st = poolStatusHtml("slow");
       } else if (!group && u.enabled && h.healthy && !quotaSwitched(u))
         st = `<span class="state"><span class="dot ok"></span>${esc(u.kind === "socks5" ? t("ex.working_socks", { ms: h.latency_ms ?? "?" }) : t("ex.working", { ago: fmtAge(h.handshake_age) }))}</span>`;
       else if (u.enabled && u.kind === "socks5" && h.error && h.state !== "error")
@@ -112,6 +140,10 @@ function viewExits() {
         st = `<span class="state"><span class="dot bad"></span>${esc(tm(h.error) || t("st.error"))}</span>`;
       else if (!group && u.enabled && h.handshake_age)
         st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtAge(h.handshake_age) }))}</span>`;
+      if (u.enabled && h.healthy && !quotaSwitched(u)) {
+        if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
+        else if (warning) st = poolStatusHtml(EXIT_WARNINGS.includes(h.group_quality) ? h.group_quality : "attention");
+      }
       const healthInfo =
         group && u.enabled
           ? [
@@ -124,14 +156,15 @@ function viewExits() {
       const caps = rateHtml(u.rate_down, u.rate_up, false);
       const ver = u.kind === "socks5" ? "SOCKS5" : u.version ? `AWG ${u.version}` : u.config_error ? "" : "WireGuard";
       return `
-    <div class="panel exit ${u.enabled ? "" : "disabled-exit"}" style="--c:${lineVar(u)}">
+    <div class="panel exit ${u.enabled ? (warning ? "exit-probe-warning" : "") : "disabled-exit"}" style="--c:${lineVar(u)}">
       <div class="exit-bar"></div>
       <div class="exit-main">
         <div class="exit-head">
           <h3>${exitNameHtml(u.name, group ? "own" : null)}${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
           <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled") + sep("phrase") + u.name)}"><span></span></label>
         </div>
-        <div>${st}${healthInfo ? ` <span class="small muted">· ${esc(healthInfo)}</span>` : ""}${!group && h.group_quality === "slow" ? ` <span class="small warn-text">${esc(t("pool.slow"))}</span>` : ""}</div>
+        <div>${st}${healthInfo ? ` <span class="small muted">· ${esc(healthInfo)}</span>` : ""}</div>
+        ${issues.length ? `<div class="small warn-text">${esc(qualityIssueText(issues))}</div>` : ""}
         ${group && accounting && u.enabled && u.over_quota ? `<div class="small warn-text">${esc(t("st.quota"))}</div>` : ""}
         ${!group && u.pool_access ? `<div class="small muted">${esc(t("pool.scope_" + u.pool_access.scope))}</div>` : ""}
         ${!group && u.owner && u.group_preference !== "normal" ? `<div class="small muted">${esc(t("pool.preference"))} · ${esc(t("pool.pref_" + u.group_preference))}</div>` : ""}
@@ -193,7 +226,7 @@ function viewExits() {
   return `
   <section class="section">
     <div class="section-head">
-      <div><h2>${esc(t("ex.title"))}</h2>${group ? "" : `<p class="muted small">${esc(t("ex.subtitle"))}</p>`}</div>
+      <div><h2>${esc(t(group ? "quality.own_exits" : "ex.title"))}</h2>${group ? "" : `<p class="muted small">${esc(t("ex.subtitle"))}</p>`}</div>
       <button class="btn primary" id="add-up">${esc(t("ov.add_exit"))}</button>
     </div>
     ${off}${shapingNotice()}

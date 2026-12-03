@@ -29,21 +29,44 @@ CLIENT_PAUSE = 600       # одного клиента — не чаще раз�
 NOMINAL = 100.0          # Мбит/с: условная мощность, когда ограничений нет ни у одного участника
 MAX_GAP = 120            # пауза между замерами больше — замер не считаем (панель стояла)
 QUANT = 0.05             # загрузки, отличающиеся меньше чем на 5 %, считаются равными
-GROUP_DEFAULTS = {"group_load": 85, "group_latency": 500, "group_samples": 2}
-GROUP_RANGES = {"group_load": (50, 100), "group_latency": (50, 5000), "group_samples": (1, 5)}
+GROUP_DEFAULTS = {"group_load": 85, "group_latency": 500, "group_samples": 2, "group_loss": 25, "node_guard": True}
+GROUP_RANGES = {"group_load": (50, 100), "group_latency": (50, 5000), "group_samples": (1, 5), "group_loss": (1, 100)}
 GROUP_PREFERENCES = ("normal", "preferred", "standby")
 SOLO_CAPACITY = .95  # A single active peer near its own exit's cap can inflate latency probes.
+USABLE_QUALITY = ("stable", "slow", "lossy")
+QUALITY_RANK = {"stable": 0, "checking": 1, "slow": 2, "lossy": 3, "unreachable": 4}
+LOSS_THRESHOLD = GROUP_DEFAULTS["group_loss"]
 
 
-def group_quality(samples: tuple, previous: str, latency: int, count: int) -> str:
+def sample_loss(sample: dict) -> int:
+    udp = sample.get("udp_loss_pct") or 0
+    replies, requests = sample.get("tls") or (0, 0)
+    endpoint = (sample.get("endpoint_loss_pct") or 0) if replies < requests else 0
+    return max(udp, endpoint)
+
+
+def _sample_quality(sample, latency: int, loss: int) -> str:
+    ms = sample.get("latency_ms") if isinstance(sample, dict) else sample
+    if ms is None:
+        # A UDP reply proves that the exit can still carry traffic, even when both TLS checks fail.
+        return "lossy" if isinstance(sample, dict) and any(
+            pair and pair[0] for pair in sample.get("udp") or ()) else "unreachable"
+    if isinstance(sample, dict) and sample_loss(sample) >= loss:
+        return "lossy"
+    return "slow" if ms > latency else "stable"
+
+
+def group_quality(samples: tuple, previous: str, latency: int, count: int, loss: int = LOSS_THRESHOLD) -> str:
     window = samples[-count:]
     if not window:
         return "checking"
-    good = [ms is not None and ms <= latency for ms in window]
-    if (previous == "checking" and good[-1]) or (len(window) == count and all(good)):
+    states = [_sample_quality(sample, latency, loss) for sample in window]
+    if (previous == "checking" and states[-1] == "stable") or states == ["stable"] * count:
         return "stable"
-    if len(window) == count and not any(good):
-        return "slow" if any(ms is not None for ms in window) else "unreachable"
+    if len(window) == count and "stable" not in states:
+        if all(state == "unreachable" for state in states):
+            return "unreachable"
+        return "lossy" if "lossy" in states and "slow" not in states else "slow"
     return previous
 
 
@@ -153,9 +176,10 @@ class Balancer:
                 if max(self.client_rate.get((pk, uid), (0, 0))) >= ACTIVE_BPS:
                     active[uid] += 1
         w = {i: caps[i][1] for i in ids}
-        return min(ids, key=lambda i: (round(loads[i] / QUANT), active[i] / w[i], total[i] / w[i], ids.index(i)))
+        return min(members, key=lambda m: (QUALITY_RANK[m.get("quality", "stable")],
+                   round(loads[m["id"]] / QUANT), active[m["id"]] / w[m["id"]], total[m["id"]] / w[m["id"]]))["id"]
 
-    def plan(self, members: list[dict], clients: list[str], now: float) -> dict[str, str]:
+    def plan(self, members: list[dict], clients: list[str], now: float, *, hold: bool = False) -> dict[str, str]:
         """members — [{"id", "up", "down"}] рабочих выходов балансировки (ограничения в Мбит/с или
         None) в порядке списка; clients — ключи клиентов «как у всех». → {клиент: id выхода}."""
         by_id = {m["id"]: m for m in members}
@@ -172,11 +196,15 @@ class Balancer:
         proj = {i: self.rate(i) for i in ids}             # скорости выходов с учётом уже назначенных
         per_exit = self.counts()
         typical = self._typical()
+        tested = [m for m in members if m.get("quality", "stable") in USABLE_QUALITY]
         for pk in sorted(clients):
             current = by_id.get(self.assign.get(pk))
-            if current is None or not eligible(current, pk):
+            rank = QUALITY_RANK[current.get("quality", "stable")] if current else 0
+            better = [m for m in tested if QUALITY_RANK[m.get("quality", "stable")] < rank and eligible(m, pk)] \
+                if not hold and rank >= QUALITY_RANK["slow"] else []
+            if current is None or not eligible(current, pk) or better:
                 prev = self.assign.pop(pk, None)
-                uid = self.pick([m for m in members if eligible(m, pk)], loads)
+                uid = self.pick(better or [m for m in members if eligible(m, pk)], loads)
                 if uid is None:
                     continue
                 self.assign[pk] = uid
@@ -187,7 +215,10 @@ class Balancer:
                 est = self._estimate(pk, prev, per_exit, typical)
                 proj[uid] = [proj[uid][0] + est[0], proj[uid][1] + est[1]]
                 loads[uid] = self._load(proj[uid], caps[uid])
-        self._rebalance(members, loads, now)
+        if hold:
+            self._imb_since = None
+        else:
+            self._rebalance(members, loads, now)
         return dict(self.assign)
 
     def _typical(self) -> list[float]:
@@ -213,6 +244,7 @@ class Balancer:
             self._imb_since = None
             return
         caps = self.capacities(members)
+        quality = {m["id"]: QUALITY_RANK[m.get("quality", "stable")] for m in members}
         hi = max(loads, key=loads.get)
         if max(self.rate(hi)) < BUSY_BPS:
             self._imb_since = None
@@ -228,7 +260,7 @@ class Balancer:
             new_hi = self._load([max(h[0] - r[0], 0), max(h[1] - r[1], 0)], caps[hi])
             for m in members:
                 lo = m["id"]
-                if lo == hi or not eligible(m, pk):
+                if lo == hi or quality[lo] > quality[hi] or not eligible(m, pk):
                     continue
                 low = self.rate(lo)
                 new_max = max(new_hi, self._load([low[0] + r[0], low[1] + r[1]], caps[lo]))
@@ -265,11 +297,13 @@ class GroupBalancer:
         self.decisions: dict[str, dict] = {}
 
     def plan(self, members: list[dict], owners: dict[str, str | None], stats: Balancer,
-             threshold: float, now: float, *, all_owners: dict | None = None) -> dict[str, str]:
+             threshold: float, now: float, *, all_owners: dict | None = None,
+             hold: bool = False) -> dict[str, str]:
         all_owners = owners if all_owners is None else all_owners
         by_id = {m["id"]: m for m in members}
         self.decisions = {}
         stable = [m["id"] for m in members if m["quality"] == "stable"]
+        slow_exits = [m["id"] for m in members if m["quality"] == "slow"]
         own: dict[str | None, list[str]] = {}
         standby = {m["id"] for m in members if m.get("preference") == "standby"}
         for uid in stable:
@@ -286,15 +320,22 @@ class GroupBalancer:
                 recent[pk] = rate
 
         def solo_at_capacity(pk, uid):
-            return (by_id[uid]["owner"] == owners[pk] and active_on.get(uid) == {pk}
+            return (by_id[uid]["quality"] != "lossy" and by_id[uid]["owner"] == owners[pk] and active_on.get(uid) == {pk}
                     and loads[uid] >= SOLO_CAPACITY)
 
-        self.overloaded = {uid: self.overloaded.get(uid, now) for uid, load in loads.items() if load >= threshold}
+        self.overloaded = {} if hold else {
+            uid: self.overloaded.get(uid, now) for uid, load in loads.items() if load >= threshold}
         previous = self.assign
-        self.assign = {pk: uid for pk, uid in previous.items() if pk in owners and uid in by_id
-                       and eligible(by_id[uid], pk)
-                       and (uid in stable or solo_at_capacity(pk, uid)
-                            or not any(eligible(by_id[i], pk) for i in stable))}
+        def keep_current(pk, uid):
+            candidate = by_id.get(uid)
+            if pk not in owners or not candidate or not eligible(candidate, pk):
+                return False
+            if hold or candidate["quality"] == "stable" or solo_at_capacity(pk, uid):
+                return True
+            alternatives = stable + slow_exits if candidate["quality"] == "lossy" else stable
+            return not any(eligible(by_id[i], pk) for i in alternatives)
+
+        self.assign = {pk: uid for pk, uid in previous.items() if keep_current(pk, uid)}
         self.moved = {pk: at for pk, at in self.moved.items() if pk in owners}
         counts = stats.counts()
         local_counts: dict[str, int] = {}
@@ -341,13 +382,16 @@ class GroupBalancer:
             regular_spare = [uid for uid in local_spare if uid not in standby]
             pool_spare = [uid for uid in stable_allowed if projected(pk, uid) < threshold]
             allowed = [uid for uid in by_id if eligible(by_id[uid], pk)]
-            foreign_slow = [uid for uid in allowed if by_id[uid]["owner"] != owner]
+            slow = [uid for uid in allowed if by_id[uid]["quality"] == "slow"]
+            foreign_slow = [uid for uid in slow if by_id[uid]["owner"] != owner]
             src = previous.get(pk)
             reason = ("initial" if src is None else "unavailable" if src not in by_id else
-                      "access_changed" if not eligible(by_id[src], pk) else "high_latency")
+                      "access_changed" if not eligible(by_id[src], pk) else
+                      "packet_loss" if by_id[src]["quality"] == "lossy" else "high_latency")
             saturated_by_peer = [uid for uid in allowed if solo_at_capacity(pk, uid)]
             tiers = (("own", regular_spare or local_spare or saturated_by_peer), ("pool_spare", pool_spare),
-                     ("own_busy", local), ("stable", stable_allowed), ("slow_pool", foreign_slow), ("allowed", allowed))
+                     ("own_busy", local), ("stable", stable_allowed), ("slow_pool", foreign_slow),
+                     ("allowed", slow or allowed))
             for selection, choices in tiers:
                 if choices:
                     place(pk, best(choices, owner), reason, selection=selection, candidates=len(choices),
@@ -358,7 +402,7 @@ class GroupBalancer:
                     self.decisions[pk] = {"from": src, "to": None, "reason": reason,
                                           "selection": "no_route", "candidates": 0}
 
-        if now - self.last_move >= STEP:
+        if not hold and now - self.last_move >= STEP:
             # Сначала освобождаем перегруженные выходы от резервного трафика других групп.
             def move_order(item):
                 pk, src = item

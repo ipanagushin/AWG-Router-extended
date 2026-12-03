@@ -179,7 +179,8 @@ function clientRow(c, groupLabel, online) {
     <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
     <td data-m="sub" class="client-activity">${activity}<span class="cl-speed small muted"${speed}>—</span></td>
     <td data-m="right" class="client-route"><span class="client-route-name ${route.blocked ? "err" : ""}">${exitNameHtml(route.name || "—", group ? route.scope : null)}</span>
-      ${route.note ? `<div class="small muted">${esc(route.note)}</div>` : ""}</td>
+      ${route.note ? `<div class="small muted">${esc(route.note)}</div>` : ""}
+      ${c.enabled && c.exit_issue ? `<div class="small warn-text">${esc(exitQualityLabel(c.exit_issue))}</div>` : ""}</td>
     <td data-m="month" class="client-traffic muted"><div class="client-traffic-value">${group ? esc(fmtBytes(monthBytes(c))) : trafficCell(c)}</div><span class="m-label">${esc(t("ex.month"))}</span></td>
   </tr>`
   ];
@@ -278,9 +279,10 @@ function clientStatsHtml(c) {
   const tr = c.traffic || {},
     bo = tr.by_out || {};
   const group = groupAdmin();
-  const route = group ? clientRoute(c) : null;
-  const active = c.active_exits || [];
-  const showActive = group && active.some((u) => u.name !== route.name || u.scope !== route.scope);
+  const route = clientRoute(c);
+  const active = (c.active_exits || []).map((u) => (u.direct ? { name: t("out.direct") } : u));
+  const showActive = active.some((u) => u.name !== route.name || (group && u.scope !== route.scope));
+  const handshake = c.live?.handshake;
   const exits =
     c.exit_traffic ||
     [{ id: "direct", direct: true }, ...S.upstreams]
@@ -304,6 +306,7 @@ function clientStatsHtml(c) {
       </div>
       <div class="speed-head client-stat-chart-head"><span class="muted small" id="c-speed-window">${esc(t("speed.last_hours"))}</span>${speedLegendHtml()}</div>
       <div id="c-speed-data" data-speed-plot aria-describedby="c-speed-window"></div>
+      <p class="client-stat-speed-note muted small" id="c-speed-note" hidden>${esc(t("speed.no_peaks"))}</p>
       <div class="client-stat-peak"><span class="muted small">${esc(t("speed.month_peak"))}</span><b>${clientSpeedHtml(tr.speed_peak)}</b></div>
     </section>
     <section class="client-stat-block" aria-labelledby="c-traffic-heading">
@@ -319,9 +322,15 @@ function clientStatsHtml(c) {
       </table>
     </section>
     ${
-      group && (route.name || showActive)
+      route.name || showActive || handshake
         ? `<dl class="client-stat-block client-stat-routes">
-      ${route.name ? `<div><dt>${esc(t("cl.default_exit"))}</dt><dd>${exitNameHtml(route.name, route.scope)}</dd></div>` : ""}
+      ${handshake ? `<div><dt>${esc(t("cl.last_handshake"))}</dt><dd>${esc(fmtTime(handshake))}</dd></div>` : ""}
+      ${
+        route.name
+          ? `<div><dt>${esc(t("cl.default_exit"))}</dt><dd>${exitNameHtml(route.name, group ? route.scope : null)}
+        ${c.exit_issue ? `<span class="small warn-text">${esc(exitQualityLabel(c.exit_issue))}</span>` : ""}</dd></div>`
+          : ""
+      }
       ${showActive ? `<div><dt>${esc(t("cl.sample_exits"))}</dt><dd>${active.map((u) => exitNameHtml(u.name, u.scope)).join("")}</dd></div>` : ""}
     </dl>`
         : ""
@@ -331,7 +340,8 @@ function clientStatsHtml(c) {
 
 function bindClientSpeed(pk) {
   const output = $("#c-speed-data"),
-    windowLabel = $("#c-speed-window");
+    windowLabel = $("#c-speed-window"),
+    note = $("#c-speed-note");
   const buttons = $$("#c-speed-period button");
   let period = "hours",
     history = null,
@@ -342,23 +352,23 @@ function bindClientSpeed(pk) {
     const points = hourly
       ? history.hours.points
       : history.days.map(([day, ...rates]) => [Date.parse(day) / 1000, ...rates]).reverse();
-    const end = hourly ? history.hours.end : Math.max(Math.floor(S.now / step) * step, points.at(-1)?.[0] ?? 0);
+    const end = hourly ? history.hours.end : Math.floor(history.hours.end / step) * step;
     const start = hourly ? history.hours.start : end - 13 * step;
     const date = { day: "numeric", month: "short" },
       time = { hour: "2-digit", minute: "2-digit" };
     const tick = dateFmt(hourly ? time : date);
     const dateTime = dateFmt({ ...date, ...time });
+    note.hidden = points.length > 0;
     drawSpeedChart(output, {
       start,
       end,
-      points,
+      ...speedPlotSeries(points, start, end, step),
       maxGap: step,
       minScale: 12500,
       ticks: [start, end - Math.floor((end - start) / step / 2) * step, end],
       formatTick: (ts) => tick.format(new Date(ts * 1000)),
       formatPoint: (ts) => dateTime.formatRange(new Date(ts * 1000), new Date((ts + step) * 1000)),
-      label: windowLabel.textContent,
-      empty: "speed.no_peaks"
+      label: windowLabel.textContent
     });
   };
   const load = async () => {

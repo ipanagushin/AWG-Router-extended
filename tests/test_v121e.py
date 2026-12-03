@@ -1097,9 +1097,11 @@ class StateTagTest(unittest.TestCase):
             self.assertIn("clients", state.get_state(r))
 
     def test_tag_ignores_time(self):
-        a = state.get_state(None)
-        with mock.patch.object(time, "time", return_value=time.time() + 100):
-            b = state.get_state(None)
+        # A node measurement reaching its expiry is a state change, not just a clock update.
+        with mock.patch.object(panel.engine, "node_health", {}):
+            a = state.get_state(None)
+            with mock.patch.object(time, "time", return_value=time.time() + 100):
+                b = state.get_state(None)
         self.assertEqual(a["tag"], b["tag"])
         self.assertNotEqual(a["now"], b["now"])
 

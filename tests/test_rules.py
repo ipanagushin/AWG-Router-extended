@@ -77,7 +77,7 @@ class I18nTest(unittest.TestCase):
     def test_keys_used_in_code_exist(self):
         """Ключи из t("…") / th("…") в браузере и из Msg("…") / bad("…") на сервере."""
         keys = set(self.d["en"])
-                # только целые ключи: t("cl.sort_" + x) собирается на лету и здесь не проверяется
+        # Ключи, собранные динамически, здесь не проверяются.
         lit = r'\bth?\(\s*"([a-z][\w.]*)"\s*[,)]'
         used = set(re.findall(lit, panel_js.source() + read("app", "static", "share.js")))
         files = [os.path.relpath(os.path.join(d, n), ROOT) for d, _, names in os.walk(os.path.join(ROOT, "app"))

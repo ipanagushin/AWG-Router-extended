@@ -413,11 +413,13 @@ class TrafficTest(unittest.TestCase):
             reloaded = Traffic(tr.path)
             self.assertEqual(reloaded.view("phone")["speed_peak"], [100, 60])
             self.assertEqual(reloaded.speed_hours("phone", start + 90)["points"], [[start, 100, 60]])
-            self.assertEqual(reloaded.speed_chart("anna", start + 90)["points"], [])
+            self.assertEqual(reloaded.speed_chart("anna", start + 90)["points"],
+                             [[start + 30, 100, 20], [start + 60, 10, 60]])
             tr.replace(reloaded.export())
             self.assertEqual(tr.speed_days("phone"), [["2026-01-01", 100, 60]])
             self.assertEqual(tr.speed_hours("phone", start + 90)["points"], [[start, 100, 60]])
             self.assertEqual(tr.speed_chart("anna", start + 90)["points"], [])
+            self.assertEqual(Traffic(tr.path).speed_chart("anna", start + 90)["points"], [])
 
     def test_hourly_speed_retains_only_recent_nonzero_buckets(self):
         tr = self._tr()
@@ -440,13 +442,39 @@ class TrafficTest(unittest.TestCase):
         self.assertEqual(tr.speed_hours("K", ts + 24 * 3600)["points"], [])
         self.assertEqual(tr.speed_days("K", now=ts + 30), [["2026-01-02", 35, 40], ["2026-01-01", 33, 40]])
 
+    def test_long_speed_chart_keeps_aggregate_peak_and_previous_period_average(self):
+        from app.traffic import SPEED_LONG_WINDOW, SPEED_STEP, Traffic
+
+        tr = self._tr()
+        start = 1_767_225_600
+        owners = {"phone": "anna", "laptop": "boris"}
+        tx = 0
+        for elapsed in range(0, 2 * SPEED_LONG_WINDOW + 1, SPEED_STEP):
+            tx += (10 if elapsed <= SPEED_LONG_WINDOW else 20) * SPEED_STEP
+            peers = [{"public_key": pk, "enabled": True, "live": {"tx": tx, "rx": tx // 2}} for pk in owners]
+            tr.sample_speed(peers, "awg", owners, now=start + elapsed, monotonic=elapsed)
+        end = start + 2 * SPEED_LONG_WINDOW
+        group = tr.speed_chart("anna", end, SPEED_LONG_WINDOW)
+        self.assertEqual(len(group["points"]), SPEED_LONG_WINDOW // SPEED_STEP)
+        self.assertEqual((group["peak"], group["average"]), ([20, 10], [10, 5]))
+        system = tr.speed_chart(None, end, SPEED_LONG_WINDOW)
+        self.assertEqual((system["peak"], system["average"]), ([40, 20], [20, 10]))
+        # A dashboard-free run and a restart without saving the regular traffic file.
+        with mock.patch("app.traffic.time.time", return_value=end):
+            restarted = Traffic(tr.path)
+        self.assertEqual(restarted.speed_chart("anna", end, SPEED_LONG_WINDOW), group)
+        self.assertEqual(restarted.speed_chart(None, end, SPEED_LONG_WINDOW), system)
+        self.assertFalse(restarted.speed_chart("unknown", end, SPEED_LONG_WINDOW)["points"])
+
     def test_daily_speed_retention_and_monthly_rollover(self):
+        from app.traffic import SPEED_PEAK_KEEP_DAYS
+
         tr = self._tr()
         start = 1_767_225_600
         peer = {"public_key": "K", "enabled": True}
         owners = {"K": "anna"}
 
-        for day in (*range(16), 31):
+        for day in (*range(16), SPEED_PEAK_KEEP_DAYS):
             now = start + day * 86400
             peer["live"] = {"tx": 0, "rx": 0}
             tr.sample_speed([peer], "awg", owners, now=now, monotonic=now)
@@ -454,11 +482,43 @@ class TrafficTest(unittest.TestCase):
             tr.sample_speed([peer], "awg", owners, now=now + 30, monotonic=now + 30)
             if day == 15:
                 self.assertEqual(len(tr.speed_days("K", now=now + 30)), 14)
-                self.assertEqual(min(tr.export()["clients"]["K"]["speed_days"]), "2026-01-03")
+                self.assertEqual(min(tr.export()["clients"]["K"]["speed_days"]), "2026-01-01")
 
         record = tr.export()["clients"]["K"]
-        self.assertEqual(record["speed_days"], {"2026-02-01": [10, 40]})
+        self.assertNotIn("2026-01-01", record["speed_days"])
+        self.assertEqual(record["speed_days"]["2026-02-03"], [10, 40])
         self.assertEqual(record["speed_peaks"], {"2026-02": [10, 40]})
+
+    def test_local_speed_peaks_exclude_samples_before_the_period(self):
+        from app.traffic import SPEED_DAY, SPEED_HOUR, Traffic, speed_period_keys
+
+        tr = self._tr()
+        utc_month = 1_767_225_600
+        local_month = utc_month - 5 * SPEED_HOUR - 45 * 60  # Asia/Kathmandu.
+        peer = {"public_key": "K", "enabled": True}
+
+        def sample(ts, down, up):
+            peer["live"] = {"tx": 500_000, "rx": 500_000}
+            tr.sample_speed([peer], "awg", {}, now=ts - 30, monotonic=ts - 30)
+            peer["live"] = {"tx": 500_000 + 30 * down, "rx": 500_000 + 30 * up}
+            tr.sample_speed([peer], "awg", {}, now=ts, monotonic=ts)
+
+        sample(local_month - 60, 900, 920)
+        sample(local_month + 60, 280, 3)
+        now = local_month + 20 * SPEED_DAY + SPEED_HOUR
+        sample(now - 90, 110, 150)
+        sample(now, 50, 80)
+        keys = speed_period_keys(now, {"speed_peak": local_month,
+                                      "speed_peak_day": local_month + 20 * SPEED_DAY, "speed_peak_hour": now})
+        tr.save()
+        with mock.patch("app.traffic.time.time", return_value=now):
+            reopened = Traffic(tr.path)
+            view = reopened.view("K", peak_keys=keys)
+            self.assertEqual(view["speed_peak"], [280, 150])
+            self.assertEqual(view["speed_peak_day"], [110, 150])
+            self.assertEqual(view["speed_peak_hour"], [50, 80])
+            tr.replace(reopened.export())
+            self.assertEqual(tr.view("K", peak_keys=keys), view)
 
     def test_old_format_starts_over(self):
         from app.traffic import Traffic

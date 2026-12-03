@@ -238,12 +238,24 @@ def balance(st: dict, b) -> dict:
         bad("err.bad_value")
     skip = list(dict.fromkeys(x for x in b.get("skip", []) if isinstance(x, str) and Store.upstream(st, x)))
     out = {"on": flag(b.get("on"), False), "skip": skip}
+    out.update(balance_quality(b))
+    return out
+
+
+def balance_quality(values) -> dict:
+    if not isinstance(values, dict):
+        bad("err.bad_value")
+    out = {}
     for key, (low, high) in balance_policy.GROUP_RANGES.items():
-        if key in b:
-            value = b[key]
+        if key in values:
+            value = values[key]
             if type(value) is not int or not low <= value <= high:
                 bad("err.bad_value", field=key)
             out[key] = value
+    if "node_guard" in values:
+        if type(values["node_guard"]) is not bool:
+            bad("err.bad_value", field="node_guard")
+        out["node_guard"] = values["node_guard"]
     return out
 
 

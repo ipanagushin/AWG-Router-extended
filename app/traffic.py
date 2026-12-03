@@ -39,6 +39,7 @@ import os
 import re
 import threading
 import time
+from pathlib import Path
 
 from . import config
 
@@ -59,24 +60,81 @@ FORMAT = 2
 KEEP_MONTHS = 24
 SAVE_EVERY = 60
 SPEED_WINDOW = 15 * 60
+SPEED_LONG_WINDOW = 2 * 60 * 60
+SPEED_HISTORY_WINDOW = 2 * SPEED_LONG_WINDOW
 SPEED_STEP = 30
 SPEED_MAX_GAP = max(3 * SPEED_STEP, 2 * config.RECONCILE_INTERVAL)
 SPEED_KEEP_DAYS = 14
+SPEED_DAY = 86400
+SPEED_PEAK_KEEP_DAYS = 33
 SPEED_HOUR = 3600
 SPEED_KEEP_HOURS = 24
+SPEED_QUARTER = 15 * 60
+SPEED_FILE = re.compile(r"(\d{1,12})\.jsonl")
 
 
 def month_key(ts: float | None = None) -> str:
     return time.strftime("%Y-%m", time.gmtime(time.time() if ts is None else ts))
 
 
-def _speed_dates(now: float) -> list[str]:
-    return [time.strftime("%Y-%m-%d", time.gmtime(now - 86400 * i)) for i in range(SPEED_KEEP_DAYS)]
+def _speed_date(now: float) -> str:
+    return time.strftime("%Y-%m-%d", time.gmtime(now))
+
+
+def _speed_dates(now: float, count: int = SPEED_KEEP_DAYS) -> list[str]:
+    return [_speed_date(now - SPEED_DAY * i) for i in range(count)]
 
 
 def _speed_hours(now: float) -> range:
     end = int(now) // SPEED_HOUR * SPEED_HOUR
     return range(end - (SPEED_KEEP_HOURS - 1) * SPEED_HOUR, end + SPEED_HOUR, SPEED_HOUR)
+
+
+def _speed_month_start(now: float) -> int:
+    return (int(now) // SPEED_DAY - time.gmtime(now).tm_mday + 1) * SPEED_DAY
+
+
+def _speed_quarters(now: float) -> set[str]:
+    # Fine buckets for the last local day and the two UTC dates around the local month boundary.
+    # Keep both edges of the previous boundary until all timezones have entered the new month.
+    end = int(now) // SPEED_QUARTER * SPEED_QUARTER
+    month = _speed_month_start(now)
+    starts = [month]
+    if now < month + SPEED_DAY:
+        starts.append(_speed_month_start(month - SPEED_DAY))
+    keep = set(range(end - 26 * SPEED_HOUR, end + SPEED_QUARTER, SPEED_QUARTER))
+    for boundary in starts:
+        keep.update(range(boundary - SPEED_DAY, min(boundary + SPEED_DAY, end + SPEED_QUARTER), SPEED_QUARTER))
+    return {str(ts) for ts in keep}
+
+
+def speed_period_keys(now: float, starts: dict[str, int]) -> dict[str, dict[str, list[str]]]:
+    """Read only buckets starting inside the requested local period."""
+    quarter_keys = _speed_quarters(now)
+    month = month_key(now)
+    keys = {}
+    for field, start in starts.items():
+        day = (start + SPEED_DAY - 1) // SPEED_DAY * SPEED_DAY
+        groups = {
+            "speed_days": [_speed_date(ts) for ts in range(day, int(now) + 1, SPEED_DAY)],
+            "speed_hours": [str(ts) for ts in _speed_hours(now) if start <= ts < day],
+            "speed_quarters": sorted(key for key in quarter_keys if start <= int(key) < day),
+        }
+        if start <= _speed_month_start(now):
+            groups["speed_peaks"] = [month]
+        keys[field] = groups
+    return keys
+
+
+def _speed_peak(record: dict, groups: dict[str, list[str]]) -> list[int] | None:
+    down = up = 0
+    for bucket_field, stamps in groups.items():
+        series = record.get(bucket_field)
+        if isinstance(series, dict):
+            for stamp in stamps:
+                if rate := _pair(series.get(stamp)):
+                    down, up = max(down, rate[0]), max(up, rate[1])
+    return [down, up] if down or up else None
 
 
 def _rec() -> dict:
@@ -147,6 +205,7 @@ class Traffic:
         self.recent: dict[tuple[str, str | None], list[int]] = {}
         self._speed_previous: tuple[str, float, dict[str, tuple[int, int]]] | None = None
         self._speed_history: dict[int, dict[str | None, list[int]]] = {}
+        self._speed_dir = Path(f"{path}.speed-history")
         self._speed_day: str | None = None
         self._speed_hour: str | None = None
         self._saved = 0.0
@@ -178,6 +237,7 @@ class Traffic:
                          if isinstance(v, dict) and isinstance(v.get("last"), list)}
             self._dirty = True
             log.info("traffic: counters started over (data from 1.2.0 included pre-panel traffic)")
+        self._load_speed_history(time.time())
 
     # ---------------------------------------------------------------- учёт
     def update(self, clients: list[dict], now: float | None = None) -> None:
@@ -238,14 +298,17 @@ class Traffic:
                 return
             old = previous[2]
             totals: dict[str | None, list[int]] = {}
-            day = time.strftime("%Y-%m-%d", time.gmtime(now))
+            day = _speed_date(now)
             hour = str(int(now) // SPEED_HOUR * SPEED_HOUR)
+            quarter = str(int(now) // SPEED_QUARTER * SPEED_QUARTER)
             if self._speed_day != day:
                 self._speed_day = day
-                self._prune_speed("speed_days", set(_speed_dates(now)))
+                self._prune_speed("speed_days", set(_speed_dates(now, SPEED_PEAK_KEEP_DAYS)))
             if self._speed_hour != hour:
                 self._speed_hour = hour
                 self._prune_speed("speed_hours", {str(ts) for ts in _speed_hours(now)})
+                self._prune_speed("speed_quarters", _speed_quarters(now))
+                self._prune_speed_history(now)
             month = day[:7]
             for pk, (tx, rx) in current.items():
                 last = old.get(pk)
@@ -257,7 +320,8 @@ class Traffic:
                     _add(totals, owner, rate)
                 if any(rate):
                     record = self.data.setdefault(pk, _rec())
-                    for field, stamp in (("speed_peaks", month), ("speed_days", day), ("speed_hours", hour)):
+                    for field, stamp in (("speed_peaks", month), ("speed_days", day), ("speed_hours", hour),
+                                         ("speed_quarters", quarter)):
                         peaks = record.get(field)
                         prior = (_pair(peaks.get(stamp)) if isinstance(peaks, dict) else None) or [0, 0]
                         peak = [max(prior[i], rate[i]) for i in range(2)]
@@ -270,7 +334,60 @@ class Traffic:
             bucket = int(now) // SPEED_STEP * SPEED_STEP
             if totals:
                 self._speed_history[bucket] = totals
-            self._speed_history = {ts: v for ts, v in self._speed_history.items() if bucket - SPEED_WINDOW < ts <= bucket}
+                self._append_speed_history(bucket, hour, totals)
+            self._speed_history = {ts: v for ts, v in self._speed_history.items()
+                                   if bucket - SPEED_HISTORY_WINDOW < ts <= bucket}
+
+    def _speed_files(self):
+        if self._speed_dir.is_dir():
+            for path in self._speed_dir.iterdir():
+                if match := SPEED_FILE.fullmatch(path.name):
+                    yield int(match[1]), path
+
+    def _prune_speed_history(self, now: float | None = None) -> None:
+        try:
+            for hour, path in self._speed_files():
+                if now is None or hour + SPEED_HOUR <= now - SPEED_HISTORY_WINDOW:
+                    path.unlink(missing_ok=True)
+        except OSError as e:
+            log.warning("speed history cleanup: %s", e)
+
+    def _load_speed_history(self, now: float) -> None:
+        self._prune_speed_history(now)
+        end = int(now) // SPEED_STEP * SPEED_STEP
+        start = end - SPEED_HISTORY_WINDOW
+        try:
+            for hour, path in self._speed_files():
+                if hour + SPEED_HOUR <= start or hour > end:
+                    continue
+                with path.open("rb") as f:
+                    for line in f:
+                        try:
+                            ts, total, groups = json.loads(line)
+                        except (ValueError, TypeError):
+                            continue
+                        if type(ts) is not int or ts // SPEED_HOUR * SPEED_HOUR != hour or not start < ts <= end:
+                            continue
+                        rates = {k: rate for k, v in groups.items() if k and (rate := _pair(v))} \
+                            if isinstance(groups, dict) else {}
+                        if total := _pair(total):
+                            rates[None] = total
+                        if rates:
+                            self._speed_history[ts] = rates
+        except OSError as e:
+            log.warning("speed history load: %s", e)
+
+    def _append_speed_history(self, ts: int, hour: str, rates: dict) -> None:
+        # An append is small even with many groups. The leading newline protects the next sample
+        # from a partial final line after an interrupted write.
+        data = [ts, rates.get(None), {k: v for k, v in rates.items() if k is not None}]
+        try:
+            self._speed_dir.mkdir(mode=0o700, exist_ok=True)
+            path = self._speed_dir / f"{hour}.jsonl"
+            with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600), "ab") as f:
+                f.write(b"\n" + json.dumps(data, separators=(",", ":")).encode() + b"\n")
+        except OSError as e:
+            log.warning("speed history append: %s", e)
 
     def _prune_speed(self, field: str, keep: set[str]) -> None:
         for record in self.data.values():
@@ -282,13 +399,18 @@ class Traffic:
                     record.pop(field)
                 self._dirty = True
 
-    def speed_chart(self, owner: str | None, now: float) -> dict:
+    def speed_chart(self, owner: str | None, now: float, window: int = SPEED_WINDOW) -> dict:
         with self.lock:
             end = int(now) // SPEED_STEP * SPEED_STEP
-            start = end - SPEED_WINDOW
+            start = end - window
             points = [[ts, *rates[owner]] for ts, rates in sorted(self._speed_history.items())
                       if start < ts <= end and owner in rates]
-        return {"end": end, "window": SPEED_WINDOW, "step": SPEED_STEP, "points": points}
+            earlier = [rates[owner] for ts, rates in self._speed_history.items()
+                       if start - window < ts <= start and owner in rates]
+        average = [round(sum(p[i] for p in earlier) / len(earlier)) for i in range(2)] \
+            if len(earlier) >= window // SPEED_STEP // 2 else None
+        peak = [max(p[i] for p in points) for i in (1, 2)] if points else None
+        return {"end": end, "window": window, "step": SPEED_STEP, "points": points, "average": average, "peak": peak}
 
     def speed_days(self, pk: str, now: float | None = None) -> list[list]:
         dates = _speed_dates(time.time() if now is None else now)
@@ -510,7 +632,8 @@ class Traffic:
             cur = {k: v.get("last") for k, v in self.data.items()}
             out = {}
             now = time.time()
-            periods = {"speed_days": _speed_dates(now), "speed_hours": [str(ts) for ts in _speed_hours(now)]}
+            periods = {"speed_days": _speed_dates(now, SPEED_PEAK_KEEP_DAYS),
+                       "speed_hours": [str(ts) for ts in _speed_hours(now)], "speed_quarters": _speed_quarters(now)}
             for k, v in (data if isinstance(data, dict) else {}).items():
                 if not isinstance(v, dict) or not _pair(v.get("total")):
                     continue
@@ -537,6 +660,7 @@ class Traffic:
             self.server = server or self._seed_server(out)
             self._speed_previous = None
             self._speed_history.clear()
+            self._prune_speed_history()
             self._speed_day = None
             self._speed_hour = None
             self._dirty = True
@@ -598,23 +722,32 @@ class Traffic:
     def used(self, pk: str, period: str) -> int:
         return sum(self.month(pk) if period == "month" else self.total(pk))
 
-    def view(self, pk: str, history: bool = True) -> dict:
+    def view(self, pk: str, history: bool = True, *,
+             peak_keys: dict[str, dict[str, list[str]]] | None = None) -> dict:
         """history=False — без помесячной истории за год: /api/state шлёт её каждые 5 секунд на каждого клиента,
         а интерфейс её не читает (на тысяче клиентов — половина ответа)."""
         with self.lock:
-            mk = month_key()
+            now = time.time()
+            mk = month_key(now)
             m, t = self.month(pk, mk), self.total(pk)
             d = self.data.get(pk) or {}
             hist = sorted((d.get("months") or {}).items())[-12:] if history else None
             by_out = dict((d.get("by_out") or {}).get(mk) or {})
             peaks = d.get("speed_peaks")
             peak = _pair(peaks.get(mk)) if isinstance(peaks, dict) else None
+            day = _speed_date(now)
+            hour = str(int(now) // SPEED_HOUR * SPEED_HOUR)
+            daily, hourly = d.get("speed_days"), d.get("speed_hours")
+            day_peak = _pair(daily.get(day)) if isinstance(daily, dict) else None
+            hour_peak = _pair(hourly.get(hour)) if isinstance(hourly, dict) else None
+            periods = {"speed_peak": peak, "speed_peak_day": day_peak, "speed_peak_hour": hour_peak}
+            for field, groups in (peak_keys or {}).items():
+                periods[field] = _speed_peak(d, groups)
         out = {"month_rx": m[0], "month_tx": m[1], "total_rx": t[0], "total_tx": t[1],
                "by_out": {k: list(v) for k, v in by_out.items()}}
         if history:
             out["history"] = [[k, v[0], v[1]] for k, v in hist]
-        if peak is not None:
-            out["speed_peak"] = peak
+        out.update((field, value) for field, value in periods.items() if value is not None)
         return out
 
     def out_month(self, out: str, mk: str | None = None) -> list[int]:

@@ -2,6 +2,7 @@
     nsenter -t PID -n -- python3 probe.py <fwmark> [--interface IFACE] [--udp] [имя=IP ...]
 Помечает свои сокеты fwmark'ом, поэтому идёт тем же путём, что и трафик клиентов.
 Печатает JSON: внешний IP, страна, задержка, для --udp — проходит ли UDP (QUIC)."""
+import errno
 import ipaddress
 import json
 import os
@@ -17,6 +18,12 @@ IFACE = ""        # привязка проверки к интерфейсу д
 UDP = False
 HOSTS: dict = {}  # адреса, которые панель разобрала сама: резолвера контейнера Amnezia может не быть
 TARGETS = ("1.1.1.1", "8.8.8.8")
+QUALITY_TIMEOUT = 1.5
+
+
+def valid_reply_count(pair, maximum):
+    return (isinstance(pair, list) and len(pair) == 2 and all(type(n) is int for n in pair)
+            and 0 <= pair[0] <= pair[1] <= maximum and pair[1] > 0)
 
 
 def sock(host, port, timeout=6, kind=socket.SOCK_STREAM):
@@ -49,16 +56,21 @@ def client_hello() -> bytes:
     return b"\x16\x03\x01" + struct.pack("!H", len(hs)) + hs
 
 
-def answer_ms(host, port=443, timeout=6):
+def answer_ms(host, port=443, timeout=6, *, include_connect=False):
     """Время от отправки начала TLS до первого байта ответа. Время connect() не годится: у выхода
     SOCKS5 соединение принимает сам hev-socks5-tunnel на этом сервере (0 мс), а до прокси и цели
     он идёт уже потом. Первый байт ответа приходит только через весь путь."""
+    started = time.monotonic()
     s, _ = sock(host, port, timeout)
     try:
-        t0 = time.monotonic()
+        t0 = started if include_connect else time.monotonic()
+        if include_connect:
+            s.settimeout(max(0.001, timeout - (time.monotonic() - started)))
         s.sendall(client_hello())
-        if not s.recv(1):
-            raise OSError("closed without an answer")
+        if include_connect:
+            s.settimeout(max(0.001, timeout - (time.monotonic() - started)))
+        if s.recv(1) not in (b"\x15", b"\x16"):
+            raise OSError("no TLS response")
         return (time.monotonic() - t0) * 1000
     finally:
         s.close()
@@ -153,19 +165,107 @@ def udp_ok(timeout=3):
     return False
 
 
+def _reply_count(s, addr, packets, reply_key):
+    sent = set()
+    for key, packet in packets:
+        try:
+            s.sendto(packet, addr)
+            sent.add(key)
+        except OSError:
+            continue
+        time.sleep(0.12)
+    expected = len(sent)
+    deadline = time.monotonic() + QUALITY_TIMEOUT
+    while sent and (remaining := deadline - time.monotonic()) > 0:
+        s.settimeout(remaining)
+        try:
+            data, source = s.recvfrom(2048)
+        except OSError:
+            break
+        if source[0] == addr[0] and (not addr[1] or source[1] == addr[1]):
+            sent.discard(reply_key(data))
+    return [expected - len(sent), expected] if expected else None
+
+
+def _quic_reply_key(data):
+    if len(data) >= 27 and data[0] & 0x80 and data[1:5] == bytes(4) and data[5] == data[14] == 8:
+        return data[15:23], data[6:14]
+    return None
+
+
+def quic_sample(host):
+    packets = [quic_probe() for _ in range(3)]
+    try:
+        s, addr = sock(host, 443, QUALITY_TIMEOUT, socket.SOCK_DGRAM)
+        with s:
+            return _reply_count(s, addr, [((p[6:14], p[15:23]), p) for p in packets], _quic_reply_key)
+    except OSError:
+        return None
+
+
+def _echo_request(payload):
+    header = struct.pack("!BBHHH", 8, 0, 0, os.getpid() & 0xffff, 0)
+    total = sum(v[0] for v in struct.iter_unpack("!H", header + payload))
+    total = (total & 0xffff) + (total >> 16)
+    checksum = ~(total + (total >> 16)) & 0xffff
+    return header[:2] + struct.pack("!H", checksum) + header[4:] + payload
+
+
+def _echo_reply_key(data):
+    offset = (data[0] & 0x0f) * 4 if data else 0
+    if offset >= 20 and data[offset:offset + 2] == b"\0\0":
+        return data[offset + 8:]
+    return None
+
+
+def endpoint_sample(host):
+    try:
+        addr = str(ipaddress.IPv4Address(host)), 0
+        # No mark or tunnel binding. This is the route used by the outer AWG or SOCKS transport.
+        with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as s:
+            payloads = [os.urandom(16) for _ in range(4)]
+            return _reply_count(s, addr, [(p, _echo_request(p)) for p in payloads], _echo_reply_key)
+    except (OSError, ValueError):
+        return None
+
+
+def path_sample(endpoint, check_udp):
+    # Two independent resources keep one target's failure from taking an exit out of service.
+    timings = []
+    for host in TARGETS:
+        try:
+            timings.append(answer_ms(host, timeout=QUALITY_TIMEOUT, include_connect=True))
+        except OSError:
+            continue
+    return {"latency_ms": round(min(timings)) if timings else None,
+            "tls": [len(timings), len(TARGETS)],
+            "udp": [quic_sample(host) for host in TARGETS] if check_udp else None,
+            "endpoint": endpoint_sample(endpoint) if endpoint else None}
+
+
+def direct_sample():
+    timings = []
+    missing_routes = 0
+    for host in TARGETS:
+        try:
+            timings.append(answer_ms(host, timeout=QUALITY_TIMEOUT, include_connect=True))
+        except OSError as exc:
+            missing_routes += exc.errno in (errno.ENETUNREACH, errno.ENETDOWN)
+    return {"tls": [len(timings), len(TARGETS)], "latency_ms": round(min(timings)) if timings else None,
+            "route_missing": missing_routes == len(TARGETS)}
+
+
 def main():
     global MARK, IFACE, UDP, HOSTS
     MARK = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     mode = sys.argv[2] if len(sys.argv) > 2 else ""
     IFACE = sys.argv[3] if mode in ("--health", "--interface") else ""
+    if mode == "--node-health":
+        print(json.dumps(direct_sample()))
+        return
     if mode == "--health":
-        for host in TARGETS:
-            try:
-                print(json.dumps({"latency_ms": round(answer_ms(host, timeout=2))}))
-                return
-            except OSError:
-                continue
-        print(json.dumps({"latency_ms": None}))
+        endpoint = next((arg.removeprefix("--endpoint=") for arg in sys.argv[4:] if arg.startswith("--endpoint=")), "")
+        print(json.dumps(path_sample(endpoint, "--udp" in sys.argv[4:])))
         return
     UDP = "--udp" in sys.argv[2:]
     HOSTS = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)

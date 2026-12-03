@@ -973,11 +973,20 @@ class SpeedTest(unittest.TestCase):
     def test_state_without_history_and_state_copies(self):
         """Н48. /api/state без помесячной истории трафика клиентов (интерфейс её не читает); адрес панели и
         сертификата — без копии всего состояния."""
-        tr = traffic.Traffic(os.path.join(tempfile.mkdtemp(), "t.json"))
+        from app.api import state
+
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory)
+        tr = traffic.Traffic(os.path.join(directory, "t.json"))
         self.assertNotIn("history", tr.view("k1", history=False))
         self.assertIn("history", tr.view("k1"))
-        with open(os.path.join(ROOT, "app", "api", "state.py"), encoding="utf-8") as f:
-            self.assertIn('engine.traffic.view(c["public_key"], history=False)', f.read())
+        local_store = store.Store(os.path.join(directory, "state.json"))
+        local_engine = engine.Engine(local_store)
+        local_engine.traffic = tr
+        local_engine.clients = [{"public_key": "k1", "ip": "10.8.1.2", "enabled": True}]
+        request = types.SimpleNamespace(headers={"X-AWGR-Day-Start": str(int(time.time()) // 60 * 60), "X-Speeds": "0"})
+        with mock.patch.object(state, "engine", local_engine), mock.patch.object(state, "store", local_store):
+            self.assertNotIn("history", state.get_state(request)["clients"][0]["traffic"])
         with mock.patch.object(panel.store, "snapshot", side_effect=AssertionError("full copy")):
             self.assertTrue(panel.panel_url().endswith("/"))
             panel.tls.host()

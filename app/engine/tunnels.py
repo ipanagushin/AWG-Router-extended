@@ -11,14 +11,18 @@ import threading
 import time
 
 from .. import awgconf, balance, config, cps, limits, nftgen, socks, system, traffic
+from ..balance_journal import utc_stamp
 from ..i18n import Msg, msg_of
 from ..store import Store
 from ..traffic import month_key
+from ..exit_availability import probe_signals
+from ..probe import TARGETS, valid_reply_count
 from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, log
 from .diag import PROBE
 
 SOCK_DIR = "/var/run/amneziawg"
-GROUP_PROBE_EVERY = 20
+GROUP_PROBE_EVERY = 30
+PROBE_STALE = 5 * 60
 RERESOLVE_AFTER = 30     # туннель с именем в Endpoint не отвечает столько секунд после запуска — разбираем заново
 RERESOLVE_EVERY = 60     # и потом не чаще, чем раз в столько секунд
 UP_PAUSES = (10, 30, 60, 120, 300)      # пауза перед новой попыткой запустить выход, с
@@ -34,6 +38,15 @@ CLIENT_SPEED_GAP = 30    # с: прошлый замер старше (пане�
 CLIENT_SPEED_WAIT = 1.0  # с: столько ответ опроса ждёт замер; дольше (сервер завис) — прежняя скорость, замер идёт дальше
 CLIENT_SPEED_PAUSE = 10  # с: замер не удался (сервер перезапускается, `awg show` не отвечает) — следующий не раньше
 _speed_lock = threading.Lock()
+
+
+def _probe_issues(probe: dict, latency_threshold: int) -> list[str]:
+    pairs = (("endpoint", (probe.get("endpoint"),)),
+             ("tls", (probe.get("tls"),)), ("udp", probe.get("udp") or ()))
+    issues = [name for name, samples in pairs if any(pair and pair[0] < pair[1] for pair in samples)]
+    if (probe.get("latency_ms") or 0) > latency_threshold:
+        issues.append("latency")
+    return issues
 
 
 class TunnelsMixin:
@@ -525,57 +538,174 @@ class TunnelsMixin:
             }
 
     def _update_group_health(self, t: system.Target, st: dict) -> None:
-        if not st.get("panel_accounts") and not st.get("client_owners"):
-            return
         options = st["routing"].get("balance") or {}
         latency = options.get("group_latency", balance.GROUP_DEFAULTS["group_latency"])
         samples = options.get("group_samples", balance.GROUP_DEFAULTS["group_samples"])
-        skip = set(options.get("skip") or [])
-        now = time.monotonic()
+        loss_limit = options.get("group_loss", balance.LOSS_THRESHOLD)
+        now, wall = time.monotonic(), time.time()
+        enabled = {u["id"]: u.get("owner") for u in st["upstreams"] if u.get("enabled", True)}
+        if not self._exit_incidents_loaded:
+            self._restore_exit_incidents(enabled, wall)
+        self._exit_incidents = {k: v for k, v in self._exit_incidents.items()
+                                if k[0] in enabled and enabled[k[0]] == k[1]}
+        events = []
+        observations = []
         pending = []
+        hold = self.node_health.get("hold", False)
         for u in st["upstreams"]:
             uid = u["id"]
-            r = self.rt.get(uid)
-            if not r or not u.get("enabled", True) or (uid in skip and not u.get("owner")):
+            if uid not in enabled:
                 continue
-            if config.DRY_RUN:
-                r.group_probes = (35,) * samples
-            r.group_quality = balance.group_quality(r.group_probes, r.group_quality, latency, samples)
-            self.health[uid].update(group_quality=r.group_quality,
-                                    group_latency_ms=r.group_probes[-1] if r.group_probes else None)
-            if not config.DRY_RUN and not r.group_probe_busy and now - r.group_probe_at >= GROUP_PROBE_EVERY:
-                pending.append((r.group_probe_at, uid, r))
+            health = self.health.get(uid, {})
+            r = self.rt.get(uid)
+            probe = {}
+            fresh = False
+            path_state = "checking"
+            if r:
+                issues = []
+                window = tuple(p for p in r.group_probes if p.get("_owner", u.get("owner")) == u.get("owner"))[-samples:]
+                if config.DRY_RUN:
+                    demo_probe = t.probe_samples.get(uid, {}) if isinstance(t, system.DemoTarget) else {}
+                    window = ({"at": int(wall) // GROUP_PROBE_EVERY * GROUP_PROBE_EVERY, "latency_ms": 35,
+                               "tls": [2, 2], "udp": None, "endpoint": None, **demo_probe},) * samples
+                probe = window[-1] if window else {}
+                fresh = bool(probe) and 0 <= wall - probe["at"] <= PROBE_STALE
+                if fresh:
+                    trusted = tuple(s for s in window if s["at"] >= self._exit_quality_since)
+                    if not hold and trusted:
+                        r.group_quality = balance.group_quality(trusted, r.group_quality, latency, samples, loss_limit)
+                    path_state = r.group_quality
+                    issues = _probe_issues(probe, latency)
+                    observations.append((probe["at"], uid, probe.get("_owner", u.get("owner")),
+                                         probe_signals(probe, "latency" in issues)))
+                    if not hold and len(trusted) == samples:
+                        loss = [s.get("endpoint_loss_pct") for s in trusted]
+                        if all(p is not None and p >= loss_limit for p in loss):
+                            self._exit_incident(events, u, "endpoint", "lossy", probe, wall)
+                        elif all(p == 0 for p in loss):
+                            self._exit_incident(events, u, "endpoint", "stable", probe, wall)
+                elif probe:
+                    # A late check cannot disconnect clients on a transport that still works.
+                    path_state = r.group_quality
+                probe = {key: value for key, value in probe.items() if not key.startswith("_")}
+                current = probe if fresh else None
+                health.update(group_quality=path_state, group_latency_ms=(current or {}).get("latency_ms"),
+                              path_probe=current, probe_issues=issues, group_probe_stale=bool(probe) and not fresh)
+                # The first reconciliation installs SNAT for this interface after checking its state.
+                if (not config.DRY_RUN and self.applied_hash and wall - r.started >= 2
+                        and not r.group_probe_busy and now - r.group_probe_at >= GROUP_PROBE_EVERY):
+                    endpoint = r.socks_ip or awgconf.split_endpoint(health.get("endpoint") or "")[0]
+                    pending.append((r.group_probe_at, uid, r, endpoint, not r.socks_ip or bool(u.get("quic")),
+                                    u.get("owner")))
+            if not health.get("healthy") and health.get("state") in ("error", "down", "stale"):
+                path_state = "transport_down"
+            transport = 3 if path_state == "transport_down" else 1 if health.get("healthy") else 0
+            if transport:
+                observations.append((wall, uid, u.get("owner"), (transport, 0, 0, 0)))
+            if not hold and path_state != "checking" and (path_state == "transport_down" or
+                                                          fresh and probe["at"] >= self._exit_quality_since):
+                self._exit_incident(events, u, "path", path_state, probe, wall)
+        if events:
+            self.exit_journal.append(events, wall)
+        self.exit_availability.record(observations, wall, node_hold=hold)
 
-        def run(r):
+        def run(r, endpoint, udp, owner):
             try:
-                self._probe_group_exit(t, r)
+                self._probe_group_exit(t, r, endpoint, udp, owner)
             finally:
                 self._group_probe_slots.release()
 
-        for _, uid, r in sorted(pending):
+        for _, uid, r, endpoint, udp, owner in sorted(pending):
             if not self._group_probe_slots.acquire(blocking=False):
                 break
             r.group_probe_at = now
             r.group_probe_busy = True
             try:
-                threading.Thread(target=run, args=(r,), name=f"pool-check-{uid}", daemon=True).start()
+                threading.Thread(target=run, args=(r, endpoint, udp, owner), name=f"exit-check-{uid}", daemon=True).start()
             except RuntimeError:
                 r.group_probe_busy = False
                 self._group_probe_slots.release()
-                log.warning("could not start pool check for %s", uid)
+                log.warning("could not start exit check for %s", uid)
+
+    def _restore_exit_incidents(self, owners: dict[str, str | None], now: float) -> None:
+        seen = set()
+
+        def latest(event):
+            uid, signal = event.get("exit"), event.get("signal")
+            key = (uid, signal)
+            if uid in owners and owners[uid] == event.get("owner") and signal in ("path", "endpoint") and key not in seen:
+                seen.add(key)
+                return event
+            return None
+
+        try:
+            rows = self.exit_journal.history(now, 7, 0, len(owners) * 2, latest)
+            self._exit_incidents = {(event["exit"], event.get("owner"), event["signal"]): event["status"] for event in rows
+                                    if event.get("status") in ("slow", "lossy", "unreachable", "transport_down")}
+            self._exit_incidents_loaded = True
+        except OSError:
+            log.exception("exit incident restore")
+
+    def _exit_incident(self, events, u, signal, state, probe, now) -> None:
+        key = u["id"], u.get("owner"), signal
+        previous = self._exit_incidents.get(key, "stable")
+        if previous == state:
+            return
+        if state == "stable":
+            self._exit_incidents.pop(key, None)
+        else:
+            self._exit_incidents[key] = state
+        events.append({"at": now, "utc": utc_stamp(now), "exit": u["id"], "name": u["name"],
+                       "owner": u.get("owner"), "signal": signal, "status": state,
+                       "previous": previous, "probe": probe})
 
     @staticmethod
-    def _probe_group_exit(t: system.Target, r: UpRT) -> None:
-        ms = None
+    def _probe_group_exit(t: system.Target, r: UpRT, endpoint: str = "", udp: bool = False,
+                          owner: str | None = None) -> None:
+        def loss_pct(pair):
+            return round(100 * (pair[1] - pair[0]) / pair[1])
+
         try:
-            p = t.ns(["python3", PROBE, str(nftgen.mark_for(r.num)), "--health", r.iface], check=False, timeout=12)
+            extra = ([f"--endpoint={endpoint}"] if endpoint else []) + (["--udp"] if udp else [])
+            p = t.ns(["python3", PROBE, str(nftgen.mark_for(r.num)), "--health", r.iface, *extra],
+                     check=False, timeout=12)
             if p.returncode == 0:
-                latency = json.loads(p.stdout).get("latency_ms")
-                ms = latency if type(latency) is int and latency >= 0 else None
-        except (OSError, ValueError, AttributeError, subprocess.SubprocessError, system.SysError):
+                result = json.loads(p.stdout)
+                tls, icmp, datagrams = result["tls"], result["endpoint"], result["udp"]
+                if not valid_reply_count(tls, len(TARGETS)) or icmp is not None and not valid_reply_count(icmp, 4):
+                    return
+                if datagrams is not None and (not isinstance(datagrams, list) or len(datagrams) != len(TARGETS)
+                                              or any(pair is not None and not valid_reply_count(pair, 3)
+                                                     for pair in datagrams)):
+                    return
+                latency = result["latency_ms"]
+                if latency is not None and (type(latency) is not int or latency < 0):
+                    return
+                previous = r.group_probes[-1] if r.group_probes else None
+                reset = endpoint != r.group_endpoint or previous is not None and (
+                    previous.get("_owner") != owner or (previous["udp"] is None) != (datagrams is None))
+                if reset:
+                    r.group_endpoint = endpoint
+                    r.group_endpoint_seen = False
+                    r.group_udp_seen.clear()
+                if icmp and icmp[0]:
+                    r.group_endpoint_seen = True
+                rates = []
+                for i, pair in enumerate(datagrams or ()):
+                    if pair and pair[0]:
+                        r.group_udp_seen.add(i)
+                    if pair and i in r.group_udp_seen:
+                        rates.append(loss_pct(pair))
+                wall = time.time()
+                sample = {"at": wall, "_owner": owner, "_endpoint": endpoint, "latency_ms": latency,
+                          "tls": tls, "endpoint": icmp, "udp": datagrams,
+                          "endpoint_loss_pct": loss_pct(icmp) if icmp and r.group_endpoint_seen else None,
+                          "udp_loss_pct": min(rates, default=None)}
+                window = () if reset else tuple(s for s in r.group_probes if 0 <= wall - s["at"] <= PROBE_STALE)
+                r.group_probes = (*window, sample)[-balance.GROUP_RANGES["group_samples"][1]:]
+        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, system.SysError):
             pass
         finally:
-            r.group_probes = (*r.group_probes, ms)[-balance.GROUP_RANGES["group_samples"][1]:]
             r.group_probe_busy = False
 
     def _watch_connecting(self) -> None:

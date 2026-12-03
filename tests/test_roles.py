@@ -1,5 +1,6 @@
 """Сессии администраторов и изоляция групп."""
 import copy
+import json
 import os
 import random
 import tempfile
@@ -43,7 +44,7 @@ class GroupAccountTest(unittest.TestCase):
                                {"id": "u2", "owner": "boris", "verified": True}]
         self.store.mutate(seed)
         for fn, scope in ((clients.user_config, "client"), (clients.put_client_dns, "client"),
-                          (clients.client_speed_history, "client"),
+                          (clients.client_speed_history, "client"), (state.put_settings, None),
                           (exits.edit_upstream, "exit"), (state.get_state, "session"), (backup.get_backup, None)):
             self.assertEqual(auth.app.scopes.get(fn), scope)
         for scope, params in (("client", {"pk": "own"}), ("exit", {"uid": "u1"}), ("create-client", {})):
@@ -298,10 +299,27 @@ class GroupAccountTest(unittest.TestCase):
         u["pool_access"] = {"scope": "selected", "clients": [pk]}
         st["clients"][pk]["fixed_exit"] = u["id"]
         st["clients"][pk]["fixed_fallback"] = "auto"
+        st["routing"]["balance"] = {"on": True, "skip": [u["id"]], "group_loss": 40, "node_guard": False}
         restored = backup.clean_backup_state(st)
         self.assertEqual(restored["upstreams"][0]["pool_access"], u["pool_access"])
         self.assertEqual(restored["clients"][pk]["fixed_exit"], u["id"])
         self.assertEqual(restored["clients"][pk]["fixed_fallback"], "auto")
+        self.assertEqual(restored["routing"]["balance"], st["routing"]["balance"])
+
+    def test_quality_settings_merge_without_overwriting_other_routing_options(self):
+        stored = {"on": True, "skip": [], "group_samples": 3, "group_load": 75}
+        self.store.mutate(lambda st: st["routing"].update(balance=stored))
+        with mock.patch.multiple(state, store=self.store, engine=mock.Mock()):
+            state.put_settings(SimpleNamespace(json=lambda: {"balance_quality": {"group_loss": 40, "node_guard": False}}))
+            state.engine.trigger.assert_called_once_with()
+            saved = Store(self.store.path).snapshot()["routing"]
+            self.assertEqual(saved["balance"], {**stored, "group_loss": 40, "node_guard": False})
+            for value in (0, 101, True, 12.5, "25", None):
+                with self.subTest(value=value), self.assertRaises(HTTPError):
+                    state.put_settings(SimpleNamespace(json=lambda: {"balance_quality": {"group_loss": value}}))
+            with self.assertRaises(HTTPError):
+                state.put_settings(SimpleNamespace(json=lambda: {"balance_quality": {"node_guard": "false"}}))
+            self.assertEqual(self.store.snapshot()["routing"], saved)
 
     def test_owner_scope_restore_keeps_membership_when_group_accounts_are_absent(self):
         from test_api import good_state
@@ -481,6 +499,8 @@ class GroupAccountTest(unittest.TestCase):
             rows, active = state._pool_overview(st, "anna")
             with mock.patch.object(state.engine, "acct_state", "off"):
                 without_accounting, unknown = state._pool_overview(st, "anna")
+            health["shared"].update(group_quality="stable", probe_issues=["udp"], path_probe={"udp": [[2, 3], [3, 3]]})
+            latest, _ = state._pool_overview(st, "anna")
         self.assertEqual(active, 3)
         self.assertIsNone(unknown)
         self.assertEqual(rows, [
@@ -494,6 +514,7 @@ class GroupAccountTest(unittest.TestCase):
         self.assertEqual(without_accounting[0], {**rows[0], "remaining": None, "speed": None, "active_clients": None})
         self.assertEqual(without_accounting[1], {**rows[1], "active_clients": None})
         self.assertEqual(without_accounting[2], {**rows[2], "remaining": None, "active_clients": None})
+        self.assertEqual(latest[0], {**rows[0], "status": "available", "probe_warning": True})
 
     def test_group_journal_rejects_invalid_page_or_snapshot(self):
         req = SimpleNamespace(account="anna")
@@ -502,6 +523,42 @@ class GroupAccountTest(unittest.TestCase):
                 with self.assertRaises(HTTPError) as err:
                     state.balance_history(req, page, snapshot)
                 self.assertEqual(err.exception.code, 400)
+
+    def test_exit_quality_and_history_are_limited_to_owned_exits_for_group_admins(self):
+        st = self.store.snapshot()
+        st["client_owners"] = {"peer": "anna", "other": "boris"}
+        st["upstreams"] = [
+            {"id": "public", "name": "Current public name", "owner": "boris"},
+            {"id": "hidden", "name": "Hidden", "owner": "boris",
+             "pool_access": {"scope": "selected", "clients": ["other"]}},
+            {"id": "own", "name": "Own exit", "owner": "anna"},
+        ]
+        now = int(time.time())
+        event = {"at": now, "exit": "public", "name": "Old public name", "owner": "boris",
+                 "signal": "path", "status": "lossy", "previous": "stable", "probe": {"udp_loss_pct": 33}}
+        e = Engine(self.store)
+        e.exit_journal.append([event, {**event, "exit": "own"}, {**event, "exit": "hidden"},
+                               {**event, "exit": "own", "owner": "anna"}], now)
+        e.exit_availability.record([(now, "own", "anna", (1, 1, 1, 2)),
+                                    (now, "own", "boris", (0, 0, 3, 0))], now)
+        self.assertEqual([u["id"] for u in state._quality_exits(st, "anna")], ["own"])
+        self.assertEqual([u["id"] for u in state._quality_exits(st, None)], ["public", "hidden", "own"])
+        with (mock.patch.object(state, "engine", e), mock.patch.object(state.store, "snapshot", return_value=st),
+              mock.patch.object(state.time, "time", return_value=now)):
+            group = state.exit_history(SimpleNamespace(account="anna"), "1", "0")["rows"]
+            system = state.exit_history(SimpleNamespace(), "1", "0")["rows"]
+            user = SimpleNamespace(account="anna", headers={"X-AWGR-Exit": "public"})
+            self.assertEqual(state.exit_history(user, "1", "0")["rows"], [])
+            self.assertEqual(state.exit_availability(user, "own", "hour")["cells"][-1], [1, 1, 1, 2])
+            self.assertEqual(state.exit_availability(SimpleNamespace(), "own", "hour")["cells"][-1], [1, 1, 3, 2])
+            with self.assertRaises(HTTPError) as err:
+                state.exit_availability(user, "public", "hour")
+            self.assertEqual(err.exception.code, 404)
+        self.assertEqual([r["name"] for r in group], ["Own exit"])
+        self.assertEqual(group[0]["probe"], {"udp_loss_pct": 33})
+        self.assertNotIn("owner", group[0])
+        self.assertNotIn("exit", group[0])
+        self.assertEqual(len(system), 4)
 
     def test_group_journal_shows_own_events_and_redacts_guest_details(self):
         st = self.store.snapshot()
@@ -608,7 +665,7 @@ class GroupAccountTest(unittest.TestCase):
     def test_only_explicit_group_routes_are_enabled(self):
         expected = {
             "session": {"get_state", "logout", "totp_setup", "totp_enable", "totp_disable", "get_cps", "add_upstream",
-                        "balance_history"},
+                        "balance_history", "exit_history", "exit_availability"},
             "create-client": {"add_user"},
             "client": {"put_limits", "create_share", "renew_share", "delete_share", "put_client", "put_client_cps",
                        "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns",
@@ -1048,14 +1105,226 @@ class SharedPoolTest(unittest.TestCase):
         self.assertEqual(quality((None, None), "slow", 500, 2), "unreachable")
         self.assertEqual(quality((None, 35), "unreachable", 500, 2), "unreachable")
         self.assertEqual(quality((35, 140), "unreachable", 500, 2), "stable")
+        good = {"latency_ms": 42, "tls": [2, 2], "udp_loss_pct": 0, "endpoint_loss_pct": 50}
+        lossy = {**good, "udp_loss_pct": 33}
+        self.assertEqual(quality((good, good), "checking", 500, 2), "stable")
+        self.assertEqual(quality((good, lossy), "stable", 500, 2), "stable")
+        self.assertEqual(quality((lossy, lossy), "stable", 500, 2), "lossy")
+        self.assertEqual(quality((lossy, good), "lossy", 500, 2), "lossy")
+        self.assertEqual(quality((good, good), "lossy", 500, 2), "stable")
+        impaired = {**good, "tls": [1, 2]}
+        self.assertEqual(quality((impaired, impaired), "stable", 500, 2), "lossy")
+        self.assertEqual(quality((lossy, lossy), "stable", 500, 2, loss=35), "stable")
+        udp_only = {"latency_ms": None, "tls": [0, 2], "udp": [[3, 3], [0, 3]]}
+        self.assertEqual(quality((udp_only, udp_only), "checking", 500, 2), "lossy")
+        silent = {**udp_only, "udp": [[0, 3], [0, 3]]}
+        self.assertEqual(quality((silent, silent), "lossy", 500, 2), "unreachable")
 
     def test_probe_is_restricted_to_the_exit_interface_and_mark(self):
         r = UpRT(3, "config", "target")
         target = mock.Mock()
-        target.ns.return_value = SimpleNamespace(returncode=0, stdout='{"latency_ms": 123}')
-        TunnelsMixin._probe_group_exit(target, r)
-        self.assertEqual(r.group_probes, (123,))
-        self.assertEqual(target.ns.call_args.args[0][2:], [str(nftgen.mark_for(3)), "--health", r.iface])
+        result = {"latency_ms": 123, "tls": [2, 2], "udp": [[2, 3], [0, 3]], "endpoint": [0, 4]}
+        target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(result))
+        TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
+        self.assertEqual(target.ns.call_args.args[0][2:],
+                         [str(nftgen.mark_for(3)), "--health", r.iface, "--endpoint=192.0.2.2", "--udp"])
+        sample, = r.group_probes
+        self.assertEqual(sample["latency_ms"], 123)
+        self.assertEqual(sample["udp_loss_pct"], 33)
+        self.assertIsNone(sample["endpoint_loss_pct"])
+        target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps({
+            **result, "udp": [[0, 3], [0, 3]], "endpoint": [3, 4]}))
+        TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
+        self.assertEqual(r.group_probes[-1]["udp_loss_pct"], 100)
+        self.assertEqual(r.group_probes[-1]["endpoint_loss_pct"], 25)
+
+    def test_probe_rejects_invalid_counts_and_resets_the_baseline_on_owner_or_endpoint_change(self):
+        r = UpRT(3, "config", "target")
+        target = mock.Mock()
+        good = {"latency_ms": 21, "tls": [2, 2], "udp": [[3, 3], [3, 3]], "endpoint": [4, 4]}
+
+        def measure(result, endpoint, owner):
+            target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(result))
+            TunnelsMixin._probe_group_exit(target, r, endpoint, True, owner)
+
+        silent = {**good, "udp": [[0, 3], [0, 3]], "endpoint": [0, 4]}
+        measure(good, "192.0.2.1", "anna")
+        previous = r.group_probes
+        for invalid in ({"endpoint": [0, 0]}, {"tls": [3, 2]}, {"udp": [[4, 4], None]}):
+            measure({**good, **invalid}, "192.0.2.2", "boris")
+            self.assertIs(r.group_probes, previous)
+        measure(silent, "192.0.2.1", "boris")
+        sample, = r.group_probes
+        self.assertIsNone(sample["udp_loss_pct"])
+        self.assertIsNone(sample["endpoint_loss_pct"])
+        measure(good, "192.0.2.1", "boris")
+        measure(silent, "192.0.2.2", "boris")
+        sample, = r.group_probes
+        self.assertIsNone(sample["udp_loss_pct"])
+        self.assertIsNone(sample["endpoint_loss_pct"])
+
+    def test_quality_moves_clients_only_to_permitted_working_exits(self):
+        group, global_balancer = balance.GroupBalancer(), balance.Balancer()
+        home = self.member("home", "anna")
+        reserve = {**self.member("reserve", "boris"), "allowed_clients": {"mobile"}}
+        owners = {"mobile": "anna", "private": "anna"}
+        for quality, expected in (("stable", "home"), ("lossy", "reserve")):
+            members = [{**home, "quality": quality}, reserve]
+            grouped = group.plan(members, owners, global_balancer, .85, 100)
+            self.assertEqual(grouped, {"mobile": expected, "private": "home"})
+            self.assertEqual(global_balancer.plan(members, list(owners), 100), grouped)
+        self.assertEqual(group.decisions["mobile"]["reason"], "packet_loss")
+
+    def test_a_slow_but_working_exit_is_preferred_over_a_lossy_exit(self):
+        group = balance.GroupBalancer()
+        home, reserve = self.member("home", "anna", "lossy"), self.member("reserve", "boris", "slow")
+        for hold, expected in ((True, "home"), (False, "reserve")):
+            group.assign = {"client": "home"}
+            self.assertEqual(group.plan([home, reserve], {"client": "anna"}, balance.Balancer(), .85, 1000, hold=hold),
+                             {"client": expected})
+
+    def test_fixed_exit_degradation_respects_fallback_policy_and_node_guard(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        st["client_owners"] = {"client": "anna"}
+        st["clients"] = {"client": {"fixed_exit": "home", "fixed_fallback": "block"}}
+        st["upstreams"] = [{"id": uid, "name": uid, "num": num} for uid, num in (("home", 3), ("reserve", 4))]
+        for u in st["upstreams"]:
+            e.rt[u["id"]] = UpRT(u["num"], "config", "target")
+        e.health = {"home": {"healthy": True, "group_quality": "lossy"},
+                    "reserve": {"healthy": True, "group_quality": "stable"}}
+        e.group_bal = {"client": "reserve"}
+        self.assertEqual(e.default_out(st, "client"), "up:home")
+        st["clients"]["client"]["fixed_fallback"] = "auto"
+        self.assertEqual(e.default_out(st, "client"), "up:reserve")
+        e.node_health = {"hold": True}
+        self.assertEqual(e.default_out(st, "client"), "up:home")
+        e.health["home"].update(healthy=False, state="down")
+        self.assertEqual(e.default_out(st, "client"), "up:reserve")
+        st["upstreams"][1].update(owner="boris", verified=True, pool_access={"scope": "owner", "clients": []})
+        self.assertEqual(e.default_out(st, "client"), "block")
+
+    def test_node_guard_setting_pauses_only_for_confirmed_conditions(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        target = SimpleNamespace(key="test")
+        e.node_monitor.update = mock.Mock(side_effect=lambda *a, **kw: {"hold": True, "status": "shared"})
+        e._srv_up = True
+        e._update_node_health(target, st)
+        self.assertTrue(e.node_health["hold"])
+        st["routing"]["balance"] = {"node_guard": False}
+        with mock.patch("app.engine.time.time", return_value=1234):
+            e._update_node_health(target, st)
+        self.assertFalse(e.node_health["hold"])
+        self.assertEqual(e.node_health["status"], "shared")
+        self.assertEqual(e._exit_quality_since, 1234)
+        e._srv_up = False
+        e._update_node_health(target, st)
+        self.assertTrue(e.node_health["hold"])
+        self.assertEqual(e.node_monitor.update.call_count, 3)
+
+    def test_journal_records_retried_apply_once_and_explains_tls_failure(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        st["upstreams"] = [{"id": uid, "name": uid} for uid in ("home", "reserve")]
+        e.clients = [{"public_key": "client", "name": "Client"}]
+        e.group_balance_owners = {"client": "anna"}
+        e._group_applied = {"client": "home"}
+        e.group_bal = {"client": "reserve"}
+        e.group_balancer.decisions = {"client": {"from": "home", "to": "reserve", "reason": "packet_loss"}}
+        e.health = {"home": {"path_probe": {"tls": [0, 2], "udp": [[3, 3], [3, 3]]}}}
+        for _ in range(2):
+            with self.assertRaises(OSError), e._group_apply_attempt():
+                e._prepare_group_balance(st)
+                raise OSError("nft apply")
+        e._prepare_group_balance(st)
+        e._finish_group_balance("applied")
+        self.assertEqual(e._group_applied, {"client": "reserve"})
+        rows = e.balance_journal.history(time.time(), 7, 0, 10, lambda row: row)
+        self.assertEqual([(row["status"], row["reason"]) for row in rows],
+                         [("applied", "probe_unreachable"), ("failed", "probe_unreachable")])
+        self.assertTrue(all(row["source_loss_pct"] is None for row in rows))
+
+    def test_quality_after_node_recovery_only_uses_new_samples(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        u = {"id": "exit", "name": "Exit", "num": 3, "owner": "anna", "verified": True}
+        st["upstreams"] = [u]
+        e.health = {"exit": {"healthy": True, "state": "up"}}
+        e.target = SimpleNamespace(exists=True)
+        r = e.rt["exit"] = UpRT(3, "config", "target")
+        now = time.time()
+        good = {"at": now - 60, "_owner": "anna", "_endpoint": "192.0.2.2", "tls": [2, 2], "latency_ms": 35}
+        failed = {**good, "at": now - 30, "tls": [0, 2], "latency_ms": None}
+        with mock.patch("app.engine.tunnels.config.DRY_RUN", False), mock.patch.object(state, "engine", e):
+            r.group_probes = (good,)
+            e._update_group_health(None, st)
+            self.assertNotIn("_endpoint", state._quality_row(u, "anna")["probe"])
+            e.node_health = {"hold": True}
+            r.group_probes = (failed, failed)
+            e._update_group_health(None, st)
+            self.assertTrue(e._group_exit_available(st, u, ()))
+            self.assertEqual(state._quality_row(u, "anna")["probe"]["tls"], [0, 2])
+            e.node_health = {"hold": False}
+            e._exit_quality_since = now - 20
+            r.group_probes = (failed, {**failed, "at": now - 10})
+            e._update_group_health(None, st)
+            self.assertTrue(e._group_exit_available(st, u, ()))
+            r.group_probes = ({**failed, "at": now - 10}, {**failed, "at": now})
+            e._update_group_health(None, st)
+            self.assertFalse(e._group_exit_available(st, u, ()))
+            u["owner"] = "boris"
+            e._update_group_health(None, st)
+            self.assertIsNone(state._quality_row(u, "boris")["probe"])
+            next_owner = {**good, "_owner": "boris", "at": now}
+            r.group_probes = (next_owner, next_owner)
+            e._update_group_health(None, st)
+            self.assertEqual(state._quality_row(u, "boris")["status"], "stable")
+        events = e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row)
+        self.assertEqual([(event["owner"], event["status"]) for event in events], [("anna", "unreachable")])
+
+    def test_quality_journal_records_incidents_and_recovery_without_client_moves(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        st["upstreams"] = [{"id": "exit", "name": "Exit", "num": 3}]
+        e.health = {"exit": {"healthy": True, "state": "up"}}
+        r = e.rt["exit"] = UpRT(3, "config", "target")
+        sample = {"at": time.time(), "latency_ms": 35, "tls": [2, 2], "udp": [[2, 3], [2, 3]], "udp_loss_pct": 33}
+        with mock.patch("app.engine.tunnels.config.DRY_RUN", False):
+            healthy = {**sample, "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0}
+            r.group_probes = (healthy,)
+            e._update_group_health(None, st)
+            partial = {**healthy, "endpoint": [3, 4], "tls": [1, 2], "udp": [[2, 3], [3, 3]]}
+            r.group_probes = (healthy, partial)
+            e._update_group_health(None, st)
+            self.assertEqual(e.health["exit"]["group_quality"], "stable")
+            self.assertEqual(e.health["exit"]["probe_issues"], ["endpoint", "tls", "udp"])
+            r.group_probes = (sample, sample)
+            e._update_group_health(None, st)
+            e._update_group_health(None, st)
+            # A restart during an open incident must not create another onset.
+            e = Engine(e.store)
+            e.health = {"exit": {"healthy": True, "state": "up"}}
+            e.rt["exit"] = r
+            e._update_group_health(None, st)
+            r.group_probes = (healthy, healthy)
+            e._update_group_health(None, st)
+            r.group_probes = ({**partial, "at": 0},)
+            e._update_group_health(None, st)
+            self.assertIsNone(e.health["exit"]["path_probe"])
+            self.assertEqual(e.health["exit"]["probe_issues"], [])
+            self.assertTrue(e._group_exit_available(st, st["upstreams"][0], ()))
+            e.target = SimpleNamespace(exists=True)
+            with mock.patch.object(state, "engine", e):
+                self.assertEqual(state._quality_row(st["upstreams"][0], None)["status"], "checking")
+        history = e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row)
+        self.assertEqual([(row["status"], row["previous"]) for row in history],
+                         [("stable", "lossy"), ("lossy", "stable")])
 
     def test_group_diagnostic_checks_its_tunnel_without_following_fallback(self):
         data = self.enterContext(tempfile.TemporaryDirectory())

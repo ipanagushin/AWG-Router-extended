@@ -55,7 +55,8 @@ class RoutesMixin:
 
     def _member(self, st: dict, u: dict) -> dict:
         member = {"id": u["id"], "num": u["num"], "up": shaping.mbit(u.get("rate_up")),
-                  "down": shaping.mbit(u.get("rate_down"))}
+                  "down": shaping.mbit(u.get("rate_down")),
+                  "quality": self.health.get(u["id"], {}).get("group_quality", "stable")}
         if u.get("pool_access"):
             member["allowed_clients"] = {c["public_key"] for c in self.clients
                                          if self._pool_allows(st, u, c["public_key"])}
@@ -66,7 +67,8 @@ class RoutesMixin:
         g = st["routing"]
         cp = st["clients"].get(pk or "", {})
         if fixed := cp.get("fixed_exit"):
-            automatic = cp.get("fixed_fallback") == "auto" and not self._fixed_exit_available(st, fixed, pk)
+            automatic = cp.get("fixed_fallback") == "auto" and not self._fixed_exit_available(
+                st, fixed, pk, prefer_stable=True)
             return {"rules": [], "group": True if automatic else None, "default": "up:" + fixed, "custom": True,
                     "balanced": False, "rbal": False, "own": False, "fixed_exit": fixed}
         rules = g["rules"]
@@ -167,6 +169,7 @@ class RoutesMixin:
                 if r.get("balance") and r.get("enabled", True) and r.get("lists"):
                     groups[self.rule_group(r, pk, True)] = (r, [pk])
         recent = self.traffic.take_recent_rules()
+        hold = getattr(self, "node_health", {}).get("hold", False)
         old = getattr(self, "rbal", None) or {}
         self.rbal, plans, news, nums = {}, {}, {}, set()
         for g, (r, pks) in groups.items():
@@ -175,7 +178,8 @@ class RoutesMixin:
             b.feed_clients({(b.assign.get(pk), pk): d for (rid, pk), d in recent.items()
                             if rid == r["id"] and pk in pks}, now)
             members = self.rule_members(st, r)
-            plans[g], news[g] = b.plan(members, pks, now), b.pick([m for m in members if balance.eligible(m, None)])
+            plans[g] = b.plan(members, pks, now, hold=hold)
+            news[g] = b.pick([m for m in members if balance.eligible(m, None)])
             nums |= {m["num"] for m in members}
             self.rbal[g] = b
             mv = b.last_move
@@ -204,7 +208,7 @@ class RoutesMixin:
         members = self.balance_members(st)
         pks = [c["public_key"] for c in self.clients if c.get("ip")
                and self.policy_for(st, c["public_key"])["balanced"]]
-        self.bal = self.balancer.plan(members, pks, time.time())
+        self.bal = self.balancer.plan(members, pks, time.time(), hold=getattr(self, "node_health", {}).get("hold", False))
         self.bal_new = self.balancer.pick([m for m in members if balance.eligible(m, None)])
         self.bal_nums = {m["num"] for m in members}
         self._assign_groups(st)
@@ -219,7 +223,8 @@ class RoutesMixin:
     def _verify_owned_exits(self, st: dict) -> None:
         ready = {u["id"]: u["config"] for u in st["upstreams"] if u.get("owner") and not u.get("verified")
                  and u.get("enabled", True) and (h := self.health.get(u["id"], {})).get("healthy")
-                 and h.get("group_quality", "stable") in ("stable", "slow")}
+                 and not h.get("group_probe_stale")
+                 and h.get("group_quality", "stable") in balance.USABLE_QUALITY}
         if not ready:
             return
 
@@ -253,12 +258,13 @@ class RoutesMixin:
         threshold = options.get("group_load", balance.GROUP_DEFAULTS["group_load"]) / 100
         self.group_balance_owners = owners
         self.group_bal = self.group_balancer.plan(members, owners, self.balancer, threshold, time.monotonic(),
-                                                  all_owners=st.get("client_owners", {}))
+                                                  all_owners=st.get("client_owners", {}),
+                                                  hold=getattr(self, "node_health", {}).get("hold", False))
 
     def _group_exit_available(self, st: dict, u: dict, skip) -> bool:
         uid = u["id"]
         return (uid not in skip and uid in self.rt and (not u.get("owner") or u.get("verified"))
-                and self.health.get(uid, {}).get("group_quality", "stable") in ("stable", "slow")
+                and self.health.get(uid, {}).get("group_quality", "stable") in balance.USABLE_QUALITY
                 and self.resolve("up:" + uid, st) == u["num"])
 
     def group_balance_snapshot(self, st: dict, pk: str) -> dict:
@@ -280,6 +286,7 @@ class RoutesMixin:
             exits.append({"id": uid, "name": u["name"], "owner": u.get("owner"),
                           "available": available, "allowed": allowed, "excluded": uid in skip,
                           "latency_ms": health.get("group_latency_ms"), "quality": health.get("group_quality"),
+                          "probe": health.get("path_probe"),
                           "preference": u.get("group_preference", "normal")})
         loads = self.balancer.loads(members)
         for candidate in exits:
@@ -296,6 +303,8 @@ class RoutesMixin:
             hold = "awaiting_application"
         elif not planned:
             hold = "no_route"
+        elif getattr(self, "node_health", {}).get("hold"):
+            hold = "node_health"
         elif pk in active_on and len(active_on) == 1 and loads.get(planned, 0) * 100 >= threshold:
             hold = "only_active_client_on_exit"
         elif client_pause or pool_pause:
@@ -313,11 +322,18 @@ class RoutesMixin:
                 "client_cooldown_seconds": round(client_pause), "pool_cooldown_seconds": round(pool_pause),
                 "exits": exits}
 
-    def _fixed_exit_available(self, st: dict, uid: str, pk: str | None) -> bool:
+    def _fixed_exit_available(self, st: dict, uid: str, pk: str | None, *, prefer_stable: bool = False) -> bool:
         u = Store.upstream(st, uid)
         quality = self.health.get(uid, {}).get("group_quality", "stable")
-        return (u is not None and uid in self.rt and quality in ("stable", "slow")
-                and self.resolve_client("up:" + uid, st, pk) == u["num"])
+        if not (u is not None and uid in self.rt and quality in balance.USABLE_QUALITY
+                and self.resolve_client("up:" + uid, st, pk) == u["num"]):
+            return False
+        if quality != "lossy" or not prefer_stable or self.node_health.get("hold"):
+            return True
+        skip = (st["routing"].get("balance") or {}).get("skip") or ()
+        return not any(self.health.get(v["id"], {}).get("group_quality") == "stable"
+                       and self._group_exit_available(st, v, skip) and self._pool_allows(st, v, pk)
+                       for v in st["upstreams"])
 
     def default_out(self, st: dict, pk: str | None, pol: dict | None = None) -> str:
         """Выход по умолчанию клиента в терминах настроек: при балансировке — выход, который она

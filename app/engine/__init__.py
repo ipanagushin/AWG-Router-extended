@@ -24,6 +24,7 @@ from contextlib import contextmanager
 
 from .. import awgconf, balance, config, domains, group_access, hostnet, limits, lists, nftgen, system
 from ..balance_journal import BalanceJournal, utc_stamp
+from ..exit_availability import ExitAvailability
 from ..i18n import Msg, msg_of
 from ..store import TEXT_KINDS, Store
 from ..traffic import Traffic
@@ -31,6 +32,7 @@ from ..users import ServerManager
 from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
 from .diag import DiagMixin
 from .dns import DnsMixin
+from .node_health import NodeMonitor
 from .routes import RoutesMixin
 from .server import ServerMixin, V6_TABLE
 from .sni import SniMixin
@@ -135,6 +137,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.group_balancer = balance.GroupBalancer()
         self.group_access_ready_at = 0
         self.balance_journal = BalanceJournal(os.path.join(os.path.dirname(store.path), "balance-journal"))
+        self.exit_journal = BalanceJournal(os.path.join(os.path.dirname(store.path), "exit-journal"))
+        self.exit_availability = ExitAvailability(os.path.join(os.path.dirname(store.path), "exit-availability.sqlite"))
+        self._exit_incidents: dict[tuple[str, str | None, str], str] = {}
+        self._exit_incidents_loaded = False
         self.group_balance_owners: dict[str, str | None] = {}
         self._group_applied: dict[str, str | None] = {}
         self._group_applied_exits: dict[str, dict] = {}
@@ -142,7 +148,10 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._group_pending: dict[str, dict] = {}
         self._group_failed: set[str] = set()
         self._group_plan_ready = False
-        self._group_probe_slots = threading.BoundedSemaphore(16)
+        self._group_probe_slots = threading.BoundedSemaphore(8)
+        self.node_monitor = NodeMonitor()
+        self.node_health: dict = {}
+        self._exit_quality_since = 0.0
         self.bal: dict[str, str] = {}           # балансировка: клиент → id выхода (пусто — выключена)
         self.bal_new: str | None = None         # выход для нового клиента (ещё не в self.bal)
         self.bal_nums: set[int] = set()         # номера рабочих выходов балансировки
@@ -439,14 +448,21 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     reason = "exit_disabled"
                 elif previous_exit["id"] in skipped:
                     reason = "pool_excluded"
+                elif health.get("group_quality") == "unreachable":
+                    reason = "probe_unreachable"
             if reason == "initial" and pk in self._group_applied:
                 reason = "route_recovered"
+            sample = health.get("path_probe") or {}
+            loss_pct = balance.sample_loss(sample) if reason == "packet_loss" else 0
+            if reason == "packet_loss" and not loss_pct and (tls := sample.get("tls")) and not tls[0]:
+                reason = "probe_unreachable"
             pending[pk] = {"scope": "group", "decided_at": now, "client": pk,
                            "client_name": clients[pk].get("name") or clients[pk].get("ip") or pk[:8],
                            "group": group, "from": src, "from_name": source.get("name"), "from_owner": source.get("owner"),
                            "to": dst, "to_name": destination.get("name"), "to_owner": destination.get("owner"),
                            "reason": reason, "decision_from": cause_source,
                            "source_latency_ms": health.get("group_latency_ms"),
+                           "source_loss_pct": loss_pct or None,
                            "destination_latency_ms": target_health.get("group_latency_ms"),
                            "latency_threshold_ms": options.get("group_latency", balance.GROUP_DEFAULTS["group_latency"]),
                            **decision}
@@ -472,6 +488,19 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._group_failed.clear()
         else:
             self._group_failed.update(self._group_pending)
+
+    def _update_node_health(self, target: system.Target, st: dict) -> None:
+        probes = [window[-1] for u in st["upstreams"] if u.get("enabled", True)
+                  and (rt := self.rt.get(u["id"])) and (window := rt.group_probes)
+                  and window[-1].get("_owner") == u.get("owner")]
+        node = self.node_monitor.update(target, probes, demo=config.DRY_RUN)
+        guard = (st["routing"].get("balance") or {}).get("node_guard", balance.GROUP_DEFAULTS["node_guard"])
+        node.update(target_key=target.key, hold=bool(guard and node["hold"]) or self._srv_up is False)
+        if bool(self.node_health.get("hold")) != node["hold"]:
+            if not node["hold"]:
+                self._exit_quality_since = time.time()
+            self.event("warn" if node["hold"] else "info", Msg("ev.node_hold" if node["hold"] else "ev.node_resume"))
+        self.node_health = node
 
     def reconcile(self) -> None:
         try:
@@ -516,6 +545,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # сервер только что перезапущен: у контейнера новый PID, а интерфейс поднимается не сразу —
                 # этот проход не применяет ничего к старой цели, следующий (RECONCILE_INTERVAL) найдёт новую
                 self.applied_hash = None
+                self.exit_availability.record([], time.time(), node_hold=True)
                 return
             try:
                 self._watch_engine(t)
@@ -602,6 +632,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self._sync_rules(t, add_only=True)
             self._update_health(t, st)
             try:
+                self._update_node_health(t, st)
                 self._update_group_health(t, st)
                 self._verify_owned_exits(st)
                 if listed and (st.get("panel_accounts") or st.get("limits")):

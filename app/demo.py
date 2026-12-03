@@ -140,11 +140,56 @@ def main() -> None:
     if fixture.exists():
         demo = json.loads(fixture.read_text(encoding="utf-8"))
         engine._fake.accounting_rates = demo["rates"]
+        probes = {1: {"endpoint": [3, 4], "endpoint_loss_pct": 25, "udp": [[2, 3], [3, 3]], "udp_loss_pct": 0},
+                  2: {"endpoint": [4, 4], "endpoint_loss_pct": 0, "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0},
+                  4: {"endpoint": [4, 4], "endpoint_loss_pct": 0, "tls": [1, 2],
+                      "udp": [[2, 3], [2, 3]], "udp_loss_pct": 33}}
+
+        def demo_quic(st):
+            for u in st["upstreams"]:
+                if u["num"] in probes and u.get("owner") in ("demo-admin", "demo-partner"):
+                    u["quic"] = True
+
+        store.mutate(demo_quic)
+        exits = store.snapshot()["upstreams"]
+        engine._fake.probe_samples = {u["id"]: probes[u["num"]] for u in exits
+                                      if u["num"] in probes}
+        if not engine.exit_availability.path.exists():
+            seed_exit_availability(engine.exit_availability, exits, probes)
         engine.group_balancer.assign = demo["assigned"]
         engine.group_balancer.moved = dict.fromkeys(demo["assigned"], time.monotonic())
         engine._group_applied = dict(demo["assigned"])
     print(f"Demo: http://127.0.0.1:{args.port}/  admin / demo, demo-admin / demo-admin", flush=True)
     run()
+
+
+def seed_exit_availability(availability, exits: list[dict], probes: dict) -> None:
+    from .exit_availability import STEP, probe_signals
+
+    now = time.time()
+    latest = int(now) // STEP * STEP
+    observations = []
+    for u in exits:
+        if u["num"] not in probes or not u.get("enabled", True):
+            continue
+        current = probe_signals({"tls": [2, 2], **probes[u["num"]]}, False)
+        for i in range(24 * 3600 // STEP):
+            elapsed = i + u["num"] * 2
+            cycle = elapsed % 47
+            if cycle in (16, 17) or elapsed % 71 in (32, 33, 34):
+                continue
+            if i < 2:
+                signals = (1, *current[1:])
+            elif cycle in (9, 10):
+                signals = (3, 3, 3, 3)
+            elif cycle in (6, 7, 8, 11):
+                signals = (1, 1, 2, 2)
+            elif cycle in (20, 21, 22):
+                signals = (1, 2, 1, 1)
+            else:
+                signals = (1, 1, 1, 1)
+            observations.append((latest - i * STEP, u["id"], u.get("owner"), signals))
+    availability.record(observations, now)
 
 
 if __name__ == "__main__":

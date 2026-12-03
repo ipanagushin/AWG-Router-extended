@@ -672,11 +672,17 @@ async function refresh(auto = false) {
     // фоновый опрос шлёт отпечаток прошлого ответа: ничего не изменилось — сервер отвечает коротко, и
     // вкладка не перерисовывается (обновляются только время, процессор и память в шапке)
     const tagged = auto && S && S.tag;
-    const dayStart = new Date();
+    const now = new Date();
+    const dayStart = new Date(now);
     dayStart.setHours(0, 0, 0, 0);
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const hourStart = Math.floor(now.getTime() / 1000) - 60 * now.getMinutes() - now.getSeconds();
     const headers = {
       "X-AWGR-Day-Start": String(dayStart.getTime() / 1000),
+      "X-AWGR-Month-Start": String(monthStart.getTime() / 1000),
+      "X-AWGR-Hour-Start": String(hourStart),
       "X-Speeds": tab === "clients" ? "1" : "0",
+      "X-Speed-Window": tab === "overview" ? String(overviewSpeedMinutes) : "15",
       ...(tagged ? { "X-State-Tag": S.tag } : {})
     };
     const data = await api("GET", "state", undefined, STATE_TIMEOUT_MS, headers);
@@ -734,6 +740,7 @@ async function refresh(auto = false) {
     if (tab === "overview" && !anyModal()) {
       fillSpeedChart();
       fillGroupExitTimers();
+      fillQualityTimeline();
     }
     return;
   }
@@ -757,10 +764,10 @@ async function refresh(auto = false) {
   // при фоновом опросе не трогаем вкладки с формами и результатами проверок
   const securityWarningChanged =
     tab === "security" && groupAdmin() && JSON.stringify(previousExitWarning) !== JSON.stringify(S.group_exit_warning);
-  if (auto && !securityWarningChanged && !["overview", "clients", "exits", "pool", "accounts"].includes(tab)) return;
+  if (auto && !securityWarningChanged && !["overview", "clients", "exits", "accounts"].includes(tab)) return;
   if (auto && anyModal()) return;
   if (auto && tab === "accounts" && JSON.stringify(previousAccounts) === JSON.stringify(S.accounts)) return;
-  // не перерисовываем, пока человек печатает в поиске или выбирает сортировку
+  // не перерисовываем, пока человек работает с полем ввода
   const a = document.activeElement;
   if (
     auto &&
@@ -770,10 +777,10 @@ async function refresh(auto = false) {
     Date.now() - lastTyping < 15000
   )
     return;
-  const focusId = auto && ["accounts", "overview"].includes(tab) && $("#main").contains(a) ? a.id : "";
+  const focusId = auto && ["accounts", "overview", "clients"].includes(tab) && $("#main").contains(a) ? a.id : "";
   const t0 = performance.now();
   render();
-  if (focusId) document.getElementById(focusId)?.focus();
+  if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
   renderCost = performance.now() - t0;
 }
 
@@ -984,29 +991,27 @@ function render(force = false) {
   const views = new Map([
     ["overview", viewOverview],
     ["clients", viewClients],
-    ["exits", viewExits],
-    ["pool", viewPool],
+    ["exits", viewExitPool],
     ["accounts", viewAccounts],
     ["routing", viewRouting],
     ["server", viewServer],
     ["system", viewSystem],
     ["security", viewSecurity]
   ]);
+  if (tab === "pool") {
+    tab = "exits";
+    history.replaceState(null, "", "#exits");
+  }
   if (!views.has(tab)) tab = "overview";
   if (groupAdmin()) {
     for (const name of views.keys())
-      if (!["overview", "clients", "exits", "pool", "security"].includes(name)) views.delete(name);
+      if (!["overview", "clients", "exits", "security"].includes(name)) views.delete(name);
     if (!views.has(tab)) {
       tab = "clients";
       history.replaceState(null, "", "#clients");
     }
   } else {
     views.delete("security");
-    views.delete("pool");
-    if (tab === "pool") {
-      tab = "exits";
-      history.replaceState(null, "", "#exits");
-    }
     if (tab === "security") {
       tab = "system";
       history.replaceState(null, "", "#system");
@@ -1029,7 +1034,8 @@ function render(force = false) {
   if (tab === "clients" && clientParts) clientParts.banner = html.slice(0, html.length - clientParts.html.length);
   clientsShown = tab === "clients" ? clientParts : null;
   const speedChart = tab === "overview" && $("#client-speed-chart");
-  $("#main").innerHTML = html;
+  const main = $("#main");
+  if (tab !== "overview" || !patchQualityOverview(main, html)) main.innerHTML = html;
   if (speedChart) $("#client-speed-chart").replaceWith(speedChart);
   watchRules($("#main"));
   const bindTab = new Map(Object.entries(bind)).get(tab);
