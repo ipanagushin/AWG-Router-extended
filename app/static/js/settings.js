@@ -570,7 +570,7 @@ async function totpEnable() {
         <p style="margin-top:0"><b>${esc(fmtNum(1))}.</b> ${esc(t("sec.step1"))}</p>
         <p class="muted small" style="margin-bottom:4px">${esc(t("sec.manual"))}</p>
         <p class="mono" dir="ltr" style="margin:0 0 6px;overflow-wrap:anywhere">${esc(key)}</p>
-        <button type="button" class="btn sm" id="totp-copy">${esc(t("sec.copy_key"))}</button>
+        <button type="button" class="btn sm" data-icon="copy" id="totp-copy">${esc(t("sec.copy_key"))}</button>
         <p style="margin-bottom:6px"><b>${esc(fmtNum(2))}.</b> ${esc(t("sec.step2"))}</p>
         ${codeField("totp-code", t("sec.code"))}
         <label class="field"><span>${esc(t("pw.current"))}</span><input type="password" id="totp-pw" autocomplete="current-password" maxlength="128"></label>

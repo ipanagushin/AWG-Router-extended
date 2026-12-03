@@ -175,11 +175,11 @@ def main() -> None:
         exits = store.snapshot()["upstreams"]
         engine._fake.probe_samples = {u["id"]: probes[u["num"]] for u in exits
                                       if u["num"] in probes}
-        engine._fake.probe_samples[awg_exit] = {
-            "endpoint": [0, 4], "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0,
-        }
-        if not engine.exit_availability.path.exists():
-            seed_exit_availability(engine.exit_availability, exits, probes)
+        awg_probe = {"endpoint": [0, 4], "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0}
+        engine._fake.probe_samples[awg_exit] = awg_probe
+        if fresh or not engine.exit_availability.path.exists():
+            awg_num = next(u["num"] for u in exits if u["id"] == awg_exit)
+            seed_exit_availability(engine.exit_availability, exits, {**probes, awg_num: awg_probe})
         engine.group_balancer.assign = demo["assigned"]
         engine.group_balancer.moved = dict.fromkeys(demo["assigned"], time.monotonic())
         engine._group_applied = dict(demo["assigned"])
@@ -193,27 +193,31 @@ def seed_exit_availability(availability, exits: list[dict], probes: dict) -> Non
     now = time.time()
     latest = int(now) // STEP * STEP
     observations = []
+    samples = []
     for u in exits:
         if u["num"] not in probes or not u.get("enabled", True):
             continue
-        current = probe_signals({"tls": [2, 2], **probes[u["num"]]}, False)
+        current = {"tls": [2, 2], "latency_ms": 35, **probes[u["num"]]}
+        healthy = {**current, "tls": [2, 2], "udp": [[3, 3], [3, 3]],
+                   "udp_loss_pct": 0, "endpoint": None, "endpoint_loss_pct": None}
         for i in range(24 * 3600 // STEP):
             elapsed = i + u["num"] * 2
             cycle = elapsed % 47
             if cycle in (16, 17) or elapsed % 71 in (32, 33, 34):
                 continue
-            if i < 2:
-                signals = (1, *current[1:])
-            elif cycle in (9, 10):
-                signals = (3, 3, 3, 3)
-            elif cycle in (6, 7, 8, 11):
-                signals = (1, 1, 2, 2)
-            elif cycle in (20, 21, 22):
-                signals = (1, 2, 1, 1)
-            else:
-                signals = (1, 1, 1, 1)
-            observations.append((latest - i * STEP, u["id"], u.get("owner"), signals))
-    availability.record(observations, now)
+            for offset in range(0, STEP, 30):
+                at = latest - i * STEP + offset
+                if at >= int(now) // 30 * 30:
+                    continue
+                probe = {**(current if i < 2 else healthy), "at": at}
+                if cycle in (9, 10) and i > 1:
+                    probe.update(tls=[0, 2], udp=[[0, 3], [0, 3]], udp_loss_pct=100, latency_ms=None)
+                elif cycle in (6, 7, 8, 11, 20, 21, 22) and offset == 30 and i > 1:
+                    probe.update(udp=[[2, 3], [3, 3]])
+                identity = (at, u["id"], u.get("owner"))
+                observations.append((*identity, probe_signals(probe, False)))
+                samples.append((*identity, {"probe": probe, "udp_enabled": True}))
+    availability.record(observations, now, samples=samples)
 
 
 if __name__ == "__main__":

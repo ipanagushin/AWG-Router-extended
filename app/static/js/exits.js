@@ -10,9 +10,9 @@ function remainingHtml(quota, remaining) {
 }
 function poolLoadHtml(u) {
   if (!u.speed) return "—";
-  const ratio =
-    u.rate_down && u.rate_up ? Math.max((u.speed[1] * 8e-6) / u.rate_down, (u.speed[0] * 8e-6) / u.rate_up) : null;
-  const speed = speedHtml(u, false);
+  const [up, down] = u.speed;
+  const ratio = u.rate_down && u.rate_up ? Math.max((down * 8e-6) / u.rate_down, (up * 8e-6) / u.rate_up) : null;
+  const speed = `${transferHtml(fmtMbps(down), null)} <span class="nowrap">${transferHtml(null, fmtMbps(up))} ${esc(t("u.mbps"))}</span>`;
   return ratio == null
     ? speed
     : `<b>${esc(numFmt({ style: "percent", maximumFractionDigits: 1 }).format(ratio))}</b> <span class="small muted">${speed}</span>`;
@@ -115,10 +115,68 @@ function viewExitPool() {
   return viewExits() + (groupAdmin() ? viewPool() : "");
 }
 
+let exitPreview = null;
+
+function exitHourStrip(uid) {
+  const cache = exitPreview?.account === S.account.username ? exitPreview : null;
+  const intervals = cache?.data?.exits?.[uid];
+  if (!intervals)
+    return `<span class="exit-hour-message muted">${esc(t(cache?.failed ? "quality.exit_summary_unavailable" : "ls.loading"))}</span>`;
+
+  const { start, until, step } = cache.data;
+  const clock = dateFmt({ hour: "2-digit", minute: "2-digit" });
+  const at = (seconds) => new Date(seconds * 1000);
+  return `<span class="exit-hour-time" aria-hidden="true">${esc(clock.format(at(start)))}</span>
+    <div class="exit-hour-cells" role="list" aria-label="${esc(t("quality.timeline_last_hour"))}">
+      ${intervals
+        .map((slot, index) => {
+          const range = clock.formatRange(at(start + index * step), at(Math.min(until, start + (index + 1) * step)));
+          const states = qualitySignalStates.slice(1).filter((_, i) => slot.checks?.[i] || slot.aggregated?.[i]);
+          const label = [range, ...(states.length ? states : ["quality.no_sample"]).map((key) => t(key))].join(" · ");
+          return `<span class="exit-hour-cell" role="listitem" aria-label="${esc(label)}" title="${esc(label)}">${availabilitySegments(slot)}</span>`;
+        })
+        .join("")}
+    </div>
+    <span class="exit-hour-time" aria-hidden="true">${esc(clock.format(at(until)))}</span>`;
+}
+
+function exitHourPanel(u) {
+  return `<div class="exit-hour">
+    <div class="exit-hour-strip" data-exit-hour="${esc(u.id)}">${exitHourStrip(u.id)}</div>
+    <button type="button" class="btn sm exit-hour-history" data-exit-preview="${esc(u.id)}"
+      aria-label="${esc(t("quality.timeline_open_exit", { exit: u.name }))}">
+      ${esc(t("quality.exit_summary_history"))}
+    </button>
+  </div>`;
+}
+
+async function fillExitPreviews() {
+  const account = S.account.username;
+  const exits = $$("[data-exit-hour]")
+    .map((slot) => slot.dataset.exitHour)
+    .join(",");
+  const now = performance.now();
+  const previous = exitPreview?.account === account ? exitPreview : null;
+  if (previous?.exits === exits && (previous.pending || now - previous.at < 45000)) return;
+  const request = { account, exits, at: now, pending: true, data: previous?.data };
+  exitPreview = request;
+  try {
+    request.data = await api("GET", "exit-availability-preview", undefined, STATE_TIMEOUT_MS);
+  } catch (e) {
+    if (e instanceof AuthError) return;
+    request.failed = true;
+  } finally {
+    request.pending = false;
+  }
+  if (exitPreview !== request || tab !== "exits" || S?.account?.username !== account) return;
+  for (const slot of $$("[data-exit-hour]")) slot.innerHTML = exitHourStrip(slot.dataset.exitHour);
+}
+
 function viewExits() {
   const group = groupAdmin();
   const accounting = acctOn();
   const upstreams = group ? [...S.upstreams].sort((a, b) => Number(b.primary) - Number(a.primary)) : S.upstreams;
+  const qualityById = new Map((S.exit_quality || []).map((row) => [row.id, row]));
   const cards = upstreams
     .map((u) => {
       const h = u.health || {};
@@ -144,28 +202,34 @@ function viewExits() {
         if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
         else if (warning) st = poolStatusHtml(EXIT_WARNINGS.includes(h.group_quality) ? h.group_quality : "attention");
       }
-      const healthInfo =
-        group && u.enabled
-          ? [
-              h.group_latency_ms != null ? t("probe.ms", { n: h.group_latency_ms }) : "",
-              h.handshake_age != null ? t("ex.last_handshake", { ago: fmtHandshakeAge(h.handshake_age) }) : ""
-            ]
-              .filter(Boolean)
-              .join(" · ")
+      const quality = qualityById.get(u.id);
+      if (group && quality && !quotaSwitched(u) && !u.config_error) {
+        st = qualityStateHtml(
+          !u.verified && quality.status === "stable" ? { ...quality, status: "checking" } : quality
+        );
+      }
+      const latency = group && u.enabled && h.group_latency_ms != null ? t("probe.ms", { n: h.group_latency_ms }) : "";
+      const handshake =
+        group && u.enabled && h.handshake_age != null
+          ? t("ex.last_handshake", { ago: fmtHandshakeAge(h.handshake_age) })
           : "";
       const caps = rateHtml(u.rate_down, u.rate_up, false);
       const ver = u.kind === "socks5" ? "SOCKS5" : u.version ? `AWG ${u.version}` : u.config_error ? "" : "WireGuard";
       return `
-    <div class="panel exit ${u.enabled ? (warning ? "exit-probe-warning" : "") : "disabled-exit"}" style="--c:${lineVar(u)}">
-      <div class="exit-bar"></div>
+    <div class="${group ? "own-exit" : "panel"} exit ${u.enabled ? (warning ? "exit-probe-warning" : "") : "disabled-exit"}" style="--c:${lineVar(u)}">
+      ${group ? "" : '<div class="exit-bar"></div>'}
       <div class="exit-main">
         <div class="exit-head">
           <h3>${exitNameHtml(u.name, group ? "own" : null)}${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
           <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled") + sep("phrase") + u.name)}"><span></span></label>
         </div>
-        <div>${st}${healthInfo ? ` <span class="small muted">· ${esc(healthInfo)}</span>` : ""}</div>
-        ${issues.length ? `<div class="small warn-text">${esc(qualityIssueText(issues))}</div>` : ""}
-        ${group && accounting && u.enabled && u.over_quota ? `<div class="small warn-text">${esc(t("st.quota"))}</div>` : ""}
+        <div class="exit-health">
+          <div class="exit-health-status">${st}${latency ? ` <span class="small muted">· ${esc(latency)}</span>` : ""}</div>
+          ${group ? exitHourPanel(u) : ""}
+          ${issues.length ? `<div class="small warn-text">${esc(qualityIssueText(issues))}</div>` : ""}
+          ${group && accounting && u.enabled && u.over_quota ? `<div class="small warn-text">${esc(t("st.quota"))}</div>` : ""}
+          ${handshake ? `<div class="exit-health-note small muted">${esc(handshake)}</div>` : ""}
+        </div>
         ${!group && u.pool_access ? `<div class="small muted">${esc(t("pool.scope_" + u.pool_access.scope))}</div>` : ""}
         ${!group && u.owner && u.group_preference !== "normal" ? `<div class="small muted">${esc(t("pool.preference"))} · ${esc(t("pool.pref_" + u.group_preference))}</div>` : ""}
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
@@ -174,9 +238,9 @@ function viewExits() {
             group
               ? `
             <div><span>${esc(t("ex.month"))}</span><b>${accounting ? esc(fmtBytes(monthBytes(u))) : "—"}</b></div>
-            ${accounting && u.enabled ? `<div><span>${esc(t("pool.load"))}</span><div>${groupReady ? poolLoadHtml(u) : "—"}</div></div>` : ""}
+            <div><span>${esc(t("pool.remaining"))}</span>${remainingHtml(u.quota, accounting ? Math.max(0, u.quota - monthBytes(u)) : null)}</div>
             ${caps ? `<div><span>${esc(t("ex.rate"))}</span><b>${caps}</b></div>` : ""}
-            <div><span>${esc(t("pool.remaining"))}</span>${remainingHtml(u.quota, accounting ? Math.max(0, u.quota - monthBytes(u)) : null)}</div>`
+            ${accounting && u.enabled ? `<div class="exit-load"><span>${esc(t("pool.load"))}</span><div>${groupReady ? poolLoadHtml(u) : "—"}</div></div>` : ""}`
               : `
           <div><span>${esc(t("ex.server"))}</span><b><bdi>${esc(u.endpoint || "—")}</bdi></b></div>
           ${
@@ -194,10 +258,10 @@ function viewExits() {
         </div>
         ${u.refs.length ? `<div class="small muted">${esc(t("ex.used_by", { refs: tm(u.refs) }))}</div>` : ""}
         <div class="actions">
-          <button class="btn sm" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>
-          <button class="btn sm" data-edit="${u.id}">${esc(t("btn.edit"))}</button>
-          ${u.owner && !u.primary ? `<button class="btn sm" data-primary="${u.id}" title="${esc(t("acc.primary_hint"))}">${esc(t("acc.make_primary"))}</button>` : ""}
-          <button class="btn sm ghost danger" data-del="${u.id}">${esc(t("btn.delete"))}</button>
+          <button class="btn sm" data-icon="probe" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>
+          <button class="btn sm" data-icon="edit" data-edit="${u.id}">${esc(t("btn.edit"))}</button>
+          ${u.owner && !u.primary ? `<button class="btn sm" data-icon="primary" data-primary="${u.id}" title="${esc(t("acc.primary_hint"))}">${esc(t("acc.make_primary"))}</button>` : ""}
+          <button class="btn sm danger" data-icon="delete" data-del="${u.id}" aria-label="${esc(t("btn.delete"))}" title="${esc(t("btn.delete"))}"><span>${esc(t("btn.delete"))}</span></button>
           <span class="probe-res" data-probe-res="up:${u.id}">${probeHtml("up:" + u.id)}</span>
         </div>
       </div>
@@ -230,11 +294,22 @@ function viewExits() {
       <button class="btn primary" id="add-up">${esc(t("ov.add_exit"))}</button>
     </div>
     ${off}${shapingNotice()}
-    ${cards || `<div class="panel empty"><p>${esc(t("ex.empty"))}</p><p class="small">${esc(t("ex.empty_hint"))}</p></div>`}
+    ${cards ? (group ? `<div class="panel owned-exit-list">${cards}</div>` : cards) : `<div class="panel empty"><p>${esc(t("ex.empty"))}</p><p class="small">${esc(t("ex.empty_hint"))}</p></div>`}
     ${direct}
   </section>`;
 }
 bind.exits = () => {
+  if (groupAdmin() && $("[data-exit-preview]")) {
+    fillExitPreviews();
+    for (const button of $$("[data-exit-preview]"))
+      button.onclick = () => {
+        selectedQualityExit = button.dataset.exitPreview;
+        qualityTimelinePeriod = "hour";
+        goTab("overview");
+        $("#quality-timeline-title")?.focus({ preventScroll: true });
+        $(".quality-timeline")?.scrollIntoView({ block: "start" });
+      };
+  }
   const add = () => editUpstream(null);
   $("#add-up").onclick = add;
   $$("[data-edit]").forEach((b) => (b.onclick = () => editUpstream(b.dataset.edit)));

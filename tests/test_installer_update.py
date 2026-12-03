@@ -93,8 +93,10 @@ esac''')
         env = {k: v for k, v in os.environ.items() if not k.startswith("AWGR_")}
         env.update(PATH=f"{self.bin}:{env['PATH']}", INSTALLER_TEST_LOG=str(self.log),
                    RAN=str(self.root / "ran"), **overrides)
+        # The installer reads /dev/tty directly for interactive prompts.
         result = subprocess.run(["bash", str(self.installed / "install.sh"), *args], env=env,
-                                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=25)
+                                stdin=subprocess.DEVNULL, start_new_session=True,
+                                capture_output=True, text=True, timeout=25)
         return result, self.log.read_text() if self.log.exists() else ""
 
     def test_local_update_recreates_only_panel_even_if_awg_is_missing(self):

@@ -9,7 +9,7 @@ import time
 
 from .. import (awgconf, balance, checks, config, countries, group_access, hostnet, limits, lists, notify,
                 selfupdate, totp)
-from ..exit_availability import PERIODS as AVAILABILITY_PERIODS, transport_observation
+from ..exit_availability import KEEP as AVAILABILITY_KEEP, PERIODS as AVAILABILITY_PERIODS, transport_observation
 from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_access, panel_origin, panel_url, store, tls, updates)
 from ..probe import TARGETS as PROBE_TARGETS
@@ -227,14 +227,40 @@ def exit_history(req, page, snapshot):
     return _history_page(engine.exit_journal, page, snapshot, project)
 
 
-@app.get("/api/exit-availability/{uid}/{period}", scope="session")
-def exit_availability(req, uid, period):
+def _availability_account(req, uid, period):
     if period not in AVAILABILITY_PERIODS:
         checks.bad("err.bad_value")
     account = auth.request_account(req)
     if not any(u["id"] == uid for u in _quality_exits(store.snapshot(), account)):
         checks.bad("err.not_found", 404)
+    return account
+
+
+@app.get("/api/exit-availability/{uid}/{period}", scope="session")
+def exit_availability(req, uid, period):
+    account = _availability_account(req, uid, period)
     return engine.exit_availability.view(uid, account, period, time.time())
+
+
+@app.get("/api/exit-availability/{uid}/{period}/{stamp}", scope="session")
+def exit_availability_details(req, uid, period, stamp):
+    account = _availability_account(req, uid, period)
+    if not re.fullmatch(r"[0-9]{1,12}", stamp):
+        checks.bad("err.bad_value")
+    start, now = int(stamp), time.time()
+    step = AVAILABILITY_PERIODS[period]
+    if start % step or not now - AVAILABILITY_KEEP <= start <= now:
+        checks.bad("err.bad_value")
+    return engine.exit_availability.interval_details(uid, account, start, step, now)
+
+
+@app.get("/api/exit-availability-preview", scope="session")
+def exit_availability_preview(req):
+    account = auth.request_account(req)
+    if account is None:
+        return {}
+    uids = [u["id"] for u in _quality_exits(store.snapshot(), account)]
+    return engine.exit_availability.last_hour(uids, account, time.time())
 
 
 def _history_page(journal, page, snapshot, project):

@@ -384,13 +384,14 @@ function bindClientSpeed(pk) {
       if (output.isConnected) render();
     } catch (e) {
       if (output.isConnected && !(e instanceof AuthError))
-        output.innerHTML = `<p class="err" role="status">${esc(e.message)}</p>`;
+        output.innerHTML = `<div class="speed-empty err" role="status">${esc(e.message)}</div>`;
     } finally {
       loading = false;
     }
   };
   for (const button of buttons)
     button.onclick = () => {
+      if (button.dataset.period === period && (history || loading)) return;
       period = button.dataset.period;
       for (const other of buttons) other.setAttribute("aria-pressed", other === button);
       windowLabel.textContent = t(period === "hours" ? "speed.last_hours" : "speed.last_days");
@@ -462,10 +463,7 @@ bind.clients = () => {
 
 function goTab(name) {
   if (!leaveOk()) return;
-  if (tab === "server" && name !== "server") {
-    SRV = null;
-    srvDraft = null;
-  }
+  if (tab === "server" && name !== "server") resetServerView();
   tab = name;
   history.replaceState(null, "", "#" + tab);
   render();
@@ -587,6 +585,13 @@ function drawQr(img) {
   const style = getComputedStyle(box);
   const pad = parseFloat(style.paddingLeft),
     border = 2 * parseFloat(style.borderLeftWidth);
+  const layout = box.closest(".client-connect");
+  if (layout && layout.clientWidth) {
+    const column = Math.min(400, Math.floor(layout.clientWidth * 0.67));
+    const minimumWidth = Math.ceil((size * QR_MIN_MODULE_PX) / dpr) + 2 * pad + border;
+    layout.style.setProperty("--connect-qr-width", `${column}px`);
+    layout.classList.toggle("connect-split", layout.clientWidth >= 540 && column >= minimumWidth);
+  }
   const room = box.parentElement.clientWidth - border;
   const fitPx = Math.floor((Math.min(QR_TARGET_CSS_PX, room - 2 * pad) * dpr) / size);
   const modulePx = Math.max(QR_MIN_MODULE_PX, fitPx);
@@ -725,7 +730,7 @@ function editClient(pk, section = null) {
           <span class="hint">${esc(t("cl.expires_hint"))}</span></label>
         <div class="field"><span>${esc(t("cl.quota"))}</span>
           <div class="input-btn"><input type="number" id="c-quota" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${L.quota ? +(L.quota / 1024 ** 3).toFixed(3) : ""}">
-            <select id="c-period" style="width:auto"><option value="month" ${L.period !== "total" ? "selected" : ""}>${esc(t("cl.per_month"))}</option><option value="total" ${L.period === "total" ? "selected" : ""}>${esc(t("cl.in_total"))}</option></select></div>
+            <select id="c-period"><option value="month" ${L.period !== "total" ? "selected" : ""}>${esc(t("cl.per_month"))}</option><option value="total" ${L.period === "total" ? "selected" : ""}>${esc(t("cl.in_total"))}</option></select></div>
           <span class="hint">${esc(t("cl.quota_hint", { time: monthResetLocal() }))}</span></div>
       </div>
       <div class="row2">
@@ -740,8 +745,14 @@ function editClient(pk, section = null) {
     </div>
   `, // «Удалить клиента» — внизу окна слева, как «Удалить правило» в окне правила (владелец, 2026-11-20); на узком
     // телефоне подпись переносится внутри кнопки, кнопки остаются в одной строке
-    `<button class="btn danger left" id="c-delete">${esc(t("cl.delete"))}</button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`
+    `<button class="btn danger left" id="c-delete" data-icon="delete" aria-label="${esc(t("cl.delete"))}">
+      <span class="client-delete-full">${esc(t("cl.delete"))}</span><span class="client-delete-short">${esc(t("btn.delete"))}</span>
+    </button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`
   );
+
+  const clientTabs = $("#c-view");
+  const modalBody = clientTabs.closest(".modal-body");
+  modalBody.before(clientTabs);
 
   const pin = $("#c-fixed");
   const fallback = $("#c-fixed-fallback");
@@ -766,14 +777,7 @@ function editClient(pk, section = null) {
       }
       hostSel.disabled = false;
     };
-  const loadCps = async () => {
-    const box = $("#c-cps-box");
-    let info;
-    try {
-      info = await api("GET", "cps");
-    } catch {
-      return;
-    }
+  const drawCps = (box, info) => {
     const cur = c.cps ? c.cps.preset : "server";
     // шаблон сервера — это и есть пункт «по умолчанию»: отдельно его не показываем
     // (кроме клиента, за которым он закреплён раньше, чтобы его выбор было видно)
@@ -787,8 +791,8 @@ function editClient(pk, section = null) {
           <option value="custom" ${cur === "custom" ? "selected" : ""}>${esc(t("cps.custom"))}</option></select>
         <span class="hint">${esc(t("cl.cps_hint"))}</span></label>
       <div id="c-cps-custom" hidden></div>`;
-    const sel = $("#c-cps"),
-      custom = $("#c-cps-custom");
+    const sel = $("#c-cps", box),
+      custom = $("#c-cps-custom", box);
     const save = async (body) => {
       sel.disabled = true;
       try {
@@ -833,6 +837,7 @@ function editClient(pk, section = null) {
     };
   };
   let connectRequest = 0;
+  let cpsRequest;
   const loadConnect = async () => {
     const box = $("#c-conn");
     if (!c.has_config) {
@@ -842,27 +847,42 @@ function editClient(pk, section = null) {
     const id = ++connectRequest;
     const host = $("#c-config-host")?.value;
     const path = `users/${encodeURIComponent(pk)}/config`;
-    box.innerHTML = `<p class="muted">${esc(t("probe.checking"))}</p>`;
+    const loading = `<p class="client-connect-loading muted" role="status">${esc(t("probe.checking"))}</p>`;
+    if (!$(".client-connect-loading", box)) {
+      if ($(".client-connect", box)) box.insertAdjacentHTML("beforeend", loading);
+      else box.innerHTML = loading;
+    }
+    box.setAttribute("aria-busy", "true");
     try {
-      const cfg = host ? await api("POST", path, { host }) : await api("GET", path);
+      const [config, cps] = await Promise.allSettled([
+        host ? api("POST", path, { host }, STATE_TIMEOUT_MS) : api("GET", path, undefined, STATE_TIMEOUT_MS),
+        cpsRequest
+      ]);
       if (id !== connectRequest || !box.isConnected) return;
+      const cpsBox = $("#c-cps-box");
+      if (cps.status === "fulfilled" && cps.value && !cpsBox.firstElementChild) drawCps(cpsBox, cps.value);
+      if (config.status === "rejected") throw config.reason;
+      const cfg = config.value;
       box.innerHTML = `
         ${cfg.warn_host ? `<div class="notice warn">${esc(t("cl.warn_host"))}</div>` : ""}
-        <div class="connect">
-          <div class="qr-box">${qrImage(cfg.conf)}</div>
-          <div class="connect-actions">
-            <p class="small muted" style="margin-top:0">${esc(t("cl.qr_hint"))}</p>
-            <button class="btn" id="c-dl">${esc(t("cl.download"))}</button>
-            <button class="btn" id="c-link">${esc(t("cl.copy_link"))}</button>
-            <button class="btn ghost" id="c-copy">${esc(t("cl.copy_conf"))}</button>
-            <details class="small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
+        <div class="client-connect">
+          <div class="connect-transfer">
+            <button type="button" class="btn primary" id="c-dl" data-icon="download">${esc(t("cl.download"))}</button>
+            <button type="button" class="btn" id="c-link" data-icon="link">${esc(t("cl.copy_link"))}</button>
           </div>
+          <div class="connect-qr"><div class="qr-box">${qrImage(cfg.conf)}</div></div>
+          <p class="connect-hint small muted">${esc(t("cl.qr_hint"))}</p>
+          <button type="button" class="btn sm connect-copy" id="c-copy" data-icon="copy">${esc(t("cl.copy_conf"))}</button>
+          <details class="connect-config small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
         </div>`;
       $("#c-dl").onclick = () => download(cfg.filename, cfg.conf);
       $("#c-link").onclick = () => copyText(cfg.link);
       $("#c-copy").onclick = () => copyText(cfg.conf);
     } catch (e) {
-      if (id === connectRequest) box.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+      if (id === connectRequest && box.isConnected && !(e instanceof AuthError))
+        box.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+    } finally {
+      if (id === connectRequest) box.removeAttribute("aria-busy");
     }
   };
   if ($("#c-config-host")) $("#c-config-host").onchange = loadConnect;
@@ -870,11 +890,10 @@ function editClient(pk, section = null) {
   const showView = () => {
     $$("#c-view button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === view));
     $$(".c-pane").forEach((el) => (el.hidden = el.id !== "c-pane-" + view));
-    $("#c-save").hidden = view === "connect" || view === "stats";
-    $("#c-delete").hidden = view === "stats";
+    modalBody.scrollTop = 0;
     if (view === "connect" && !$("#c-pane-connect").dataset.loaded) {
       $("#c-pane-connect").dataset.loaded = 1;
-      if (c.has_config) loadCps();
+      if (c.has_config) cpsRequest = api("GET", "cps", undefined, STATE_TIMEOUT_MS);
       loadConnect();
     }
     if (view === "stats") loadSpeed();
@@ -882,6 +901,7 @@ function editClient(pk, section = null) {
   $$("#c-view button").forEach(
     (b) =>
       (b.onclick = () => {
+        if (view === b.dataset.v) return;
         view = b.dataset.v;
         showView();
       })
@@ -989,7 +1009,12 @@ function editClient(pk, section = null) {
   showView();
 
   $("#c-save").onclick = async () => {
-    if (badNumber(["c-quota", "c-rd", "c-ru"])) return;
+    const numberFields = ["c-quota", "c-rd", "c-ru"];
+    if (view !== "manage" && numberFields.some((id) => $("#" + id).validity.badInput)) {
+      view = "manage";
+      showView();
+    }
+    if (badNumber(numberFields)) return;
     try {
       const exp = $("#c-exp").value ? Math.floor(new Date($("#c-exp").value + "T23:59:59").getTime() / 1000) : null;
       const q = $("#c-quota").value.trim();
@@ -1044,8 +1069,10 @@ function editClient(pk, section = null) {
       toast(t("toast.saved_applying"));
       refresh();
     } catch (e) {
-      if (["rate_down", "rate_up"].includes(e.field)) {
-        view = "manage";
+      const field = $$("#modal .c-pane [data-field]").find((el) => el.dataset.field.split(" ").includes(e.field));
+      const pane = field?.closest(".c-pane");
+      if (pane?.hidden) {
+        view = pane.id.slice("c-pane-".length);
         showView();
       }
       toast(e.message, true);
@@ -1096,7 +1123,7 @@ function clientLinks(c, web, invites) {
   const row = (title, hint, url, id) => `<div class="manage-row">
       <div style="min-width:0"><b>${esc(title)}</b><div class="small muted">${esc(hint)}</div>
         ${url ? `<div class="mono small share-url" dir="ltr">${esc(url)}</div>` : ""}</div>
-      ${url ? `<div class="actions" style="flex:none"><button class="btn sm" id="${id}">${esc(t("btn.copy"))}</button></div>` : ""}
+      ${url ? `<div class="actions" style="flex:none"><button class="btn sm" data-icon="link" id="${id}">${esc(t("btn.copy"))}</button></div>` : ""}
     </div>`;
   return `<div class="client-links">
     ${web ? row(t("cl.share"), t("cl.share_hint"), c.share_url, "c-share-copy") : ""}

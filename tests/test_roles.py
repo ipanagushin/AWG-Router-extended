@@ -551,9 +551,23 @@ class GroupAccountTest(unittest.TestCase):
             self.assertEqual(state.exit_history(user, "1", "0")["rows"], [])
             self.assertEqual(state.exit_availability(user, "own", "hour")["cells"][-1], [1, 1, 1, 2])
             self.assertEqual(state.exit_availability(SimpleNamespace(), "own", "hour")["cells"][-1], [1, 1, 3, 2])
+            preview = state.exit_availability_preview(user)["exits"]
+            self.assertEqual(list(preview), ["own"])
+            self.assertEqual(preview["own"][-1]["aggregated"], [0, 1, 0])
+            self.assertEqual(state.exit_availability_preview(SimpleNamespace()), {})
             with self.assertRaises(HTTPError) as err:
                 state.exit_availability(user, "public", "hour")
             self.assertEqual(err.exception.code, 404)
+            stamp = str(now // 150 * 150)
+            self.assertEqual([r["state"] for r in state.exit_availability_details(user, "own", "hour", stamp)], [2])
+            self.assertEqual({r["state"] for r in state.exit_availability_details(SimpleNamespace(), "own", "hour", stamp)},
+                             {2, 3})
+            with self.assertRaises(HTTPError) as err:
+                state.exit_availability_details(user, "public", "hour", stamp)
+            self.assertEqual(err.exception.code, 404)
+            with self.assertRaises(HTTPError) as err:
+                state.exit_availability_details(user, "own", "hour", str(int(stamp) + 1))
+            self.assertEqual(err.exception.code, 400)
         self.assertEqual([r["name"] for r in group], ["Own exit"])
         self.assertEqual(group[0]["probe"], {"udp_loss_pct": 33})
         self.assertNotIn("owner", group[0])
@@ -665,7 +679,8 @@ class GroupAccountTest(unittest.TestCase):
     def test_only_explicit_group_routes_are_enabled(self):
         expected = {
             "session": {"get_state", "logout", "totp_setup", "totp_enable", "totp_disable", "get_cps", "add_upstream",
-                        "balance_history", "exit_history", "exit_availability"},
+                        "balance_history", "exit_history", "exit_availability", "exit_availability_details",
+                        "exit_availability_preview"},
             "create-client": {"add_user"},
             "client": {"put_limits", "create_share", "renew_share", "delete_share", "put_client", "put_client_cps",
                        "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns",

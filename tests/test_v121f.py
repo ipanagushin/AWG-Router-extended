@@ -794,7 +794,8 @@ class InterfaceTest(unittest.TestCase):
     def test_toasts_inside_open_window(self):
         """Н31. Сообщения — внутри открытого окна (оно в верхнем слое), после закрытия — снова на странице."""
         self.assertIn('[...document.querySelectorAll("dialog[open]")].pop() || document.body', self.js)   # окно над окном — верхнее
-        self.assertIn('document.body.append($("#toasts"))', self.js)
+        self.assertIn('const active = $("#modal2[open]") || $("#modal[open]");', self.js)
+        self.assertIn('(active || document.body).append($("#toasts"))', self.js)
 
     def test_dns_filter_shows_save_bar(self):
         """Н32. Галочка «только для адресов из ответов этого DNS» показывает «Сохранить»."""
@@ -819,7 +820,9 @@ class InterfaceTest(unittest.TestCase):
         """Н37: двойной Enter, выделение мышью за край окна, сообщение «нет связи» вместо «Failed to fetch»,
         курсор в поиске, стрелка справа налево, разделитель даты и времени."""
         self.assertIn('if ($("#n-save").disabled) return;', self.js)
-        self.assertIn('e.target.id === id && downOnBackdrop', self.js)                 # оба окна (1.23.0)
+        self.assertIn('for (const id of ["modal", "modal2"])', self.js)
+        self.assertIn("downOnBackdrop = e.target === dialog;", self.js)
+        self.assertIn("if (e.target === dialog && downOnBackdrop) dialog.close();", self.js)
         self.assertIn('new Error(t("status.offline"))', self.js)
         self.assertIn("setSelectionRange(...keepCaret)", self.js)
         self.assertNotIn('+ ", " +', self.js)

@@ -198,14 +198,14 @@ function render() {
           cfg
             ? `
         <ol class="share-steps"><li>${esc(t("share.step1"))}</li><li>${esc(t("share.step2"))}</li></ol>
-        <div class="connect">
-          <div class="qr-box">${qrImage(cfg.conf)}</div>
-          <div class="connect-actions">
-            <button class="btn" id="s-dl">${esc(t("cl.download"))}</button>
-            <button class="btn" id="s-link">${esc(t("cl.copy_link"))}</button>
-            <button class="btn ghost" id="s-copy">${esc(t("cl.copy_conf"))}</button>
-            <details class="small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
+        <div class="client-connect">
+          <div class="connect-transfer">
+            <button type="button" class="btn primary" id="s-dl" data-icon="download">${esc(t("cl.download"))}</button>
+            <button type="button" class="btn" id="s-link" data-icon="link">${esc(t("cl.copy_link"))}</button>
           </div>
+          <div class="connect-qr"><div class="qr-box">${qrImage(cfg.conf)}</div></div>
+          <button type="button" class="btn sm connect-copy" id="s-copy" data-icon="copy">${esc(t("cl.copy_conf"))}</button>
+          <details class="connect-config small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
         </div>`
             : `<div class="notice">${esc(t("share.no_config"))}</div>`
         }

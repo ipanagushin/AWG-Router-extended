@@ -12,6 +12,8 @@ from pathlib import Path
 STEP = 150
 CELLS = 24
 PERIODS = {"hour": STEP, "day": 3600}
+PREVIEW_STEP = 600
+PREVIEW_CELLS = 6
 KEEP = 25 * 3600
 log = logging.getLogger("awgr.exit_availability")
 
@@ -59,11 +61,12 @@ class ExitAvailability:
         self.lock = threading.Lock()
         self.seen: dict[tuple[int, str, str], tuple] = {}
         self.sample_times: dict[tuple[int, str, str], float] = {}
+        self.rounds_seen: set[tuple[str, float, str]] = set()
         self.pruned = -1
         self.marked = -1
 
     def record(self, rows: list[tuple], now: float, *, node_hold: bool = False, samples: Sequence[tuple] = ()) -> None:
-        """Store interval outcomes and the newest detailed probe in each slot."""
+        """Store interval outcomes and the individual completed path checks."""
         if not rows and not node_hold and not samples:
             return
         current = int(now) // STEP * STEP
@@ -77,13 +80,19 @@ class ExitAvailability:
                 if after != before:
                     changes[key] = after
             details = {}
+            rounds = {}
             for at, uid, owner, sample in samples:
                 key = (int(at) // STEP * STEP, uid, owner or "")
+                round_key = (uid, at, owner or "")
+                if round_key not in self.rounds_seen:
+                    state = _overall(*probe_signals(sample.get("probe") or {}, "latency" in (sample.get("issues") or ())))
+                    if state and now - KEEP <= at <= now:
+                        rounds[round_key] = (key[0], state, sample)
                 before = details[key][0] if key in details else self.sample_times.get(key, 0)
                 if at > before:
                     details[key] = (at, sample)
             mark_hold = node_hold and self.marked != current
-            if not changes and not mark_hold and not details:
+            if not changes and not mark_hold and not details and not rounds:
                 return
             hour = current // 3600
             try:
@@ -103,6 +112,11 @@ class ExitAvailability:
                         stamp INTEGER, exit TEXT, owner TEXT, observed REAL, payload TEXT,
                         PRIMARY KEY (exit, stamp, owner)
                     ) WITHOUT ROWID""")
+                    db.execute("""CREATE TABLE IF NOT EXISTS probe_rounds (
+                        exit TEXT, observed REAL, owner TEXT, stamp INTEGER, state INTEGER, payload TEXT,
+                        PRIMARY KEY (exit, observed, owner)
+                    ) WITHOUT ROWID""")
+                    db.execute("CREATE INDEX IF NOT EXISTS probe_rounds_by_owner ON probe_rounds (owner, observed)")
                     db.execute("CREATE TABLE IF NOT EXISTS node_holds (stamp INTEGER PRIMARY KEY)")
                     if mark_hold:
                         db.execute("INSERT OR IGNORE INTO node_holds VALUES (?)", (current,))
@@ -124,10 +138,15 @@ class ExitAvailability:
                         WHERE excluded.observed > slot_samples.observed""",
                         ((*key, at, json.dumps(sample, separators=(",", ":"), allow_nan=False))
                          for key, (at, sample) in details.items()))
+                    # The same result can appear in many reconciliations and again after a restart.
+                    db.executemany("INSERT OR IGNORE INTO probe_rounds VALUES (?, ?, ?, ?, ?, ?)",
+                                   ((*key, stamp, state, json.dumps(sample, separators=(",", ":"), allow_nan=False)
+                                     if state > 1 else None) for key, (stamp, state, sample) in rounds.items()))
                     if hour != self.pruned:
                         db.execute("DELETE FROM slots WHERE stamp < ?", (current - KEEP,))
                         db.execute("DELETE FROM slot_overall WHERE stamp < ?", (current - KEEP,))
                         db.execute("DELETE FROM slot_samples WHERE stamp < ?", (current - KEEP,))
+                        db.execute("DELETE FROM probe_rounds WHERE observed < ?", (current - KEEP,))
                         db.execute("DELETE FROM node_holds WHERE stamp < ?", (current - KEEP,))
                 self.pruned = hour
                 if mark_hold:
@@ -136,6 +155,8 @@ class ExitAvailability:
                 self.seen = {key: values for key, values in self.seen.items() if key[0] >= current - 600}
                 self.sample_times.update({key: at for key, (at, _) in details.items()})
                 self.sample_times = {key: at for key, at in self.sample_times.items() if key[0] >= current - 600}
+                self.rounds_seen.update(rounds)
+                self.rounds_seen = {key for key in self.rounds_seen if key[1] >= current - 600}
             except sqlite3.Error:
                 log.exception("exit availability write")
 
@@ -155,8 +176,8 @@ class ExitAvailability:
                 with closing(sqlite3.connect(self.path, timeout=1)) as db:
                     db.execute("BEGIN")
                     db.create_function("exit_outcome", 4, _overall, deterministic=True)
-                    has_overall = db.execute(
-                        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='slot_overall'").fetchone()
+                    tables = _tables(db)
+                    has_overall = "slot_overall" in tables
                     legacy = "exit_outcome(s.transport, s.icmp, s.tls, s.udp)"
                     overall = f"coalesce(o.state, {legacy})" if has_overall else legacy
                     join = "LEFT JOIN slot_overall AS o USING (exit, stamp, owner)" if has_overall else ""
@@ -173,11 +194,11 @@ class ExitAvailability:
                             if state:
                                 counts[0] -= 1
                                 counts[state] += 1
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='node_holds'").fetchone():
+                    if "node_holds" in tables:
                         for (stamp,) in db.execute("SELECT stamp FROM node_holds WHERE stamp BETWEEN ? AND ?",
                                                    (start, latest)):
                             intervals[(stamp - start) // step]["node_hold"] = True
-                    if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='slot_samples'").fetchone():
+                    if "slot_samples" in tables:
                         samples = db.execute("""SELECT slot, payload FROM (
                             SELECT (stamp - ?) / ? AS slot, payload,
                                 row_number() OVER (PARTITION BY (stamp - ?) / ? ORDER BY observed DESC, owner) AS rank
@@ -191,6 +212,119 @@ class ExitAvailability:
                                     intervals[index]["sample"] = sample
                             except (ValueError, TypeError):
                                 log.warning("invalid exit availability sample")
+                    for _, index, field, state, count in _distribution(db, tables, owner, start, step, now, uid):
+                        _count_outcomes(intervals[index], field, state, count)
+                    if "probe_rounds" in tables:
+                        examples = db.execute("""SELECT slot, payload FROM (
+                            SELECT (stamp - :start) / :step AS slot, payload,
+                                row_number() OVER (PARTITION BY (stamp - :start) / :step
+                                                  ORDER BY state DESC, observed DESC, owner) AS rank
+                            FROM probe_rounds WHERE exit = :uid AND observed BETWEEN :start AND :now
+                                AND (:owner IS NULL OR owner = :owner) AND state > 1
+                            ) WHERE rank = 1""", dict(uid=uid, owner=owner, start=start, step=step, now=now))
+                        for index, payload in examples:
+                            intervals[index]["example"] = json.loads(payload)
             except sqlite3.Error:
                 log.exception("exit availability read")
         return {"start": start, "until": int(now), "step": step, "resolution": STEP, "cells": cells, "intervals": intervals}
+
+    def last_hour(self, uids: list[str], owner: str, now: float) -> dict:
+        start = now - PREVIEW_STEP * PREVIEW_CELLS
+        series = {uid: [{} for _ in range(PREVIEW_CELLS)] for uid in uids}
+        if series and self.path.is_file():
+            with closing(sqlite3.connect(self.path, timeout=1)) as db:
+                db.execute("BEGIN")
+                db.create_function("exit_outcome", 4, _overall, deterministic=True)
+                for uid, index, field, state, count in _distribution(db, _tables(db), owner, start, PREVIEW_STEP, now):
+                    if (intervals := series.get(uid)) is not None:
+                        _count_outcomes(intervals[min(index, PREVIEW_CELLS - 1)], field, state, count)
+        return {"start": start, "until": now, "step": PREVIEW_STEP, "exits": series}
+
+    def interval_details(self, uid: str, owner: str | None, start: int, step: int, now: float) -> list[dict]:
+        """Return recorded checks in order, preserving older summaries and gaps."""
+        end = start + step
+        latest = min(int(now) // STEP * STEP, end - STEP)
+        entries = []
+        round_states: dict[tuple[int, str], int] = {}
+        measured = set()
+        if self.path.is_file():
+            params = dict(uid=uid, owner=owner, start=start, end=end, latest=latest, now=now)
+            with closing(sqlite3.connect(self.path, timeout=1)) as db:
+                db.execute("BEGIN")
+                tables = _tables(db)
+                if "probe_rounds" in tables:
+                    # A healthy round usually stores only its timestamp and outcome. The
+                    # snapshot can supply latency when it comes from that same round.
+                    join = ("LEFT JOIN slot_samples s ON s.exit=r.exit AND s.stamp=r.stamp "
+                            "AND s.owner=r.owner AND s.observed=r.observed") if "slot_samples" in tables else ""
+                    payload = "coalesce(r.payload, s.payload)" if join else "r.payload"
+                    for at, stamp, recorded_owner, state, raw in db.execute(f"""
+                        SELECT r.observed, r.stamp, r.owner, r.state, {payload}
+                        FROM probe_rounds r {join}
+                        WHERE r.exit=:uid AND r.observed>=:start AND r.observed<:end
+                            AND r.observed<=:now AND (:owner IS NULL OR r.owner=:owner)""", params):
+                        key = (stamp, recorded_owner)
+                        round_states[key] = max(state, round_states.get(key, 0))
+                        measured.add(stamp)
+                        entry = {"at": at, "state": state}
+                        if raw:
+                            sample = json.loads(raw)
+                            probe = sample.get("probe") or {}
+                            slow = "latency" in (sample.get("issues") or ())
+                            entry["signals"] = probe_signals(probe, slow)
+                            if slow and (tls := probe.get("tls")) and tls[0] == tls[1]:
+                                entry["slow"] = True
+                            if probe.get("latency_ms") is not None:
+                                entry["latency_ms"] = probe["latency_ms"]
+                        entries.append(entry)
+                if "slots" in tables:
+                    db.create_function("exit_outcome", 4, _overall, deterministic=True)
+                    legacy = "exit_outcome(transport, icmp, tls, udp)"
+                    join = "LEFT JOIN slot_overall USING (exit, stamp, owner)" if "slot_overall" in tables else ""
+                    outcome = f"coalesce(state, {legacy})" if join else legacy
+                    for stamp, recorded_owner, state, *signals in db.execute(f"""
+                        SELECT stamp, owner, {outcome}, transport, icmp, tls, udp FROM slots {join}
+                        WHERE exit=:uid AND stamp BETWEEN :start AND :latest
+                            AND (:owner IS NULL OR owner=:owner)""", params):
+                        if state <= round_states.get((stamp, recorded_owner), 0):
+                            continue
+                        measured.add(stamp)
+                        entries.append({"at": stamp, "until": min(stamp + STEP, now), "state": state,
+                                        "signals": signals, "summary": True})
+        entries.extend({"at": stamp, "until": min(stamp + STEP, now), "state": 0}
+                       for stamp in range(start, latest + STEP, STEP) if stamp not in measured)
+        return sorted(entries, key=lambda entry: (entry["at"], not entry.get("summary", False)))
+
+
+def _tables(db) -> set[str]:
+    return {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
+
+
+def _count_outcomes(summary, field, state, count) -> None:
+    summary.setdefault(field, [0, 0, 0])[state - 1] += count
+
+
+def _distribution(db, tables, owner, start, step, now, uid=None):
+    """Keep exact round counts separate from old summaries and transport-only outcomes."""
+    scope = (" AND exit = :uid" if uid is not None else "") + (" AND owner = :owner" if owner is not None else "")
+    params = dict(start=start, step=step, now=now, owner=owner, uid=uid)
+    round_states = {}
+    if "probe_rounds" in tables:
+        for exit_id, stamp, recorded_owner, state, index, count in db.execute(f"""
+            SELECT exit, stamp, owner, state, cast((observed - :start) / :step AS integer) AS bucket, count(*)
+            FROM probe_rounds
+            WHERE observed BETWEEN :start AND :now {scope}
+            GROUP BY exit, stamp, owner, state, bucket""", params):
+            key = (exit_id, stamp, recorded_owner)
+            round_states[key] = max(state, round_states.get(key, 0))
+            yield exit_id, index, "checks", state, count
+    if "slots" not in tables:
+        return
+    legacy = "exit_outcome(transport, icmp, tls, udp)"
+    join = "LEFT JOIN slot_overall USING (exit, stamp, owner)" if "slot_overall" in tables else ""
+    outcome = f"coalesce(state, {legacy})" if join else legacy
+    for exit_id, stamp, recorded_owner, state in db.execute(f"""
+        SELECT exit, stamp, owner, {outcome} FROM slots {join}
+        WHERE stamp BETWEEN :start AND :now {scope}""", params):
+        if state > round_states.get((exit_id, stamp, recorded_owner), 0):
+            yield exit_id, int((stamp - start) // step), "aggregated", state, 1

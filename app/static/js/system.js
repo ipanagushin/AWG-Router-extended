@@ -71,7 +71,7 @@ function viewSystem() {
         ${pub ? `<button class="btn sm" id="tls-setup">${esc(t("sy.tls_setup"))}</button>` : ""}
         ${pub && T.port80 && T.source === "letsencrypt" && !W ? `<button class="btn sm primary" id="tls-web">${esc(t("sy.tls_port80_btn"))}</button>` : ""}
         ${pub && T.source === "letsencrypt" && !T.port80 ? `<button class="btn sm" id="tls-renew">${esc(t("sy.tls_renew"))}</button>` : ""}
-        ${pub && W ? `<button class="btn sm ghost" id="tls-web-rm">${esc(t("sy.tls_web_remove"))}</button>` : ""}
+        ${pub && W ? `<button class="btn sm" data-icon="delete" id="tls-web-rm">${esc(t("sy.tls_web_remove"))}</button>` : ""}
         <button class="btn sm" id="upd-check">${esc(t("sy.check_updates"))}</button>
         ${standalone() ? "" : `<button type="button" class="btn sm" id="app-phone">${esc(t("app.btn"))}</button>`}
       </div>
@@ -279,7 +279,7 @@ function tlsModal() {
   openModal(
     t("tls.title"),
     body,
-    `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="tls-apply">${esc(t("tls.apply"))}</button>`
+    `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="tls-apply">${esc(t("tls.apply"))}</button>`
   );
   const paths = () => {
     const d = $("#tls-domain").value.trim().toLowerCase() || "example.com";
@@ -370,8 +370,8 @@ function webModal(w) {
     : `${tm(w.reason)}. ${t("web.manual", { dir: "/var/lib/awg-router/acme" })}`;
   const body = `<p>${esc(t("web.busy", { server }))}</p><p>${esc(text)}</p>
     <pre class="code" dir="ltr" id="web-snippet">${esc(w.snippet || "")}</pre>`;
-  const foot = `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button>
-    <button class="btn" id="web-copy">${esc(t("web.copy"))}</button>
+  const foot = `<button class="btn" data-close>${esc(t("btn.cancel"))}</button>
+    <button class="btn" data-icon="copy" id="web-copy">${esc(t("web.copy"))}</button>
     <button class="btn primary" id="web-go">${esc(w.auto ? t("web.add", { server: w.process || "" }) : t("web.check"))}</button>`;
   openModal(t("web.title"), body, foot);
   $("#web-copy").onclick = () => copyText(w.snippet || "");
