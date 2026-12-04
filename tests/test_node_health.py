@@ -4,9 +4,35 @@ from unittest import mock
 
 from app.balance import Balancer, GroupBalancer
 from app.engine.node_health import NodeMonitor
+from app.probe import TARGETS, direct_sample
 
 
 class NodeMonitorTest(unittest.TestCase):
+    def test_slowest_direct_response_counts_replies_only(self):
+        for timings, expected, fastest, slowest in (([24.1, 479.8], [24, 480], 24, 480),
+                                                     ([47, TimeoutError()], [47, None], 47, 47),
+                                                     ([TimeoutError(), 0.1], [None, 0], 0, 0),
+                                                     ([TimeoutError(), TimeoutError()], [None, None], None, None)):
+            with self.subTest(timings=expected), mock.patch("app.probe.answer_ms", side_effect=timings):
+                result = direct_sample()
+                self.assertEqual(result["tls"], [sum(ms is not None for ms in expected), 2])
+                self.assertEqual(result["tls_ms"], expected)
+                self.assertEqual(result["max_latency_ms"], slowest)
+                self.assertEqual(result["latency_ms"], fastest)
+
+    def test_partial_and_confirmed_direct_failure_are_distinct_from_shared_outage(self):
+        monitor = NodeMonitor()
+        monitor._publish({"tls": [1, 2], "latency_ms": 24, "route_missing": False}, 10)
+        self.assertEqual(monitor._view([], 10)["status"], "partial")
+
+        failed = {"tls": [0, 2], "latency_ms": None, "route_missing": False}
+        monitor._publish(failed, 40)
+        self.assertEqual(monitor._view([], 40)["status"], "confirming")
+        monitor._publish(failed, 70)
+        node = monitor._view([], 70)
+        self.assertEqual(node["status"], "direct")
+        self.assertFalse(node["hold"])
+
     def test_shared_hold_requires_a_known_direct_path_and_two_recent_exits(self):
         monitor = NodeMonitor()
         good = {"tls": [2, 2], "latency_ms": 24, "route_missing": False}
@@ -53,10 +79,12 @@ class NodeMonitorTest(unittest.TestCase):
         monitor.key = "node"
         target = mock.Mock()
         target.ns.return_value = SimpleNamespace(
-            returncode=0, stdout='{"tls":[2,2],"latency_ms":21,"route_missing":false}')
+            returncode=0, stdout='{"tls":[2,2],"tls_ms":[92,21],"latency_ms":21,"max_latency_ms":92,"route_missing":false}')
         monitor._run(target, "node")
         self.assertEqual(target.ns.call_args.args[0][2:], ["0", "--node-health"])
         self.assertTrue(monitor.known_path)
+        self.assertEqual(monitor.samples[-1]["max_latency_ms"], 92)
+        self.assertEqual(monitor.samples[-1]["tls_ms"], [92, 21])
 
     def test_malformed_direct_check_does_not_replace_the_last_sample(self):
         monitor = NodeMonitor()
@@ -64,7 +92,9 @@ class NodeMonitorTest(unittest.TestCase):
         monitor._publish({"tls": [2, 2], "latency_ms": 21, "route_missing": False}, 30)
         target = mock.Mock()
         for output in ('{"tls":[0,0],"latency_ms":null,"route_missing":true}',
-                       '{"tls":[0,2],"latency_ms":null}', '{"tls":[0,2],"latency_ms":-1,"route_missing":false}'):
+                       '{"tls":[0,2],"latency_ms":null}', '{"tls":[0,2],"latency_ms":-1,"route_missing":false}',
+                       '{"tls":[2,2],"latency_ms":21,"max_latency_ms":10,"route_missing":false}',
+                       '{"tls":[2,2],"tls_ms":[21,null],"latency_ms":21,"max_latency_ms":92,"route_missing":false}'):
             target.ns.return_value = SimpleNamespace(returncode=0, stdout=output)
             monitor._run(target, "node")
         self.assertEqual(monitor._view([], 32)["status"], "ok")
@@ -74,15 +104,20 @@ class NodeMonitorTest(unittest.TestCase):
         from app.api import state
 
         target = SimpleNamespace(key="node", exists=True)
-        sample = {"target_key": target.key, "at": 100, "tls": [0, 2], "latency_ms": None, "affected": 3,
-                  "hold": True, "status": "shared"}
+        sample = {"target_key": target.key, "at": 100, "tls": [1, 2], "tls_ms": [None, 70],
+                  "latency_ms": 70, "max_latency_ms": 70, "affected": 3, "hold": True, "status": "recovering"}
         with mock.patch.object(state, "engine", SimpleNamespace(node_health=sample)):
             with mock.patch.object(state.time, "time", return_value=140):
                 self.assertEqual(state._node_view(target, None, None)["affected"], 3)
-                self.assertNotIn("affected", state._node_view(target, None, "team"))
+                group_view = state._node_view(target, None, "team")
+                self.assertNotIn("affected", group_view)
+                self.assertEqual(group_view["max_latency_ms"], 70)
+                self.assertEqual(group_view["tls_targets"], TARGETS)
+                self.assertEqual(group_view["tls_ms"], [None, 70])
             with mock.patch.object(state.time, "time", return_value=300):
                 self.assertEqual(state._node_view(target, None, "team"),
-                                 {"service": "ok", "hold": False, "status": "checking"})
+                                 {"service": "ok", "check_interval": 30, "tls_targets": TARGETS,
+                                  "hold": False, "status": "checking"})
 
 
 class BalanceHoldTest(unittest.TestCase):

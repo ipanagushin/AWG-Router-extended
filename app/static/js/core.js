@@ -1160,9 +1160,7 @@ async function runProbe(k, after) {
   after();
   let result;
   try {
-    result = groupAdmin()
-      ? await api("POST", `upstreams/${encodeURIComponent(k.slice(3))}/probe`)
-      : await api("POST", "probe", { outbound: k });
+    result = await api("POST", "probe", { outbound: k });
   } catch (e) {
     result = { ok: false, error: e.message };
   }

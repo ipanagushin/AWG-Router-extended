@@ -85,9 +85,14 @@ class ExitAvailability:
                 key = (int(at) // STEP * STEP, uid, owner or "")
                 round_key = (uid, at, owner or "")
                 if round_key not in self.rounds_seen:
-                    state = _overall(*probe_signals(sample.get("probe") or {}, "latency" in (sample.get("issues") or ())))
+                    probe = sample.get("probe") or {}
+                    state = _overall(*probe_signals(probe, "latency" in (sample.get("issues") or ())))
                     if state and now - KEEP <= at <= now:
-                        rounds[round_key] = (key[0], state, sample)
+                        payload = sample
+                        if state == 1:
+                            latency = probe.get("latency_ms")
+                            payload = {"probe": {"latency_ms": latency}} if latency is not None else None
+                        rounds[round_key] = (key[0], state, payload)
                 before = details[key][0] if key in details else self.sample_times.get(key, 0)
                 if at > before:
                     details[key] = (at, sample)
@@ -141,7 +146,7 @@ class ExitAvailability:
                     # The same result can appear in many reconciliations and again after a restart.
                     db.executemany("INSERT OR IGNORE INTO probe_rounds VALUES (?, ?, ?, ?, ?, ?)",
                                    ((*key, stamp, state, json.dumps(sample, separators=(",", ":"), allow_nan=False)
-                                     if state > 1 else None) for key, (stamp, state, sample) in rounds.items()))
+                                     if sample is not None else None) for key, (stamp, state, sample) in rounds.items()))
                     if hour != self.pruned:
                         db.execute("DELETE FROM slots WHERE stamp < ?", (current - KEEP,))
                         db.execute("DELETE FROM slot_overall WHERE stamp < ?", (current - KEEP,))
@@ -253,11 +258,12 @@ class ExitAvailability:
                 db.execute("BEGIN")
                 tables = _tables(db)
                 if "probe_rounds" in tables:
-                    # A healthy round usually stores only its timestamp and outcome. The
-                    # snapshot can supply latency when it comes from that same round.
+                    # The exact slot snapshot retains the full healthy sample and may also
+                    # supply latency for rounds recorded before it was stored separately.
                     join = ("LEFT JOIN slot_samples s ON s.exit=r.exit AND s.stamp=r.stamp "
                             "AND s.owner=r.owner AND s.observed=r.observed") if "slot_samples" in tables else ""
-                    payload = "coalesce(r.payload, s.payload)" if join else "r.payload"
+                    payload = ("CASE WHEN r.state = 1 THEN coalesce(s.payload, r.payload) "
+                               "ELSE coalesce(r.payload, s.payload) END") if join else "r.payload"
                     for at, stamp, recorded_owner, state, raw in db.execute(f"""
                         SELECT r.observed, r.stamp, r.owner, r.state, {payload}
                         FROM probe_rounds r {join}
@@ -267,8 +273,13 @@ class ExitAvailability:
                         round_states[key] = max(state, round_states.get(key, 0))
                         measured.add(stamp)
                         entry = {"at": at, "state": state}
-                        if raw:
-                            sample = json.loads(raw)
+                        try:
+                            sample = json.loads(raw) if raw else None
+                        except (TypeError, ValueError):
+                            log.warning("invalid exit availability round")
+                            sample = None
+                        if isinstance(sample, dict):
+                            entry["sample"] = sample
                             probe = sample.get("probe") or {}
                             slow = "latency" in (sample.get("issues") or ())
                             entry["signals"] = probe_signals(probe, slow)

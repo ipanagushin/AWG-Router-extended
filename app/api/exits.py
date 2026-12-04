@@ -150,13 +150,14 @@ def _set_pool_access(u: dict, body: dict) -> None:
             u["share_revision"] = new_id("s")
 
 
-def exit_sharing_view(u: dict, engine: Engine) -> dict | None:
+def exit_sharing_view(u: dict, engine: Engine, *, system: bool) -> dict | None:
     if not u.get("owner"):
         return None
     revision = u.get("share_revision")
+    mode = (u.get("pool_access") or {}).get("scope", "shared")
     return {"groups": u.get("shared_groups", []), "revision": revision,
             "pending": bool(revision and engine.applied_exit_shares.get(u["id"]) != revision),
-            "mode": (u.get("pool_access") or {}).get("scope", "shared")}
+            "can_grant": mode != "selected", **({"mode": mode} if system else {})}
 
 
 def _sharing_impacts(st: dict, u: dict) -> dict:
@@ -187,7 +188,8 @@ def _sharing_exit(st: dict, req, uid: str) -> dict:
 def get_exit_sharing(req, uid):
     st = store.snapshot()
     u = _sharing_exit(st, req, uid)
-    return {**exit_sharing_view(u, engine), "impacts": _sharing_impacts(st, u)}
+    return {**exit_sharing_view(u, engine, system=auth.request_account(req) is None),
+            "impacts": _sharing_impacts(st, u)}
 
 
 @app.put("/api/upstreams/{uid}/sharing", scope="exit")
@@ -199,6 +201,9 @@ def edit_exit_sharing(req, uid):
     if "expected_revision" not in body:
         bad("err.bad_value", field="expected_revision")
 
+    def view(st, u):
+        return {**exit_sharing_view(u, engine, system=actor is None), "impacts": _sharing_impacts(st, u)}
+
     def change(st):
         u = _sharing_exit(st, req, uid)
         if actor:
@@ -207,14 +212,14 @@ def edit_exit_sharing(req, uid):
             bad("err.exit_share_group", field="group")
         groups = set(u.get("shared_groups", ()))
         if enabled == (group in groups):
-            return False, u["name"], {**exit_sharing_view(u, engine), "impacts": _sharing_impacts(st, u)}
+            return False, u["name"], view(st, u)
         if body["expected_revision"] != u.get("share_revision"):
             bad("err.exit_shares_changed", 409)
         if enabled:
             if group not in st.get("panel_accounts", {}):
                 bad("err.exit_share_group", field="group")
             if (u.get("pool_access") or {}).get("scope") == "selected":
-                bad("err.exit_share_selected", 409)
+                bad("err.exit_share_unavailable" if actor else "err.exit_share_selected", 409)
             groups.add(group)
         else:
             if "expected_impact" in body and body["expected_impact"] != _sharing_impacts(st, u)[group]:
@@ -227,7 +232,7 @@ def edit_exit_sharing(req, uid):
             if rates and (record := st.get("panel_accounts", {}).get(group)):
                 record["last_rates"] = rates
             group_access.removed(engine, st, group, time.time(), reason="revoked")
-        return True, u["name"], {**exit_sharing_view(u, engine), "impacts": _sharing_impacts(st, u)}
+        return True, u["name"], view(st, u)
 
     with engine.lock:
         changed, name, sharing = store.mutate(change)
@@ -497,13 +502,5 @@ def probe(req):
     out = checks.outbound(st, body.get("outbound"))
     try:
         return engine.probe(out)
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e)[:300]}
-
-
-@app.post("/api/upstreams/{uid}/probe", scope="exit")
-def probe_upstream(req, uid):
-    try:
-        return engine.probe("up:" + uid, owner=auth.request_account(req))
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:300]}

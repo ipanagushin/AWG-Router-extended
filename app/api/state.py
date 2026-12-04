@@ -19,6 +19,7 @@ from ..updates import installed_release
 from . import auth, clients, routing, server, telegram
 from .exits import exit_sharing_view
 from ..engine.common import KERNEL_MIN
+from ..engine.node_health import EVERY as NODE_CHECK_INTERVAL
 from ..engine.node_health import MAX_AGE as NODE_SAMPLE_MAX_AGE
 
 # -------------------------------------------------------------------- state
@@ -87,16 +88,23 @@ def _exit_scope(u: dict, account: str) -> str:
     return "key" if u.get("pool_access") else "pool"
 
 
-def _visible_group_exits(st: dict, account: str) -> tuple[list[dict], int | None]:
+def _active_exit_clients() -> dict[str, set[str]]:
+    active_by_exit: dict[str, set[str]] = {}
+    if engine.acct_state == "ok":
+        for pk, uids in engine.recent_client_exits.items():
+            for uid in uids:
+                active_by_exit.setdefault(uid, set()).add(pk)
+    return active_by_exit
+
+
+def _visible_group_exits(st: dict, account: str, *,
+                         active_by_exit: dict[str, set[str]] | None = None) -> tuple[list[dict], int | None]:
     """Ограниченные сведения о выходах, доступных группе или отдельным клиентам."""
     keys = {pk for pk, owner in st.get("client_owners", {}).items() if owner == account}
     skip = set((st["routing"].get("balance") or {}).get("skip") or [])
     accounting = engine.acct_state == "ok"
-    active_by_exit: dict[str, set[str]] = {}
-    if accounting:
-        for pk, uids in engine.recent_client_exits.items():
-            for uid in uids:
-                active_by_exit.setdefault(uid, set()).add(pk)
+    if active_by_exit is None:
+        active_by_exit = _active_exit_clients()
     active_in_pool = set()
     rows = []
     for u in st["upstreams"]:
@@ -168,9 +176,11 @@ def _node_view(target, phase: str | None, account: str | None) -> dict:
     same_target = target is not None and sample.get("target_key") == target.key
     fresh = same_target and 0 <= time.time() - sample.get("at", 0) <= NODE_SAMPLE_MAX_AGE
     keys = ("status", "at", "tls", "latency_ms")
-    return {"service": service,
+    return {"service": service, "check_interval": NODE_CHECK_INTERVAL, "tls_targets": PROBE_TARGETS,
             "hold": bool(same_target and sample.get("hold") and (fresh or service != "ok")),
             **({key: sample[key] for key in keys} if fresh else {"status": "checking"}),
+            **({"max_latency_ms": sample.get("max_latency_ms")} if fresh else {}),
+            **({"tls_ms": sample["tls_ms"]} if fresh and "tls_ms" in sample else {}),
             **({"affected": sample.get("affected", 0)} if fresh and account is None else {})}
 
 
@@ -533,21 +543,26 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
     rows = _client_rows(st, account, Store.group_default_rates(st, primary), bot_name=bot_name, peak_keys=peak_keys)
     primary_ids = {u["id"] for u in primary.values()}
     quality = [_quality_row(u, account) for u in _quality_exits(st, account)]
+    group_options = st["routing"].get("balance") or {}
+    exit_latency_threshold = group_options.get("group_latency", balance.GROUP_DEFAULTS["group_latency"])
     if account:
-        available, pool_active = _visible_group_exits(st, account)
+        active_by_exit = _active_exit_clients()
+        available, pool_active = _visible_group_exits(st, account, active_by_exit=active_by_exit)
+        accounting = engine.acct_state == "ok"
         upstreams, shared_exits = [], []
-        skip = (st["routing"].get("balance") or {}).get("skip") or ()
+        skip = group_options.get("skip") or ()
         for u in st["upstreams"]:
             if u.get("owner") == account:
                 view = _upstream_view(st, u, set(), {})
                 view.update(refs=[], fallback="block", effective="block", quota_action="notify",
-                            primary=u["id"] in primary_ids, sharing=exit_sharing_view(u, engine))
+                            primary=u["id"] in primary_ids, sharing=exit_sharing_view(u, engine, system=False),
+                            active_clients=len(active_by_exit.get(u["id"], ())) if accounting else None)
                 upstreams.append(view)
             elif account in Store.full_exit_groups(u):
                 uid = u["id"]
                 health = engine.health.get(uid, {})
                 shared_exits.append({"id": uid, "name": u["name"], "status": _pool_exit_status(st, u, ()),
-                                     "automatic": uid not in skip, "public": not u.get("pool_access"),
+                                     "automatic": uid not in skip,
                                      "probe_warning": bool(health.get("probe_issues")),
                                      "latency_ms": health.get("group_latency_ms") if u.get("enabled", True) else None})
         return {"account": {"username": account, "role": "group"}, "demo": config.DRY_RUN,
@@ -563,6 +578,7 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
                 "key_exits": [u for u in available if u["scope"] == "key"],
                 "pool_active_clients": pool_active, "exit_quality": quality,
                 "exit_probe_targets": PROBE_TARGETS,
+                "exit_latency_threshold": exit_latency_threshold,
                 "balance_activity": _balance_overview(st, account, local_day),
                 "panel": {"access": panel_access()}, "acct": {"state": engine.acct_state},
                 "version": installed_release(),
@@ -573,7 +589,6 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
     bal_members = {m["id"] for m in engine.balance_members(st)}
     bal_counts = _counts(engine.bal)
     group_counts = _counts(getattr(engine, "group_bal", {}))
-    group_options = st["routing"].get("balance") or {}
     return {
         "account": {"username": auth.SYSTEM_ACCOUNT, "role": "system"},
         "accounts": auth.account_summaries(st),
@@ -606,12 +621,13 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
         "tg_path": notify.paths.view(notify.cfg_of(st)["via"]),
         "upstreams": [{**_upstream_view(st, u, bal_members, bal_counts), "primary": u["id"] in primary_ids,
                        "pool_access": u.get("pool_access"),
-                       "sharing": exit_sharing_view(u, engine),
+                       "sharing": exit_sharing_view(u, engine, system=True),
                        "group_clients": group_counts.get(u["id"], 0)}
                       for u in st["upstreams"]],
         "balance": {"members": sorted(bal_members), "new": engine.bal_new},
         "exit_quality": quality,
         "exit_probe_targets": PROBE_TARGETS,
+        "exit_latency_threshold": exit_latency_threshold,
         "group_balance": {k: group_options.get(k, v) for k, v in balance.GROUP_DEFAULTS.items()},
         "group_balance_ranges": balance.GROUP_RANGES,
         "balance_activity": _balance_overview(st, None, local_day),

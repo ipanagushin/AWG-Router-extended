@@ -8,11 +8,13 @@ function remainingHtml(quota, remaining) {
   return `<div class="pool-quota"><b>${esc(fmtBytes(remaining))}</b> <span class="small muted">${esc(t("pool.of_total", { total: fmtBytes(quota) }))}</span>
     <div class="meter ${ratio <= 0.1 ? "hot" : ""}" aria-hidden="true"><span style="width:${ratio * 100}%"></span></div></div>`;
 }
-function poolLoadHtml(u) {
+function poolLoadHtml(u, compact = false) {
   if (!u.speed) return "—";
   const [up, down] = u.speed;
   const ratio = u.rate_down && u.rate_up ? Math.max((down * 8e-6) / u.rate_down, (up * 8e-6) / u.rate_up) : null;
-  const speed = `${transferHtml(fmtMbps(down), null)} <span class="nowrap">${transferHtml(null, fmtMbps(up))} ${esc(t("u.mbps"))}</span>`;
+  const speed = compact
+    ? `<span class="nowrap">${transferHtml(fmtMbps(down), fmtMbps(up))}</span> ${esc(t("u.mbps"))}`
+    : `${transferHtml(fmtMbps(down), null)} <span class="nowrap">${transferHtml(null, fmtMbps(up))} ${esc(t("u.mbps"))}</span>`;
   return ratio == null
     ? speed
     : `<b>${esc(numFmt({ style: "percent", maximumFractionDigits: 1 }).format(ratio))}</b> <span class="small muted">${speed}</span>`;
@@ -123,7 +125,7 @@ function viewSharedExits() {
   const rows = exits
     .map(
       (u) => `<li class="shared-exit-row"><div class="shared-exit-info">
-      <b><bdi>${esc(u.name)}</bdi></b><small class="muted">${esc(t(u.public ? "sharing.mode_shared" : "sharing.mode_owner"))}${u.automatic ? "" : ` · ${esc(t("sharing.manual_only"))}`}</small></div>
+      <b><bdi>${esc(u.name)}</bdi></b>${u.automatic ? "" : `<small class="muted">${esc(t("sharing.manual_only"))}</small>`}</div>
       <div class="shared-exit-status">${poolStatusHtml(poolDisplayStatus(u))}${u.latency_ms == null ? "" : `<small class="muted">${esc(t("probe.ms", { n: u.latency_ms }))}</small>`}</div></li>`
     )
     .join("");
@@ -199,11 +201,15 @@ async function fillExitPreviews() {
 function viewExits() {
   const group = groupAdmin();
   const accounting = acctOn();
-  const upstreams = group ? [...S.upstreams].sort((a, b) => Number(b.primary) - Number(a.primary)) : S.upstreams;
   const qualityById = new Map((S.exit_quality || []).map((row) => [row.id, row]));
-  const cards = upstreams
+  const cards = S.upstreams
     .map((u) => {
       const h = u.health || {};
+      const accessMode = group ? "" : u.sharing?.mode;
+      const sharingStatus = [
+        accessMode ? esc(t("sharing.mode_" + accessMode)) : "",
+        u.sharing?.pending ? `<span role="status">${esc(t("sharing.pending"))}</span>` : ""
+      ].filter(Boolean);
       const issues = u.enabled ? h.probe_issues || [] : [];
       const warning =
         h.healthy &&
@@ -244,28 +250,47 @@ function viewExits() {
       ${group ? "" : '<div class="exit-bar"></div>'}
       <div class="exit-main">
         <div class="exit-head">
-          <h3>${exitNameHtml(u.name, group ? "own" : null)}${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${u.primary ? ` <span class="tag">${esc(t("acc.primary"))}</span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
+          <h3><bdi>${esc(u.name)}</bdi>${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
           <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled") + sep("phrase") + u.name)}"><span></span></label>
         </div>
         <div class="exit-health">
           <div class="exit-health-status">${st}${latency ? ` <span class="small muted">· ${esc(latency)}</span>` : ""}</div>
           ${group ? exitHourPanel(u) : ""}
-          ${issues.length ? `<div class="small warn-text">${esc(qualityIssueText(issues))}</div>` : ""}
+          ${
+            issues.length
+              ? group
+                ? `<ul class="exit-health-issues small warn-text">${issues.map((issue) => `<li>${esc(t("quality.issue_" + issue))}</li>`).join("")}</ul>`
+                : `<div class="small warn-text">${esc(qualityIssueText(issues))}</div>`
+              : ""
+          }
           ${group && accounting && u.enabled && u.over_quota ? `<div class="small warn-text">${esc(t("st.quota"))}</div>` : ""}
           ${handshake ? `<div class="exit-health-note small muted">${esc(handshake)}</div>` : ""}
         </div>
-        ${u.sharing ? `<div class="exit-sharing-label small muted">${esc(t("sharing.mode_" + (u.sharing.mode || "shared")))}${u.sharing.pending ? ` · <span role="status">${esc(t("sharing.pending"))}</span>` : ""}</div>` : !group && u.pool_access ? `<div class="small muted">${esc(t("pool.scope_" + u.pool_access.scope))}</div>` : ""}
+        ${
+          sharingStatus.length
+            ? `<div class="exit-sharing-label small muted">${sharingStatus.join(" · ")}</div>`
+            : !group && u.pool_access
+              ? `<div class="small muted">${esc(t("pool.scope_" + u.pool_access.scope))}</div>`
+              : ""
+        }
         ${!group && u.owner && u.group_preference !== "normal" ? `<div class="small muted">${esc(t("pool.preference"))} · ${esc(t("pool.pref_" + u.group_preference))}</div>` : ""}
         ${u.config_error ? `<p class="err">${esc(tm(u.config_error))}</p>` : ""}
-        <div class="kv">
-          ${
-            group
-              ? `
-            <div><span>${esc(t("ex.month"))}</span><b>${accounting ? esc(fmtBytes(monthBytes(u))) : "—"}</b></div>
-            <div><span>${esc(t("pool.remaining"))}</span>${remainingHtml(u.quota, accounting ? Math.max(0, u.quota - monthBytes(u)) : null)}</div>
-            ${caps ? `<div><span>${esc(t("ex.rate"))}</span><b>${caps}</b></div>` : ""}
-            ${accounting && u.enabled ? `<div class="exit-load"><span>${esc(t("pool.load"))}</span><div>${groupReady ? poolLoadHtml(u) : "—"}</div></div>` : ""}`
-              : `
+        ${
+          group
+            ? `<dl class="own-exit-stats">
+            <div class="exit-active-clients"><dt title="${esc(t("ex.active_hint"))}">${esc(t("pool.active_clients"))}</dt>
+              <dd><b>${u.active_clients == null ? "—" : esc(fmtNum(u.active_clients))}</b></dd></div>
+            <div class="exit-load"><dt>${esc(t("pool.load"))}</dt>
+              <dd>${accounting && u.enabled && groupReady ? poolLoadHtml(u, true) : "—"}</dd></div>
+            <div><dt>${esc(t("ex.month_traffic"))}</dt><dd>
+              <b>${accounting ? esc(fmtBytes(monthBytes(u))) : "—"}</b>
+              <div class="exit-quota-left small muted">${u.quota ? `<span>${esc(t("pool.remaining"))}</span>` : ""}
+                ${remainingHtml(u.quota, accounting ? Math.max(0, u.quota - monthBytes(u)) : null)}
+              </div></dd></div>
+            <div><dt>${esc(t("ex.exit_rate_limit"))}</dt>
+              <dd><b>${caps || "—"}</b>${caps ? ` <span class="small muted">${esc(t("u.mbps"))}</span>` : ""}</dd></div>
+            </dl>`
+            : `<div class="kv">
           <div><span>${esc(t("ex.server"))}</span><b><bdi>${esc(u.endpoint || "—")}</bdi></b></div>
           ${
             u.kind === "socks5"
@@ -277,17 +302,22 @@ function viewExits() {
           ${balOn() && u.balance ? `<div><span>${esc(t("ex.bal"))}</span><b>${esc(t("ex.bal_clients", { n: u.bal_clients }))}</b></div>` : ""}
           ${u.quota ? `<div><span>${esc(t(u.quota_action === "notify" ? "ex.limit_notify" : "ex.limit"))}</span><b>${exitQuota(u)}</b></div>` : ""}
           ${u.quota && u.quota_action !== "notify" ? `<div><span>${esc(t("ex.quota_action"))}</span><b>${outChip(u.quota_action)}</b></div>` : ""}
-          <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div>`
-          }
-        </div>
+          <div><span>${esc(t("ex.on_fail"))}</span><b>${outChip(u.fallback)}</b></div></div>`
+        }
         ${u.refs.length ? `<div class="small muted">${esc(t("ex.used_by", { refs: tm(u.refs) }))}</div>` : ""}
-        <div class="actions">
-          <button class="btn sm" data-icon="probe" data-probe="up:${u.id}">${esc(t("btn.check"))}</button>
-          <button class="btn sm" data-icon="edit" data-edit="${u.id}">${esc(t("btn.edit"))}</button>
-          ${u.sharing ? `<button class="btn sm" data-share-exit="${u.id}">${esc(t("sharing.manage"))}${u.sharing.groups.length ? ` <span class="exit-share-count">${esc(fmtNum(u.sharing.groups.length))}</span>` : ""}</button>` : ""}
-          ${u.owner && !u.primary ? `<button class="btn sm" data-icon="primary" data-primary="${u.id}" title="${esc(t("acc.primary_hint"))}">${esc(t("acc.make_primary"))}</button>` : ""}
+        <div class="actions exit-actions">
+          ${group ? "" : `<button class="btn sm" data-icon="probe" data-probe="up:${u.id}"><span>${esc(t("btn.check"))}</span></button>`}
+          <button class="btn sm" data-icon="edit" data-edit="${u.id}"><span>${esc(t("btn.edit"))}</span></button>
+          ${
+            u.sharing
+              ? `<button class="btn sm" data-share-exit="${u.id}" aria-label="${esc(t("sharing.manage"))}">
+            <span class="exit-share-label">${esc(t("sharing.manage"))}</span>
+            ${group ? `<span class="exit-share-label-short">${esc(t("sharing.manage_short"))}</span>` : ""}
+            ${u.sharing.groups.length ? `<span class="exit-share-count">${esc(fmtNum(u.sharing.groups.length))}</span>` : ""}</button>`
+              : ""
+          }
           <button class="btn sm danger" data-icon="delete" data-del="${u.id}" aria-label="${esc(t("btn.delete"))}" title="${esc(t("btn.delete"))}"><span>${esc(t("btn.delete"))}</span></button>
-          <span class="probe-res" data-probe-res="up:${u.id}">${probeHtml("up:" + u.id)}</span>
+          ${group ? "" : `<span class="probe-res" data-probe-res="up:${u.id}">${probeHtml("up:" + u.id)}</span>`}
         </div>
       </div>
     </div>`;
@@ -339,20 +369,6 @@ bind.exits = () => {
   $("#add-up").onclick = add;
   $$("[data-edit]").forEach((b) => (b.onclick = () => editUpstream(b.dataset.edit)));
   $$("[data-share-exit]").forEach((b) => (b.onclick = () => openExitSharing(upstreamById(b.dataset.shareExit))));
-  $$("[data-primary]").forEach(
-    (b) =>
-      (b.onclick = async () => {
-        b.disabled = true;
-        try {
-          await api("PUT", "upstreams/" + b.dataset.primary, { primary: true });
-          await refresh();
-        } catch (e) {
-          if (!(e instanceof AuthError)) toast(e.message, true);
-        } finally {
-          b.disabled = false;
-        }
-      })
-  );
   $$("[data-probe]").forEach(
     (b) =>
       (b.onclick = () => {
@@ -426,38 +442,46 @@ async function openExitSharing(u) {
   }
 
   function render() {
-    const mode = sharing.mode || "shared";
+    const mode = groupAdmin() ? null : sharing.mode;
+    // A previous panel process can still serve the API while the new static files are already on disk.
+    const canGrant = sharing.can_grant ?? sharing.mode !== "selected";
     const modeHint =
       mode === "shared" ? "sharing.pool_stays" : mode === "owner" ? "sharing.owner_hint" : "err.exit_share_selected";
     root.setAttribute("aria-busy", String(!ready));
-    root.innerHTML = `<section class="exit-share-mode">
+    const modeSection = mode
+      ? `<section class="exit-share-mode">
       <div><span class="small muted">${esc(t("sharing.mode_label"))}</span><strong>${esc(t("sharing.mode_" + mode))}</strong></div>
       <p class="small muted">${esc(t(modeHint))}</p>
-      ${mode === "selected" && !groupAdmin() ? `<button type="button" class="btn sm" data-share-edit>${esc(t("btn.edit"))}</button>` : ""}
-    </section>
-    ${
-      mode === "selected"
-        ? ""
-        : `<form id="exit-share-form" class="exit-share-form">
+      ${mode === "selected" ? `<button type="button" class="btn sm" data-share-edit>${esc(t("btn.edit"))}</button>` : ""}
+    </section>`
+      : "";
+    const grantSection = canGrant
+      ? `<form id="exit-share-form" class="exit-share-form">
       <label class="field"><span>${esc(t("sharing.login"))}</span>
         <input id="exit-share-group" type="text" value="${esc(login)}" required minlength="2" maxlength="32" dir="ltr" autocomplete="off" autocapitalize="none" spellcheck="false" ${ready ? "" : "disabled"}></label>
       <button class="btn primary" type="submit" ${ready ? "" : "disabled"}>${esc(t("sharing.grant"))}</button>
       <p class="small muted">${esc(t("sharing.hint"))}</p>
     </form>`
-    }
-    <section class="exit-share-members"><h3>${esc(t("sharing.members"))}</h3>
+      : mode
+        ? ""
+        : `<p class="small muted">${esc(t("err.exit_share_unavailable"))}</p>`;
+    root.innerHTML = `${modeSection}${grantSection}
+    <section class="exit-share-members" aria-labelledby="exit-share-members-title">
+      <h3 id="exit-share-members-title">${esc(t("sharing.members"))}</h3>
       ${
         sharing.groups.length
           ? `<ul class="exit-share-list">${sharing.groups
               .map(
-                (group) => `<li class="exit-share-member"><bdi dir="ltr">${esc(group)}</bdi>
-        <button type="button" class="btn sm" data-revoke-group="${esc(group)}" ${ready && group !== confirmed ? "" : "disabled"}>${esc(t("sharing.revoke"))}</button></li>`
+                (group, i) => `<li class="exit-share-member">
+          <div class="exit-share-row"><bdi dir="ltr" id="exit-share-recipient-${i}">${esc(group)}</bdi>
+          ${group === confirmed ? "" : `<button type="button" class="btn sm" data-revoke-group="${esc(group)}" aria-describedby="exit-share-recipient-${i}" ${ready ? "" : "disabled"}>${esc(t("sharing.revoke"))}</button>`}
+          </div>${group === confirmed ? shareRevokePanel(group, mode, sharing.impacts[group]) : ""}
+        </li>`
               )
               .join("")}</ul>`
           : `<p class="small muted">${esc(t("sharing.no_groups"))}</p>`
       }
-    </section>
-    ${confirmed ? shareRevokePanel(confirmed, mode, sharing.impacts[confirmed]) : ""}`;
+    </section>`;
   }
 
   const change = async (group, enabled) => {
@@ -465,6 +489,7 @@ async function openExitSharing(u) {
     inputs.forEach((el) => (el.disabled = true));
     message("");
     try {
+      const previousIndex = sharing.groups.indexOf(group);
       const result = await api("PUT", endpoint, {
         group,
         enabled,
@@ -476,13 +501,22 @@ async function openExitSharing(u) {
       confirmed = null;
       login = "";
       render();
-      $("#exit-share-group", root)?.focus();
+      const actions = $$("[data-revoke-group]", root);
+      const next = enabled ? null : actions[Math.min(previousIndex, actions.length - 1)];
+      (next || $("#exit-share-group", root) || $("[data-close]", root.closest("dialog")))?.focus();
       message(t(sharing.pending ? "sharing.saved_pending" : "sharing.saved"));
       if (sharing.pending) watchApply(sharing.revision);
       void refresh();
     } catch (e) {
       if (e instanceof AuthError || !isOpen()) return;
-      if (["err.exit_shares_changed", "err.exit_share_impact_changed", "err.exit_share_selected"].includes(e.key)) {
+      if (
+        [
+          "err.exit_shares_changed",
+          "err.exit_share_impact_changed",
+          "err.exit_share_selected",
+          "err.exit_share_unavailable"
+        ].includes(e.key)
+      ) {
         try {
           sharing = await api("GET", endpoint);
           if (!isOpen()) return;
@@ -493,7 +527,7 @@ async function openExitSharing(u) {
           return;
         }
       }
-      message(e.message, true);
+      message(groupAdmin() && e.key === "err.exit_share_selected" ? t("err.exit_share_unavailable") : e.message, true);
     } finally {
       inputs.forEach((el) => (el.disabled = false));
     }
@@ -546,7 +580,9 @@ async function openExitSharing(u) {
 }
 
 function shareRevokePanel(group, mode, impact) {
-  const details = [t(mode === "shared" ? "sharing.revoke_pool" : "sharing.revoke_closed")];
+  const details = [
+    t(!mode ? "sharing.revoke_access" : mode === "shared" ? "sharing.revoke_pool" : "sharing.revoke_closed")
+  ];
   if (impact.auto) details.push(t("sharing.impact_auto", { n: impact.auto }));
   if (impact.block) details.push(t("sharing.impact_block", { n: impact.block }));
   if (impact.last) details.push(t("sharing.impact_last"));
@@ -708,6 +744,7 @@ async function editUpstream(id) {
   const groupAdminEditing = groupAdmin();
   const u = id ? upstreamById(id) : null;
   const groupCapacity = groupAdminEditing || !!u?.owner;
+  const currentPreference = u?.group_preference || "normal";
   const capacityAttrs = groupCapacity ? "required" : `placeholder="${esc(t("cl.no_limit"))}"`;
   const out = u ? "up:" + u.id : null;
   let conf = "",
@@ -793,17 +830,33 @@ async function editUpstream(id) {
         <input type="number" data-field="rate_up" id="u-ru" min="0" step="any" inputmode="decimal" ${capacityAttrs} value="${u && u.rate_up ? u.rate_up : ""}"></label>
     </div>
     <p class="small muted" style="margin:-6px 0 14px">${esc(t(groupCapacity ? "acc.capacity_hint" : "ex.rate_hint"))}</p>
+    ${
+      u?.owner
+        ? `<div class="field exit-client-rate-source">
+      ${
+        u.primary
+          ? `<span class="exit-client-rate-current">${esc(t("acc.rate_source_current"))}</span>`
+          : `<label class="check"><input type="checkbox" id="u-rates-default" data-field="primary" aria-describedby="u-rates-hint"><span>${esc(t("acc.use_rate_source"))}</span></label>`
+      }
+      <span class="hint" id="u-rates-hint">${esc(t("acc.rate_source_hint"))}</span>
+    </div>`
+        : ""
+    }
     ${groupAdminEditing ? "" : poolAccessFields(u)}
     ${
       groupAdminEditing || u?.owner
         ? `<label class="field"><span>${esc(t("pool.preference"))}</span>
-      <select id="u-group-pref" data-field="group_preference">${["normal", "preferred", "standby"]
+      <select id="u-group-pref" data-field="group_preference" aria-describedby="u-group-pref-hint">${[
+        "normal",
+        "preferred",
+        "standby"
+      ]
         .map(
           (option) =>
-            `<option value="${option}" ${option === (u?.group_preference || "normal") ? "selected" : ""}>${esc(t("pool.pref_" + option))}</option>`
+            `<option value="${option}" ${option === currentPreference ? "selected" : ""}>${esc(t("pool.pref_" + option))}</option>`
         )
         .join("")}</select>
-      <span class="hint">${esc(t("pool.preference_hint"))}</span></label>`
+      <span class="hint" id="u-group-pref-hint">${esc(t("pool.pref_hint_" + currentPreference))}</span></label>`
         : ""
     }
     ${
@@ -817,6 +870,12 @@ async function editUpstream(id) {
     !groupAdminEditing && u && u.iface
   );
   const F = { host: $("#u-sh"), port: $("#u-sp"), user: $("#u-su"), pass: $("#u-sw") };
+  const preference = $("#u-group-pref");
+  if (preference) {
+    preference.onchange = () => {
+      $("#u-group-pref-hint").textContent = t("pool.pref_hint_" + preference.value);
+    };
+  }
   const ta = $("#u-conf");
   let routeTouched = false,
     rdefTouched = false;
@@ -913,8 +972,8 @@ async function editUpstream(id) {
     };
     if (!groupAdminEditing) body.fallback = $("#u-fb").value;
     if (!groupAdminEditing && !u?.owner) body.quota_action = $("#u-qa").value;
-    const preference = $("#u-group-pref");
-    if (preference) body.group_preference = preference.value;
+    if ($("#u-rates-default")?.checked) body.primary = true;
+    if (preference && preference.value !== currentPreference) body.group_preference = preference.value;
     if (scope)
       body.pool_access =
         scope.value === "shared"

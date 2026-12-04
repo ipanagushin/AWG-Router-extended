@@ -244,14 +244,17 @@ def path_sample(endpoint, check_udp):
 
 
 def direct_sample():
-    timings = []
+    tls_ms = []
     missing_routes = 0
     for host in TARGETS:
         try:
-            timings.append(answer_ms(host, timeout=QUALITY_TIMEOUT, include_connect=True))
+            tls_ms.append(round(answer_ms(host, timeout=QUALITY_TIMEOUT, include_connect=True)))
         except OSError as exc:
+            tls_ms.append(None)
             missing_routes += exc.errno in (errno.ENETUNREACH, errno.ENETDOWN)
-    return {"tls": [len(timings), len(TARGETS)], "latency_ms": round(min(timings)) if timings else None,
+    timings = [ms for ms in tls_ms if ms is not None]
+    return {"tls": [len(timings), len(TARGETS)], "tls_ms": tls_ms,
+            "latency_ms": min(timings, default=None), "max_latency_ms": max(timings, default=None),
             "route_missing": missing_routes == len(TARGETS)}
 
 

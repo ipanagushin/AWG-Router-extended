@@ -45,7 +45,8 @@ class GroupAccountTest(unittest.TestCase):
         self.store.mutate(seed)
         for fn, scope in ((clients.user_config, "client"), (clients.put_client_dns, "client"),
                           (clients.client_speed_history, "client"), (state.put_settings, None),
-                          (exits.edit_upstream, "exit"), (state.get_state, "session"), (backup.get_backup, None)):
+                          (exits.edit_upstream, "exit"), (state.get_state, "session"),
+                          (exits.probe, None), (backup.get_backup, None)):
             self.assertEqual(auth.app.scopes.get(fn), scope)
         for scope, params in (("client", {"pk": "own"}), ("exit", {"uid": "u1"}), ("create-client", {})):
             req = self.request(scope, **params)
@@ -140,6 +141,7 @@ class GroupAccountTest(unittest.TestCase):
         auth.create_account("vera", "vera-test-password")
         self.store.mutate(lambda st: st.update(
             upstreams=[{"id": "u1", "num": 1, "owner": "anna", "name": "Private", "verified": True,
+                        "config": "socks5://192.0.2.2:1080",
                         "pool_access": {"scope": "owner", "clients": ["vera-key"]}}],
             client_owners={"vera-key": "vera", "boris-key": "boris"},
         ))
@@ -148,9 +150,12 @@ class GroupAccountTest(unittest.TestCase):
         auth.auth_mw(owner)
         owner.json = lambda: {"group": "boris", "enabled": True, "expected_revision": None}
         with (mock.patch.object(exits, "engine", eng), mock.patch.object(exits, "store", self.store),
-              mock.patch.object(state, "engine", eng)):
+              mock.patch.object(state, "engine", eng), mock.patch.object(state, "store", self.store)):
             sharing = exits.edit_exit_sharing(owner, "u1")["sharing"]
-            self.assertEqual(sharing["mode"], "owner")
+            self.assertNotIn("mode", sharing)
+            self.assertTrue(sharing["can_grant"])
+            self.assertNotIn("mode", exits.get_exit_sharing(owner, "u1"))
+            self.assertEqual(exits.get_exit_sharing(None, "u1")["mode"], "owner")
             self.assertEqual(sharing["impacts"]["boris"], {"auto": 0, "block": 0, "last": True})
             st = self.store.snapshot()
             u, = st["upstreams"]
@@ -160,6 +165,16 @@ class GroupAccountTest(unittest.TestCase):
             self.assertFalse(Store.pool_allows(u, "another-vera-key", "vera"))
             self.assertEqual(state._visible_group_exits(st, "vera")[0][0]["scope"], "key")
             self.assertEqual(state._visible_group_exits(st, "boris")[0][0]["scope"], "shared")
+            owned, = state._state_view("anna")["upstreams"]
+            self.assertNotIn("pool_access", owned)
+            self.assertNotIn("mode", owned["sharing"])
+            delegated, = state._state_view("boris")["shared_exits"]
+            self.assertEqual(delegated["id"], "u1")
+            self.assertNotIn("public", delegated)
+            self.assertNotIn("mode", delegated)
+            system, = state._state_view()["upstreams"]
+            self.assertEqual(system["pool_access"]["scope"], "owner")
+            self.assertEqual(system["sharing"]["mode"], "owner")
             with self.assertRaises(HTTPError) as err:
                 exits.get_exit_sharing(SimpleNamespace(account="boris"), "u1")
             self.assertEqual(err.exception.code, 403)
@@ -178,6 +193,36 @@ class GroupAccountTest(unittest.TestCase):
             st = self.store.snapshot()
             self.assertFalse(Store.pool_allows(st["upstreams"][0], "boris-key", "boris"))
             self.assertTrue(Store.pool_allows(st["upstreams"][0], "vera-key", "vera"))
+
+    def test_only_system_admin_can_read_or_change_a_non_delegable_exit_mode(self):
+        auth.create_account("boris", "boris-test-password")
+        self.store.mutate(lambda st: st.update(upstreams=[
+            {"id": "u1", "num": 1, "owner": "anna", "name": "Private",
+             "pool_access": {"scope": "selected", "clients": []}},
+        ]))
+        eng = Engine(self.store)
+        owner = self.request("exit", uid="u1")
+        auth.auth_mw(owner)
+        body = {"group": "boris", "enabled": True, "expected_revision": None}
+        owner.json = lambda: body
+        system = SimpleNamespace(json=lambda: body)
+        with mock.patch.multiple(exits, engine=eng, store=self.store):
+            owner_sharing = exits.get_exit_sharing(owner, "u1")
+            self.assertFalse(owner_sharing["can_grant"])
+            self.assertNotIn("mode", owner_sharing)
+            self.assertEqual(exits.get_exit_sharing(system, "u1")["mode"], "selected")
+            for req, key in ((owner, "err.exit_share_unavailable"), (system, "err.exit_share_selected")):
+                with self.assertRaises(HTTPError) as err:
+                    exits.edit_exit_sharing(req, "u1")
+                self.assertEqual(err.exception.detail.key, key)
+            body = {"pool_access": None}
+            with self.assertRaises(HTTPError) as err:
+                exits.edit_upstream(owner, "u1")
+            self.assertEqual(err.exception.code, 403)
+            self.assertEqual(exits.get_exit_sharing(system, "u1")["mode"], "selected")
+            exits.edit_upstream(system, "u1")
+            self.assertEqual(exits.get_exit_sharing(system, "u1")["mode"], "shared")
+            self.assertTrue(exits.get_exit_sharing(owner, "u1")["can_grant"])
 
     def test_backup_roundtrips_group_grants_and_protects_shared_pins_from_old_panels(self):
         auth.create_account("boris", "boris-test-password")
@@ -224,6 +269,35 @@ class GroupAccountTest(unittest.TestCase):
                                  "notes_url": f"https://github.com/owner/extended/releases/tag/v{updates.VERSION}"})
         self.assertEqual(group, {key: system[key] for key in group})
         self.assertIn("available", system)
+
+    def test_owned_exit_counts_active_clients_even_when_excluded_from_the_pool(self):
+        private, idle, public = (
+            {"id": uid, "name": uid, "num": num, "config": "socks5://192.0.2.2:1080"}
+            for num, uid in enumerate(("private", "idle", "public"), 1)
+        )
+        private.update(owner="anna", shared_groups=["boris"],
+                       pool_access={"scope": "owner", "clients": ["individual"]})
+        idle["owner"] = "anna"
+        self.store.mutate(lambda st: st.update(
+            upstreams=[private, idle, public],
+            routing={**st["routing"], "balance": {"skip": ["private"]}},
+        ))
+        eng = Engine(self.store)
+        eng.acct_state = "ok"
+        eng.recent_client_exits = {
+            "own": ["private", "private", "public"],
+            "delegated": ["private"],
+            "individual": ["private"],
+        }
+        with mock.patch.multiple(state, engine=eng, store=self.store):
+            view = state._state_view("anna")
+            self.assertEqual({u["id"]: u["active_clients"] for u in view["upstreams"]},
+                             {"private": 3, "idle": 0})
+            self.assertEqual(view["pool_active_clients"], 1)
+            eng.acct_state = "off"
+            view = state._state_view("anna")
+            self.assertTrue(all(u["active_clients"] is None for u in view["upstreams"]))
+            self.assertIsNone(view["pool_active_clients"])
 
     def test_group_header_traffic_sums_only_its_clients(self):
         self.store.mutate(lambda st: st.update(client_owners={"first": "anna", "second": "anna", "guest": "boris"}))
@@ -694,6 +768,16 @@ class GroupAccountTest(unittest.TestCase):
         self.assertNotIn("exit", group[0])
         self.assertEqual(len(system), 4)
 
+    def test_quality_history_uses_the_same_latency_threshold_for_both_roles(self):
+        st = self.store.snapshot()
+        with mock.patch.object(state.store, "snapshot", return_value=st):
+            for account in (None, "anna"):
+                self.assertEqual(state._state_view(account)["exit_latency_threshold"],
+                                 balance.GROUP_DEFAULTS["group_latency"])
+            st["routing"]["balance"] = {**(st["routing"].get("balance") or {}), "group_latency": 187}
+            for account in (None, "anna"):
+                self.assertEqual(state._state_view(account)["exit_latency_threshold"], 187)
+
     def test_group_journal_shows_own_events_and_redacts_guest_details(self):
         st = self.store.snapshot()
         st["client_owners"] = {"own": "anna", "guest": "boris", "moved": "boris"}
@@ -805,7 +889,7 @@ class GroupAccountTest(unittest.TestCase):
             "client": {"put_limits", "create_share", "renew_share", "delete_share", "put_client", "put_client_cps",
                        "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns",
                        "client_speed_history"},
-            "exit": {"get_upstream_config", "edit_upstream", "get_exit_delete_info", "del_upstream", "probe_upstream",
+            "exit": {"get_upstream_config", "edit_upstream", "get_exit_delete_info", "del_upstream",
                      "edit_exit_sharing", "get_exit_sharing"},
         }
         actual = {}
@@ -1791,7 +1875,7 @@ class SharedPoolTest(unittest.TestCase):
             "issues": ["udp"], "udp_enabled": True,
         })
 
-    def test_group_diagnostic_checks_its_tunnel_without_following_fallback(self):
+    def test_system_diagnostic_uses_the_effective_fallback_exit(self):
         data = self.enterContext(tempfile.TemporaryDirectory())
         e = Engine(Store(os.path.join(data, "state.json")))
         e.target = mock.Mock()
@@ -1799,18 +1883,13 @@ class SharedPoolTest(unittest.TestCase):
         st = e.store.snapshot()
         st["upstreams"] = [{"id": "mine", "num": 3, "owner": "anna", "fallback": "up:foreign"},
                            {"id": "foreign", "num": 4, "owner": "boris"}]
-        e.rt = {uid: UpRT(num, "config", "target") for uid, num in (("mine", 3), ("foreign", 4))}
+        e.health = {"mine": {"state": "down"}, "foreign": {"healthy": True}}
         with (mock.patch.object(e.store, "snapshot", return_value=st),
-              mock.patch.object(e, "resolve", side_effect=AssertionError("group probe must not follow fallbacks")),
               mock.patch.object(e, "parsed", return_value=SimpleNamespace(kind="socks5")),
               mock.patch("app.engine.diag.config.DRY_RUN", False),
               mock.patch("app.engine.diag.awgconf.resolve_many", return_value={})):
-            self.assertFalse(e.probe("up:foreign", owner="anna")["ok"])
-            self.assertFalse(e.probe("direct", owner="anna")["ok"])
-            e.target.ns.assert_not_called()
-            self.assertEqual(e.probe("up:mine", owner="anna")["via"], 3)
-            self.assertEqual(e.target.ns.call_args.args[0][2:],
-                             [str(nftgen.mark_for(3)), "--interface", e.rt["mine"].iface, "--udp"])
+            self.assertEqual(e.probe("up:mine")["via"], 4)
+            self.assertEqual(e.target.ns.call_args.args[0][2:], [str(nftgen.mark_for(4)), "--udp"])
 
     def test_tuning_validated_without_changing_legacy_defaults(self):
         st = {"upstreams": []}

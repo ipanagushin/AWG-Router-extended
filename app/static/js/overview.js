@@ -654,13 +654,21 @@ function qualityTone(row) {
 
 function qualityProbe(protocol, [tone, value], details) {
   return `<div class="quality-probe" data-protocol="${esc(protocol)}" data-tone="${tone}">
-    <strong class="quality-probe-name">${esc(protocol)}</strong>
+    <strong class="quality-probe-name"><bdi>${esc(protocol)}</bdi></strong>
     <span class="quality-probe-state"><i aria-hidden="true"></i>${esc(value)}</span>
     ${details ? `<div class="quality-probe-values">${details}</div>` : ""}
   </div>`;
 }
 
-function qualityTransport(transport) {
+function qualityReading(pairs, slow = false, warningOnly = false) {
+  const measured = pairs.filter(Boolean);
+  if (!measured.length) return ["idle", t("quality.no_sample")];
+  if (measured.every(([replies]) => !replies)) return [warningOnly ? "warn" : "bad", t("quality.no_reply")];
+  if (measured.some(([replies, sent]) => replies < sent)) return ["warn", t("quality.partial_reply")];
+  return slow ? ["warn", t("pool.slow")] : ["ok", t("quality.link_up")];
+}
+
+function qualityTransport(transport, historical = false) {
   if (!transport) return "";
   const { kind, state, at } = transport;
   const socks = kind === "socks5";
@@ -670,10 +678,9 @@ function qualityTransport(transport) {
   let label = "pool.checking";
   if (up) label = socks ? "quality.link_up" : "quality.handshake";
   else if (failed) label = socks ? "quality.no_reply" : at ? "quality.handshake_stale" : "quality.no_handshake";
-  const stamp = at ? qualityTime(at) : "";
-  const age = S.now - at;
+  const stamp = at ? qualityTime(at, historical || !socks) : "";
   const details = at
-    ? `<time datetime="${new Date(at * 1000).toISOString()}" title="${esc(socks ? stamp : qualityTime(at, true))}">${esc(socks ? fmtAge(age) : fmtHandshakeAge(age))}</time>`
+    ? `<time datetime="${new Date(at * 1000).toISOString()}" title="${esc(stamp)}">${esc(historical ? stamp : socks ? fmtAge(S.now - at) : fmtHandshakeAge(S.now - at))}</time>`
     : "";
   return qualityProbe(socks ? "SOCKS5" : "AWG", [tone, t(label)], details);
 }
@@ -705,13 +712,16 @@ function qualityTopology(row, tls, udp) {
     }
   }
 
-  const node = (kind, label, [tone, state], linkTone) =>
-    `<li class="quality-route-point" data-tone="${tone}">
+  const node = (kind, label, [tone, state], linkTone) => {
+    const body = `
       <i class="quality-node quality-node-${kind}" aria-hidden="true"></i>
       <span class="quality-route-name">${esc(t(label))}</span>
-      <small class="quality-route-state">${esc(t(state))}</small>
+      <small class="quality-route-state">${esc(t(state))}</small>`;
+    return `<li class="quality-route-point" data-tone="${tone}">
+      ${kind === "router" ? `<button type="button" class="quality-node-action" id="node-health-details" aria-haspopup="dialog">${body}</button>` : body}
       ${linkTone ? `<i class="quality-route-link" data-tone="${linkTone}" aria-hidden="true"></i>` : ""}
     </li>`;
+  };
   return `<ol class="quality-topology" role="list" aria-label="${esc(t("gj.route"))}">
     ${node("router", "node_health.title", router, exit[0])}
     ${node("exit", "quality.route_exit", exit, resources[0])}
@@ -719,26 +729,58 @@ function qualityTopology(row, tls, udp) {
   </ol>`;
 }
 
-function qualityChecks(row) {
+function openNodeHealth() {
+  const node = S.node_health || {};
+  const service = node.service || "starting";
+  const status = service === "ok" ? node.status || "checking" : service;
+  const serviceTone = service === "ok" ? "ok" : service === "down" ? "bad" : "idle";
+  const tone = service !== "ok" ? serviceTone : status === "ok" ? "ok" : status === "checking" ? "idle" : "warn";
+  const targets = (node.tls_targets || S.exit_probe_targets || []).map((ip, index) => {
+    const ms = node.tls_ms?.[index];
+    const targetState = qualityReading([ms === undefined ? null : [ms === null ? 0 : 1, 1]]);
+    return qualityProbe(`${ip}:443`, targetState, qualityLatency(ms));
+  });
+  openModal(
+    t("node_health.title"),
+    `<div class="node-health-detail">
+      <div class="node-health-summary">
+        <span class="state quality-state" data-tone="${tone}"><i class="dot" aria-hidden="true"></i>${esc(t("node_health." + status))}</span>
+        ${node.at ? sampleTimestamp(node.at) : ""}
+      </div>
+      ${status === "ok" ? "" : `<p>${esc(t("node_health.reason_" + status))}</p>`}
+      ${node.hold ? `<p class="warn-text"><strong>${esc(t("node_health.hold"))}</strong>${node.affected ? ` · ${esc(t("node_health.affected", { n: fmtNum(node.affected) }))}` : ""}</p>` : ""}
+      <div class="node-health-readings">
+        ${qualityProbe("AWG", [serviceTone, t("node_health.service_" + service)], "")}
+        ${qualityProbe(t("node_health.direct_tls_label"), qualityReading([node.tls]), (node.tls ? qualityReplies(node.tls) : "") + qualityLatency(node.max_latency_ms, "node_health.slowest_latency"))}
+      </div>
+      ${targets.length ? `<section class="node-health-targets quality-stage"><h4>${esc(t("node_health.direct_targets"))}</h4>${targets.join("")}</section>` : ""}
+      <details class="node-health-method">
+        <summary>${esc(t("node_health.method_title"))}</summary>
+        <p>${esc(t("node_health.method_direct"))}${node.check_interval ? ` ${esc(t("node_health.method_frequency", { n: fmtNum(node.check_interval) }))}` : ""}</p>
+        <p>${esc(t("node_health.method_shared"))}</p>
+        ${node.hold ? `<p>${esc(t("node_health.hold_help"))}</p>` : ""}
+      </details>
+    </div>`
+  );
+}
+
+function qualityLatency(ms, label = "quality.latency") {
+  if (ms == null) return "";
+  const delay = esc(t("probe.ms", { n: ms }));
+  const description = esc(t(label));
+  return `<bdi class="quality-latency" title="${description}" aria-label="${description} · ${delay}">${delay}</bdi>`;
+}
+
+function qualityChecks(row, historical = false) {
   const { tls, udp, latency_ms, udp_loss_pct } = row.probe || {};
   const direct = row.icmp_probe || row.probe;
   const endpoint = direct?.endpoint;
-  const missing = ["idle", t("quality.no_sample")];
-  const reading = (pairs, slow = false, warningOnly = false) => {
-    const measured = pairs.filter(Boolean);
-    if (!measured.length) return missing;
-    if (measured.every(([replies]) => !replies)) return [warningOnly ? "warn" : "bad", t("quality.no_reply")];
-    if (measured.some(([replies, sent]) => replies < sent)) return ["warn", t("quality.partial_reply")];
-    return slow ? ["warn", t("pool.slow")] : ["ok", t("quality.link_up")];
-  };
-  const icmp = reading([endpoint], false, true);
+  const icmp = qualityReading([endpoint], false, true);
   const tlsWorking = tls && tls[0] === tls[1];
-  const tlsState = reading([tls], row.issues?.includes("latency"));
-  const udpState = row.udp_enabled === false ? ["idle", t("quality.udp_off")] : reading(udp || [], false, tlsWorking);
-  const delay = latency_ms == null ? "" : t("probe.ms", { n: fmtNum(latency_ms) });
-  const latency = delay
-    ? `<bdi class="quality-latency" title="${esc(t("quality.latency"))}" aria-label="${esc(t("quality.latency"))} · ${esc(delay)}">${esc(delay)}</bdi>`
-    : "";
+  const tlsState = qualityReading([tls], row.issues?.includes("latency"));
+  const udpState =
+    row.udp_enabled === false ? ["idle", t("quality.udp_off")] : qualityReading(udp || [], false, tlsWorking);
+  const latency = qualityLatency(latency_ms);
 
   const loss = (percent) => (percent > 0 ? `<small>${esc(qualityLoss(percent))}</small>` : "");
   const icmpDetails = endpoint
@@ -755,11 +797,11 @@ function qualityChecks(row) {
     udp_loss_pct > 0
       ? `<small title="${esc(t("quality.udp_best_loss", { n: fmtNum(udp_loss_pct) }))}">${esc(t("quality.udp_min_loss", { n: fmtNum(udp_loss_pct) }))}</small>`
       : "";
-  return `${qualityTopology(row, tlsState[0], udpState[0])}
+  return `${historical ? "" : qualityTopology(row, tlsState[0], udpState[0])}
   <div class="quality-stage-deck">
     <section class="quality-stage">
       <h4>${esc(t("quality.to_exit"))}</h4>
-      ${qualityTransport(row.transport)}
+      ${qualityTransport(row.transport, historical)}
       ${qualityProbe("ICMP", icmp, icmpDetails)}
     </section>
     <section class="quality-stage">
@@ -808,16 +850,25 @@ function availabilityDescription({ checks, aggregated }) {
   return (states.length ? states : ["quality.no_sample"]).map((label) => t(label)).join(" · ");
 }
 
+function qualityIntervalProtocols() {
+  return [t("quality.timeline_transport"), "ICMP", "TLS", "UDP"];
+}
+
+function qualityIntervalSignal(entry, index, state) {
+  if (state === 3) return "quality.no_reply";
+  if (state === 2 && index === 2) {
+    if (entry.slow) return "pool.slow";
+    if (entry.summary) return "pool.attention";
+  }
+  return state === 2 ? "quality.timeline_loss" : qualitySignalStates[state];
+}
+
 function qualityIntervalCauses(entry) {
-  const protocols = [t("quality.timeline_transport"), "ICMP", "TLS", "UDP"];
+  const protocols = qualityIntervalProtocols();
   const causes = new Map();
   for (const [i, signal] of (entry.signals || []).entries()) {
     if (signal < 2) continue;
-    let label = signal === 3 ? "quality.no_reply" : "quality.timeline_loss";
-    if (signal === 2 && i === 2) {
-      if (entry.slow) label = "pool.slow";
-      else if (entry.summary) label = "pool.attention";
-    }
+    const label = qualityIntervalSignal(entry, i, signal);
     const names = causes.get(label) || [];
     names.push(protocols[i]);
     causes.set(label, names);
@@ -825,7 +876,21 @@ function qualityIntervalCauses(entry) {
   return Array.from(causes, ([label, names]) => `${names.join(", ")} · ${t(label)}`);
 }
 
-function qualityIntervalLog(body, entries, period, limit) {
+function qualityIntervalDetails(entry) {
+  if (entry.sample?.probe) return qualityChecks(entry.sample, true);
+  const protocols = qualityIntervalProtocols();
+  const readings = (entry.signals || [])
+    .map((state, index) => {
+      if (!state) return "";
+      const tone = ["idle", "ok", "warn", "bad"][state];
+      return qualityProbe(protocols[index], [tone, t(qualityIntervalSignal(entry, index, state))], "");
+    })
+    .join("");
+  return `<p class="muted small">${esc(t("quality.timeline_summary_only"))}</p>
+    ${readings ? `<div class="quality-interval-signals">${readings}</div>` : ""}`;
+}
+
+function qualityIntervalLog(body, entries, period, limit, retainOpen = true) {
   if (!entries.some((entry) => entry.state)) {
     body.textContent = t("quality.no_sample");
     return;
@@ -833,52 +898,89 @@ function qualityIntervalLog(body, entries, period, limit) {
   const time = dateFmt({ hour: "2-digit", minute: "2-digit" });
   const precise = dateFmt({ hour: "2-digit", minute: "2-digit", second: "2-digit" });
   const date = (at) => new Date(at * 1000);
+  const open = retainOpen
+    ? new Set($$("details[data-interval-row][open]", body).map((el) => el.dataset.intervalRow))
+    : new Set();
+  const focused =
+    retainOpen && body.contains(document.activeElement)
+      ? document.activeElement.closest("details[data-interval-row]")?.dataset.intervalRow
+      : null;
   const rows = [];
+  const threshold = S.exit_latency_threshold;
   for (const entry of entries) {
     const causes = qualityIntervalCauses(entry);
-    const key = JSON.stringify([entry.state, !!entry.summary, causes, period === "hour" ? entry.latency_ms : null]);
+    const measured = Number.isFinite(entry.latency_ms);
+    const overLimit = measured && entry.latency_ms > threshold;
+    const latencyKey = period === "hour" ? entry.latency_ms : measured;
     const previous = rows.at(-1);
-    if (key === previous?.key) {
+    const key = JSON.stringify([entry.state, !!entry.summary, causes, latencyKey, overLimit]);
+    if (entry.state < 2 && key === previous?.key) {
       previous.until = entry.until ?? entry.at;
-      if (previous.latency_ms !== entry.latency_ms) delete previous.latency_ms;
-    } else rows.push({ ...entry, causes, key });
+      if (measured) {
+        previous.minLatency = Math.min(previous.minLatency, entry.latency_ms);
+        previous.maxLatency = Math.max(previous.maxLatency, entry.latency_ms);
+      }
+    } else rows.push({ ...entry, causes, key, overLimit, minLatency: entry.latency_ms, maxLatency: entry.latency_ms });
   }
   body.innerHTML = `<ol class="quality-interval-log">${rows
     .slice(0, limit)
     .map((row) => {
-      const { at, until, state, causes, summary, latency_ms } = row;
+      const { at, until, state, causes, summary, minLatency, maxLatency, overLimit } = row;
       const start = date(at);
       const end = until == null ? null : date(until);
       const format = end && period === "day" && time.format(start) !== time.format(end) ? time : precise;
       const stamp = end ? format.formatRange(start, end) : precise.format(start);
-      const label = t(qualitySignalStates[state]);
-      return `<li>
+      const outcome = state === 1 && overLimit ? 2 : state;
+      const label = t(outcome === state ? qualitySignalStates[state] : "pool.slow");
+      const delay =
+        minLatency == null
+          ? ""
+          : t("probe.ms", {
+              n: maxLatency,
+              nText: minLatency === maxLatency ? undefined : `${fmtNum(minLatency)}-${fmtNum(maxLatency)}`
+            });
+      const latencyHint = overLimit ? t("quality.latency_over_limit", { n: threshold }) : t("quality.latency");
+      const heading = `
         <bdi class="quality-interval-time">${esc(stamp)}</bdi>
-        <div class="quality-interval-outcome" data-outcome="${state}">
-          <i data-state="${state}" aria-hidden="true"></i>
-          <div>${causes.length ? `<span class="sr-only">${esc(label)} </span>${causes.map((cause) => `<div>${esc(cause)}</div>`).join("")}` : esc(label)}${summary ? ` <small>${esc(t("quality.timeline_recorded_signals"))}</small>` : ""}</div>
-        </div>
-        ${latency_ms == null ? "" : `<bdi class="quality-interval-latency" title="${esc(t("quality.latency"))}">${esc(t("probe.ms", { n: fmtNum(latency_ms) }))}</bdi>`}
-      </li>`;
+        <span class="quality-interval-outcome" data-outcome="${outcome}">
+          <i data-state="${outcome}" aria-hidden="true"></i>
+          <span class="quality-interval-causes">${causes.length ? `<span class="sr-only">${esc(label)} </span>${causes.map((cause) => `<span>${esc(cause)}</span>`).join("")}` : esc(label)}${summary ? ` <small>${esc(t("quality.timeline_recorded_signals"))}</small>` : ""}</span>
+        </span>
+        ${delay ? `<bdi class="quality-interval-latency${overLimit ? " warn-text" : ""}" title="${esc(latencyHint)}">${esc(delay)}</bdi>` : ""}`;
+      if (state < 2) return `<li><div class="quality-interval-row">${heading}</div></li>`;
+      const id = `${at}:${state}:${summary ? "summary" : "sample"}`;
+      return `<li><details data-interval-row="${esc(id)}" ${open.has(id) ? "open" : ""}>
+        <summary class="quality-interval-row">${heading}<i class="quality-interval-chevron" aria-hidden="true"></i></summary>
+        <div class="quality-interval-details">${qualityIntervalDetails(row)}</div>
+      </details></li>`;
     })
     .join(
       ""
     )}</ol>${rows.length > limit ? `<button type="button" class="btn sm quality-interval-more">${esc(t("tab.more"))}</button>` : ""}`;
+  if (focused) {
+    $$("details[data-interval-row]", body)
+      .find((el) => el.dataset.intervalRow === focused)
+      ?.querySelector("summary")
+      ?.focus({ preventScroll: true });
+  }
   const more = $(".quality-interval-more", body);
   if (more)
     more.onclick = () => {
       qualityIntervalLog(body, entries, period, limit + 8);
-      const newRow = $$(".quality-interval-log li", body)[limit];
-      newRow.tabIndex = -1;
-      newRow.focus();
+      const row = $$(".quality-interval-log > li", body)[limit];
+      const target = $("summary", row) || row;
+      if (target === row) target.tabIndex = -1;
+      target.focus();
     };
 }
 
 async function fillQualityInterval(body, exit, { period, stamp, version, range, nodeHold, retain }) {
   const key = `exit-availability/${encodeURIComponent(exit)}/${period}/${stamp}`;
   const previous = qualityDetailRequests.get(body);
-  if (previous?.key === key && (previous.pending || previous.version === version)) return;
-  const request = { key, version, pending: true };
+  const threshold = S.exit_latency_threshold;
+  if (previous?.key === key && (previous.pending || (previous.version === version && previous.threshold === threshold)))
+    return;
+  const request = { key, version, threshold, pending: true };
   qualityDetailRequests.set(body, request);
   const describe = () => {
     $(".quality-interval-date", body.parentElement).innerHTML = `<strong><bdi>${esc(range)}</bdi></strong>`;
@@ -895,10 +997,11 @@ async function fillQualityInterval(body, exit, { period, stamp, version, range, 
   try {
     const entries = await api("GET", key, undefined, STATE_TIMEOUT_MS);
     if (!body.isConnected || qualityDetailRequests.get(body) !== request) return;
-    const limit = previous?.key === key ? Math.max($$(".quality-interval-log li", body).length, 8) : 8;
+    const sameInterval = body.dataset.intervalKey === key;
+    const limit = sameInterval ? Math.max($$(".quality-interval-log > li", body).length, 8) : 8;
     const focused = body.contains(document.activeElement);
     describe();
-    qualityIntervalLog(body, entries, period, limit);
+    qualityIntervalLog(body, entries, period, limit, sameInterval);
     body.dataset.intervalKey = key;
     if (focused && document.activeElement === document.body) {
       const restore = $(".quality-interval-more", body) || $(".quality-interval-close", body.parentElement);
@@ -1082,11 +1185,16 @@ async function fillQualityTimeline() {
   const previous = qualityTimelineRequests.get(output);
   const now = performance.now();
   const probeAt = S.exit_quality?.find((exit) => exit.id === output.dataset.qualityExit)?.probe?.at;
+  const threshold = S.exit_latency_threshold;
   const received = previous?.waitingSince != null && probeAt >= previous.waitingSince && probeAt !== previous.probeAt;
-  if (previous?.period === period && (previous.pending || (!received && now - previous.at < 45000))) return;
+  if (
+    previous?.period === period &&
+    (previous.pending || (previous.threshold === threshold && !received && now - previous.at < 45000))
+  )
+    return;
   const shown = output.dataset.period;
   const switching = shown !== period;
-  const request = { period, pending: true, at: now, probeAt, signature: previous?.signature };
+  const request = { period, threshold, pending: true, at: now, probeAt, signature: previous?.signature };
   qualityTimelineRequests.set(output, request);
   if (switching) output.setAttribute("aria-busy", "true");
   else output.removeAttribute("aria-busy");
@@ -1102,7 +1210,7 @@ async function fillQualityTimeline() {
     if (!output.isConnected || qualityTimelineRequests.get(output) !== request) return;
     const open = data.intervals.at(-1);
     if (!open.checks && !open.aggregated) request.waitingSince = data.start + (data.intervals.length - 1) * data.step;
-    const signature = JSON.stringify([data.start, data.step, Math.floor(data.until / 60), data.intervals]);
+    const signature = JSON.stringify([data.start, data.step, Math.floor(data.until / 60), data.intervals, threshold]);
     if (switching || signature !== request.signature) {
       const index = Math.floor((Number(output.dataset.selectedTime) - data.start) / data.step);
       const retained = !switching && index >= 0 && index < data.intervals.length;
@@ -1605,6 +1713,8 @@ bind.overview = () => {
   };
   const qualitySearch = $("#quality-search-open");
   if (qualitySearch) qualitySearch.onclick = openQualityPicker;
+  const nodeDetails = $("#node-health-details");
+  if (nodeDetails) nodeDetails.onclick = openNodeHealth;
   const qualityPicker = $("#quality-picker");
   if (qualityPicker) {
     qualityPicker.onclick = (event) => {

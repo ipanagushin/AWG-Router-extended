@@ -36,9 +36,12 @@ class NodeMonitor:
             if p.returncode == 0:
                 sample = json.loads(p.stdout)
                 latency = sample["latency_ms"]
+                slowest = sample.get("max_latency_ms")
                 if (valid_reply_count(sample["tls"], len(TARGETS))
                         and isinstance(sample["route_missing"], bool)
-                        and (latency is None or type(latency) is int and latency >= 0)):
+                        and (latency is None or type(latency) is int and latency >= 0)
+                        and (slowest is None or type(slowest) is int and latency is not None and slowest >= latency)
+                        and ("tls_ms" not in sample or _valid_timings(sample))):
                     with self.lock:
                         if self.key == key:
                             self._publish(sample, time.time())
@@ -58,7 +61,8 @@ class NodeMonitor:
                 self.started = -float("inf")
             if demo and isinstance(target, system.DemoTarget):
                 if elapsed - self.started >= EVERY:
-                    self._publish({"tls": [2, 2], "latency_ms": 24, "route_missing": False}, now)
+                    self._publish({"tls": [2, 2], "tls_ms": [24, 48], "latency_ms": 24, "max_latency_ms": 48,
+                                   "route_missing": False}, now)
                     self.started = elapsed
             elif not demo and not self.running and elapsed - self.started >= EVERY:
                 self.started = elapsed
@@ -95,3 +99,14 @@ class NodeMonitor:
             self.hold = not working and (self.hold or shared or (no_route and self.known_path))
             status = "route" if no_route else "shared" if self.hold else "direct" if missing else "confirming"
         return {**last, "status": status, "hold": self.hold, "affected": affected if self.hold else 0}
+
+
+def _valid_timings(sample: dict) -> bool:
+    values = sample["tls_ms"]
+    if not isinstance(values, list) or len(values) != len(TARGETS):
+        return False
+    timings = [ms for ms in values if ms is not None]
+    return (len(timings) == sample["tls"][0] and sample["tls"][1] == len(TARGETS)
+            and all(type(ms) is int and ms >= 0 for ms in timings)
+            and min(timings, default=None) == sample["latency_ms"]
+            and max(timings, default=None) == sample.get("max_latency_ms"))

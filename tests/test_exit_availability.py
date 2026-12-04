@@ -22,7 +22,7 @@ class ExitAvailabilityTest(unittest.TestCase):
             ], start + 3605, samples=[
                 (start + 10, "exit", "alice", healthy),
                 (start + 40, "exit", "alice", lossy),
-                (start + 70, "exit", "alice", healthy),
+                (start + 70, "exit", "alice", {"probe": {"tls": [2, 2], "latency_ms": 42}}),
                 (start + 80, "exit", "bob", down),
                 (start + 3600, "exit", "alice", down),
             ])
@@ -31,14 +31,33 @@ class ExitAvailabilityTest(unittest.TestCase):
             entries = restored.interval_details("exit", "alice", start, 3600, start + 3605)
             self.assertEqual([(r["at"] - start, r["state"]) for r in entries[:5]],
                              [(10, 1), (40, 2), (70, 1), (150, 0), (300, 3)])
-            self.assertNotIn("latency_ms", entries[0])
+            self.assertEqual(entries[0]["latency_ms"], 19)
             self.assertEqual(entries[1]["signals"], (0, 0, 1, 2))
-            self.assertEqual(entries[2]["latency_ms"], 19)
+            self.assertEqual(entries[1]["sample"], lossy)
+            self.assertEqual(entries[2]["latency_ms"], 42)
             self.assertTrue(entries[4]["summary"])
+            self.assertNotIn("sample", entries[4])
             self.assertNotIn(start + 3600, [r["at"] for r in entries])
-            self.assertEqual(restored.interval_details("exit", "bob", start, STEP, start + 85)[0]["state"], 3)
+            bob = restored.interval_details("exit", "bob", start, STEP, start + 85)[0]
+            self.assertEqual((bob["state"], bob["sample"]), (3, down))
             self.assertEqual(restored.interval_details("exit", "alice", start + STEP, STEP, start + STEP + 10),
                              [{"at": start + STEP, "until": start + STEP + 10, "state": 0}])
+
+    def test_old_healthy_round_only_uses_latency_from_its_own_snapshot(self):
+        start = 1_767_225_600
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "availability.sqlite")
+            store = ExitAvailability(path)
+            store.record([], start + 40, samples=[
+                (start + 10, "exit", None, {"probe": {"tls": [2, 2], "latency_ms": 19}}),
+                (start + 40, "exit", None, {"probe": {"tls": [2, 2], "latency_ms": 42}}),
+            ])
+            with closing(sqlite3.connect(path)) as db, db:
+                db.execute("UPDATE probe_rounds SET payload = NULL")
+
+            older, latest = store.interval_details("exit", None, start, STEP, start + 40)
+            self.assertNotIn("latency_ms", older)
+            self.assertEqual(latest["latency_ms"], 42)
 
     def test_persistent_rollups_keep_only_measured_signals_and_respect_ownership(self):
         start = 1_767_225_600
