@@ -137,10 +137,110 @@ def _set_group_preference(u: dict, body: dict) -> None:
 
 def _set_pool_access(u: dict, body: dict) -> None:
     if "pool_access" in body:
-        if (access := checks.pool_access(body["pool_access"])) is None:
+        access = checks.pool_access(body["pool_access"])
+        if access == u.get("pool_access"):
+            return
+        if access is None:
             u.pop("pool_access", None)
         else:
+            if access["scope"] == "selected" and u.get("shared_groups"):
+                bad("err.exit_unshare_first", 409)
             u["pool_access"] = access
+        if u.get("owner"):
+            u["share_revision"] = new_id("s")
+
+
+def exit_sharing_view(u: dict, engine: Engine, *, system: bool) -> dict | None:
+    if not u.get("owner"):
+        return None
+    revision = u.get("share_revision")
+    mode = (u.get("pool_access") or {}).get("scope", "shared")
+    return {"groups": u.get("shared_groups", []), "revision": revision,
+            "pending": bool(revision and engine.applied_exit_shares.get(u["id"]) != revision),
+            "can_grant": mode != "selected", **({"mode": mode} if system else {})}
+
+
+def _sharing_impacts(st: dict, u: dict) -> dict:
+    owners = st.get("client_owners", {})
+    impacts = {group: {"auto": 0, "block": 0, "last": False} for group in u.get("shared_groups", ())}
+    if not impacts:
+        return impacts
+    for pk, policy in st["clients"].items():
+        if policy.get("shared_fixed_exit") == u["id"] and (group := owners.get(pk)) in impacts:
+            fallback = "auto" if policy.get("fixed_fallback") == "auto" else "block"
+            impacts[group][fallback] += 1
+    client_groups = set(owners.values())
+    for group, impact in impacts.items():
+        impact["last"] = group in client_groups and not group_access.can_create(engine, st, group, excluding=u["id"])
+    return impacts
+
+
+def _sharing_exit(st: dict, req, uid: str) -> dict:
+    u = Store.upstream(st, uid)
+    if not u or not u.get("owner"):
+        bad("err.not_found", 404)
+    if (actor := auth.request_account(req)) and actor != u["owner"]:
+        bad("err.forbidden", 403)
+    return u
+
+
+@app.get("/api/upstreams/{uid}/sharing", scope="exit")
+def get_exit_sharing(req, uid):
+    st = store.snapshot()
+    u = _sharing_exit(st, req, uid)
+    return {**exit_sharing_view(u, engine, system=auth.request_account(req) is None),
+            "impacts": _sharing_impacts(st, u)}
+
+
+@app.put("/api/upstreams/{uid}/sharing", scope="exit")
+def edit_exit_sharing(req, uid):
+    body = req.json()
+    actor = auth.request_account(req)
+    group = auth.group_username(body.get("group"))
+    enabled = checks.flag(body.get("enabled"))
+    if "expected_revision" not in body:
+        bad("err.bad_value", field="expected_revision")
+
+    def view(st, u):
+        return {**exit_sharing_view(u, engine, system=actor is None), "impacts": _sharing_impacts(st, u)}
+
+    def change(st):
+        u = _sharing_exit(st, req, uid)
+        if actor:
+            auth._active_account(st, actor, req.account_generation)
+        if group == u["owner"]:
+            bad("err.exit_share_group", field="group")
+        groups = set(u.get("shared_groups", ()))
+        if enabled == (group in groups):
+            return False, u["name"], view(st, u)
+        if body["expected_revision"] != u.get("share_revision"):
+            bad("err.exit_shares_changed", 409)
+        if enabled:
+            if group not in st.get("panel_accounts", {}):
+                bad("err.exit_share_group", field="group")
+            if (u.get("pool_access") or {}).get("scope") == "selected":
+                bad("err.exit_share_unavailable" if actor else "err.exit_share_selected", 409)
+            groups.add(group)
+        else:
+            if "expected_impact" in body and body["expected_impact"] != _sharing_impacts(st, u)[group]:
+                bad("err.exit_share_impact_changed", 409)
+            rates = Store.group_default_rates(st).get(group)
+            groups.remove(group)
+        u["shared_groups"] = sorted(groups)
+        u["share_revision"] = new_id("s")
+        if not enabled:
+            if rates and (record := st.get("panel_accounts", {}).get(group)):
+                record["last_rates"] = rates
+            group_access.removed(engine, st, group, time.time(), reason="revoked")
+        return True, u["name"], view(st, u)
+
+    with engine.lock:
+        changed, name, sharing = store.mutate(change)
+    if changed:
+        engine.event("info", Msg("ev.exit_shared" if enabled else "ev.exit_unshared", name=name, group=group,
+                                 actor=actor or auth.SYSTEM_ACCOUNT))
+        engine.trigger()
+    return {"ok": True, "sharing": sharing}
 
 
 @app.post("/api/upstreams", scope="session")
@@ -280,7 +380,7 @@ def edit_upstream(req, uid):
 def _delete_exit_refs(st, u, owner):
     uid = u["id"]
     refs = Store.outbound_refs(st, "up:" + uid)
-    pins = sorted(pk for pk, c in st["clients"].items() if c.get("fixed_exit") == uid)
+    pins = sorted(pk for pk, c in st["clients"].items() if Store.fixed_exit(c) == uid)
     if owner and (owner != u.get("owner") or refs or u.get("own_list")
                   or any(st.get("client_owners", {}).get(pk) != owner for pk in pins)):
         bad("err.exit_delete_system", 403)
@@ -290,7 +390,9 @@ def _delete_exit_refs(st, u, owner):
 def _pin_replacement(st, old, candidate, pins) -> bool:
     owners = st.get("client_owners", {})
     return (candidate["id"] != old["id"] and candidate.get("owner") == old.get("owner")
-            and all(Store.pool_allows(candidate, pk, owners.get(pk)) for pk in pins))
+            and all(Store.pool_allows(candidate, pk, owners.get(pk))
+                    and (not st["clients"][pk].get("shared_fixed_exit")
+                         or owners.get(pk) in Store.full_exit_groups(candidate)) for pk in pins))
 
 
 @app.get("/api/upstreams/{uid}/delete-info", scope="exit")
@@ -302,6 +404,7 @@ def get_exit_delete_info(req, uid):
     refs, pins = _delete_exit_refs(st, u, auth.request_account(req))
     names = {c["public_key"]: c.get("name") or c.get("ip") for c in engine.clients}
     return {"refs": refs, "pins": [{"key": pk, "name": names.get(pk) or st["clients"][pk].get("name") or pk[:8]} for pk in pins],
+            "shared_count": len(u.get("shared_groups", ())), "share_revision": u.get("share_revision"),
             "pin_choices": [{"id": x["id"], "name": x["name"]} for x in st["upstreams"]
                             if pins and _pin_replacement(st, u, x, pins)]}
 
@@ -321,6 +424,8 @@ def del_upstream(req, uid):
         refs, pins = _delete_exit_refs(st, u, owner)
         if owner and repl is not None:
             bad("err.forbidden", 403)
+        if "expected_share_revision" in body and body["expected_share_revision"] != u.get("share_revision"):
+            bad("err.exit_shares_changed", 409)
         if "expected_pins" in body and body["expected_pins"] != pins:
             bad("err.exit_pins_changed", 409)
         if pins and "replace_fixed" not in body:
@@ -337,12 +442,15 @@ def del_upstream(req, uid):
             if new == target:
                 bad("err.bad_outbound")
             Store.replace_outbound(st, target, new, u.get("fallback"))
+        shared_groups = Store.full_exit_groups(u) - {u.get("owner")}
+        shared_rates = Store.group_default_rates(st) if shared_groups else {}
         for pk in pins:
             if fixed is None:
                 st["clients"][pk].pop("fixed_exit")
                 st["clients"][pk].pop("fixed_fallback", None)
+                st["clients"][pk].pop("shared_fixed_exit", None)
             else:
-                st["clients"][pk]["fixed_exit"] = fixed
+                st["clients"][pk].update(Store.pin_fields(fixed, bool(st["clients"][pk].get("shared_fixed_exit"))))
         st["upstreams"] = [x for x in st["upstreams"] if x["id"] != uid]
         if (account := st.get("panel_accounts", {}).get(u.get("owner"))) is not None:
             if not any(x.get("owner") == u["owner"] for x in st["upstreams"]):
@@ -350,6 +458,10 @@ def del_upstream(req, uid):
             if account.get("primary_exit") == uid:
                 account.pop("primary_exit")
             group_access.removed(engine, st, u["owner"], time.time())
+        for name in shared_groups & st.get("panel_accounts", {}).keys():
+            if name in shared_rates:
+                st["panel_accounts"][name]["last_rates"] = shared_rates[name]
+            group_access.removed(engine, st, name, time.time())
         bal = st["routing"].get("balance")
         if bal and uid in (bal.get("skip") or []):
             bal["skip"] = [x for x in bal["skip"] if x != uid]
@@ -390,13 +502,5 @@ def probe(req):
     out = checks.outbound(st, body.get("outbound"))
     try:
         return engine.probe(out)
-    except Exception as e:  # noqa: BLE001
-        return {"ok": False, "error": str(e)[:300]}
-
-
-@app.post("/api/upstreams/{uid}/probe", scope="exit")
-def probe_upstream(req, uid):
-    try:
-        return engine.probe("up:" + uid, owner=auth.request_account(req))
     except Exception as e:  # noqa: BLE001
         return {"ok": False, "error": str(e)[:300]}

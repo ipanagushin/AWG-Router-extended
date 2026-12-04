@@ -471,8 +471,29 @@ function decryptBackup(bytes) {
     }
   };
 }
+function restoreSharingGroups(st, accounts) {
+  const sharedPins = Object.entries(st.clients || {}).filter(([, policy]) => policy?.shared_fixed_exit);
+  const pinnedClients = new Set(sharedPins.map(([pk]) => pk));
+  const sharedExits = new Set(sharedPins.map(([, policy]) => policy.shared_fixed_exit));
+  const groups = new Set(Object.keys(st.revoked_exit_warnings || {}));
+  for (const exit of Array.isArray(st.upstreams) ? st.upstreams : []) {
+    if (Array.isArray(exit?.shared_groups) && exit.shared_groups.length) {
+      sharedExits.add(exit.id);
+      for (const name of exit.shared_groups) groups.add(name);
+    }
+  }
+  for (const [name, group] of Object.entries(st.groups || {})) {
+    if (
+      (Array.isArray(group?.exits) && group.exits.some((id) => sharedExits.has(id))) ||
+      (Array.isArray(group?.clients) && group.clients.some((pk) => pinnedClients.has(pk)))
+    )
+      groups.add(name);
+  }
+  return [...groups].filter((name) => accounts.has(name)).sort();
+}
+
 function showRestore(b) {
-  if (!b || b.format !== "awg-router-backup") {
+  if (!b || !["awg-router-backup", "awg-router-backup-shared-exits"].includes(b.format)) {
     toast(t("err.backup_format"), true);
     return;
   }
@@ -483,6 +504,7 @@ function showRestore(b) {
   const groups = st.groups && typeof st.groups === "object" ? Object.keys(st.groups) : null;
   const accounts = new Set((S.accounts || []).map((a) => a.username));
   const missing = groups?.filter((name) => !accounts.has(name)).length || 0;
+  const sharingGroups = restoreSharingGroups(st, accounts);
   openModal(
     t("bk.restore_title"),
     `
@@ -501,21 +523,42 @@ function showRestore(b) {
           ? `<p class="small muted">${esc(t("bk.groups_restore"))}${missing ? " " + esc(t("bk.groups_missing", { n: fmtNum(missing) })) : ""}</p>`
           : ""
     }
+    ${
+      sharingGroups.length
+        ? `<div class="notice warn"><p>${esc(t("sharing.backup_groups"))}</p>
+      <p><bdi>${esc(sharingGroups.join(", "))}</bdi></p><label class="check"><input type="checkbox" id="bk-shares">${esc(t("sharing.backup_confirm"))}</label></div>`
+        : ""
+    }
     <label class="check"><input type="checkbox" id="bk-srv" ${sameKind ? "checked" : "disabled"}>
       <span>${esc(t("bk.restore_server", { n: nClients }))}<br><span class="small muted">${esc(t(!srv ? "bk.no_server" : sameKind ? "bk.restore_server_hint" : "bk.kind_differs"))}</span></span></label>
     <div class="notice warn" style="margin:12px 0 0">${esc(t("bk.warn"))}</div>`,
-    `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="bk-go">${esc(t("bk.restore_btn"))}</button>`
+    `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="bk-go" ${sharingGroups.length ? "disabled" : ""}>${esc(t("bk.restore_btn"))}</button>`
   );
-  $("#bk-go").onclick = async () => {
-    $("#bk-go").disabled = true;
+  const restore = $("#bk-go");
+  const confirmed = $("#bk-shares");
+  if (confirmed) confirmed.onchange = () => (restore.disabled = !confirmed.checked);
+  restore.onclick = async () => {
+    restore.disabled = true;
+    if (confirmed) confirmed.disabled = true;
     try {
-      const r = await api("POST", "restore", { backup: b, server: $("#bk-srv").checked });
+      const r = await api("POST", "restore", {
+        backup: b,
+        server: $("#bk-srv").checked,
+        ...(confirmed?.checked ? { confirmed_sharing_groups: sharingGroups } : {})
+      });
       closeModal();
       toast(t(r.restarted ? "bk.done_server" : "bk.done"));
       setTimeout(refresh, 1500);
     } catch (e) {
-      if (!(e instanceof AuthError)) toast(e.message, true);
-      $("#bk-go").disabled = false;
+      if (e instanceof AuthError) return;
+      if (e.key === "err.backup_sharing_groups_changed") {
+        await refresh();
+        if (restore.isConnected && $("#modal").open) showRestore(b);
+      } else {
+        restore.disabled = false;
+        if (confirmed) confirmed.disabled = false;
+      }
+      toast(e.message, true);
     }
   };
 }
@@ -570,7 +613,7 @@ async function totpEnable() {
         <p style="margin-top:0"><b>${esc(fmtNum(1))}.</b> ${esc(t("sec.step1"))}</p>
         <p class="muted small" style="margin-bottom:4px">${esc(t("sec.manual"))}</p>
         <p class="mono" dir="ltr" style="margin:0 0 6px;overflow-wrap:anywhere">${esc(key)}</p>
-        <button type="button" class="btn sm" id="totp-copy">${esc(t("sec.copy_key"))}</button>
+        <button type="button" class="btn sm" data-icon="copy" id="totp-copy">${esc(t("sec.copy_key"))}</button>
         <p style="margin-bottom:6px"><b>${esc(fmtNum(2))}.</b> ${esc(t("sec.step2"))}</p>
         ${codeField("totp-code", t("sec.code"))}
         <label class="field"><span>${esc(t("pw.current"))}</span><input type="password" id="totp-pw" autocomplete="current-password" maxlength="128"></label>

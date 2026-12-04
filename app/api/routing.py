@@ -6,7 +6,7 @@ import re
 import socket
 import time
 
-from .. import (awgconf, checks, countries, domains, lists)
+from .. import (awgconf, balance, checks, countries, domains, lists)
 from ..balance_journal import utc_stamp
 from ..checks import bad
 from ..i18n import Msg
@@ -29,6 +29,51 @@ def balance_diagnostic(req, pk):
     if not any(c["public_key"] == pk for c in engine.clients):
         bad("err.not_found", 404)
     return {"utc": utc_stamp(time.time()), **engine.group_balance_snapshot(store.snapshot(), pk)}
+
+
+def _client_exit_move_options(pk):
+    st = store.snapshot()
+    client = next((c for c in engine.clients if c["public_key"] == pk), None)
+    if client is None:
+        bad("err.not_found", 404)
+    scope = engine.client_balance_scope(st, client)
+    if scope is None:
+        bad("err.client_exit_not_auto", 409)
+    if scope == "group":
+        members, applied = engine.group_balance_members(st), engine._group_applied
+    else:
+        members, applied = engine.balance_members(st), engine._bal_applied
+    allowed = {m["id"] for m in members if balance.manual_eligible(m, pk)}
+    current = applied.get(pk)
+    pending = engine._manual_exit_moves.get(pk)
+    exits = [{"id": u["id"], "name": u["name"], "owner": u.get("owner")}
+             for u in st["upstreams"] if u["id"] in allowed or u["id"] == current]
+    return scope, current, pending[1] if pending and pending[0] == scope else None, allowed, exits
+
+
+@app.get("/api/client-exit-move/{pk:path}")
+def client_exit_move_options(req, pk):
+    checks.client_key(pk)
+    with engine.lock:
+        _, current, pending, allowed, exits = _client_exit_move_options(pk)
+    return {"current": next((u for u in exits if u["id"] == current), None), "pending": pending,
+            "exits": [u for u in exits if u["id"] in allowed]}
+
+
+@app.post("/api/client-exit-move/{pk:path}")
+def move_client_exit(req, pk):
+    checks.client_key(pk)
+    body = req.json()
+    uid = body.get("exit") if isinstance(body, dict) else None
+    with engine.lock:
+        scope, current, pending, allowed, _ = _client_exit_move_options(pk)
+        if not isinstance(uid, str) or uid not in allowed:
+            bad("err.client_exit_unavailable", 409, field="exit")
+        if uid == current and pending is None:
+            return {"queued": False}
+        engine._manual_exit_moves[pk] = (scope, uid)
+    engine.trigger()
+    return {"queued": True}
 
 
 def rule_lists(rules) -> set[str]:

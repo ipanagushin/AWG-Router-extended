@@ -1097,9 +1097,11 @@ class StateTagTest(unittest.TestCase):
             self.assertIn("clients", state.get_state(r))
 
     def test_tag_ignores_time(self):
-        a = state.get_state(None)
-        with mock.patch.object(time, "time", return_value=time.time() + 100):
-            b = state.get_state(None)
+        # A node measurement reaching its expiry is a state change, not just a clock update.
+        with mock.patch.object(panel.engine, "node_health", {}):
+            a = state.get_state(None)
+            with mock.patch.object(time, "time", return_value=time.time() + 100):
+                b = state.get_state(None)
         self.assertEqual(a["tag"], b["tag"])
         self.assertNotEqual(a["now"], b["now"])
 
@@ -1174,10 +1176,10 @@ class ErrorFieldTest(unittest.TestCase):
 
     def test_browser_marks_fields(self):
         js = panel_js.source()
-        for fld in ("config", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}", "awg_domain"):
+        for fld in ("config", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}", "awg_domain", "exit"):
             self.assertIn(f'data-field="{fld}"', js)
         # и свой DNS правила: общие и клиента (1.22.0), окно правила (1.23.0), окно сертификата (1.24.0, токен Cloudflare)
-        self.assertEqual(js.count("markField(e, "), 9)
+        self.assertEqual(js.count("markField(e, "), 10)
         self.assertIn("markField(e, form)", js)  # одна форма для создания администратора и смены пароля
         self.assertIn("pendingS = data", js)
 

@@ -794,7 +794,8 @@ class InterfaceTest(unittest.TestCase):
     def test_toasts_inside_open_window(self):
         """Н31. Сообщения — внутри открытого окна (оно в верхнем слое), после закрытия — снова на странице."""
         self.assertIn('[...document.querySelectorAll("dialog[open]")].pop() || document.body', self.js)   # окно над окном — верхнее
-        self.assertIn('document.body.append($("#toasts"))', self.js)
+        self.assertIn('const active = $("#modal2[open]") || $("#modal[open]");', self.js)
+        self.assertIn('(active || document.body).append($("#toasts"))', self.js)
 
     def test_dns_filter_shows_save_bar(self):
         """Н32. Галочка «только для адресов из ответов этого DNS» показывает «Сохранить»."""
@@ -819,7 +820,9 @@ class InterfaceTest(unittest.TestCase):
         """Н37: двойной Enter, выделение мышью за край окна, сообщение «нет связи» вместо «Failed to fetch»,
         курсор в поиске, стрелка справа налево, разделитель даты и времени."""
         self.assertIn('if ($("#n-save").disabled) return;', self.js)
-        self.assertIn('e.target.id === id && downOnBackdrop', self.js)                 # оба окна (1.23.0)
+        self.assertIn('for (const id of ["modal", "modal2"])', self.js)
+        self.assertIn("downOnBackdrop = e.target === dialog;", self.js)
+        self.assertIn("if (e.target === dialog && downOnBackdrop) dialog.close();", self.js)
         self.assertIn('new Error(t("status.offline"))', self.js)
         self.assertIn("setSelectionRange(...keepCaret)", self.js)
         self.assertNotIn('+ ", " +', self.js)
@@ -973,11 +976,20 @@ class SpeedTest(unittest.TestCase):
     def test_state_without_history_and_state_copies(self):
         """Н48. /api/state без помесячной истории трафика клиентов (интерфейс её не читает); адрес панели и
         сертификата — без копии всего состояния."""
-        tr = traffic.Traffic(os.path.join(tempfile.mkdtemp(), "t.json"))
+        from app.api import state
+
+        directory = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, directory)
+        tr = traffic.Traffic(os.path.join(directory, "t.json"))
         self.assertNotIn("history", tr.view("k1", history=False))
         self.assertIn("history", tr.view("k1"))
-        with open(os.path.join(ROOT, "app", "api", "state.py"), encoding="utf-8") as f:
-            self.assertIn('engine.traffic.view(c["public_key"], history=False)', f.read())
+        local_store = store.Store(os.path.join(directory, "state.json"))
+        local_engine = engine.Engine(local_store)
+        local_engine.traffic = tr
+        local_engine.clients = [{"public_key": "k1", "ip": "10.8.1.2", "enabled": True}]
+        request = types.SimpleNamespace(headers={"X-AWGR-Day-Start": str(int(time.time()) // 60 * 60), "X-Speeds": "0"})
+        with mock.patch.object(state, "engine", local_engine), mock.patch.object(state, "store", local_store):
+            self.assertNotIn("history", state.get_state(request)["clients"][0]["traffic"])
         with mock.patch.object(panel.store, "snapshot", side_effect=AssertionError("full copy")):
             self.assertTrue(panel.panel_url().endswith("/"))
             panel.tls.host()

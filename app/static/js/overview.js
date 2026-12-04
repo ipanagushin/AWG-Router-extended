@@ -2,6 +2,10 @@
 "use strict";
 
 const speedCharts = new WeakMap();
+const overviewSpeedSnapshots = new WeakMap();
+let overviewSpeedMinutes = 15;
+let overviewSpeedSelection = 0;
+let overviewPeakPeriod = "day";
 const speedPlotInset = 4;
 const speedChartResize = new ResizeObserver((entries) => {
   for (const { target } of entries) {
@@ -14,16 +18,17 @@ const speedChartResize = new ResizeObserver((entries) => {
   }
 });
 
-function speedLegendHtml() {
+function speedLegendHtml(average = false) {
   return `<div class="speed-legend small muted">
     <span><b class="transfer-down" aria-hidden="true">↓</b> ${esc(t("speed.download"))}</span>
     <span><b class="transfer-up" aria-hidden="true">↑</b> ${esc(t("speed.upload"))}</span>
+    ${average ? `<span><b aria-hidden="true">┄</b> ${esc(t("speed.previous_average"))}</span>` : ""}
   </div>`;
 }
 
 function renderSpeedPlot(chart) {
   const { canvas, tooltip, data, selected } = chart;
-  const { start, end, points, maxGap, formatPoint } = data;
+  const { start, end, points, maxGap, formatPoint, average } = data;
   const { width, height } = canvas.getBoundingClientRect();
   if (!width || !height) return;
   const ratio = window.devicePixelRatio || 1;
@@ -57,6 +62,17 @@ function renderSpeedPlot(chart) {
     segments.at(-1).push(point);
   }
   const series = [colors.getPropertyValue("--l1"), colors.getPropertyValue("--l2")];
+  if (average) {
+    context.setLineDash([5, 4]);
+    series.forEach((color, i) => {
+      context.strokeStyle = color;
+      context.beginPath();
+      context.moveTo(inset, y(average[i]));
+      context.lineTo(width - inset, y(average[i]));
+      context.stroke();
+    });
+    context.setLineDash([]);
+  }
   series.forEach((color, i) => {
     context.strokeStyle = context.fillStyle = color;
     context.lineWidth = 1.5;
@@ -97,7 +113,9 @@ function renderSpeedPlot(chart) {
     context.arc(px, y(point[i + 1]), 4, 0, 2 * Math.PI);
     context.fill();
   });
-  const label = `<span>${esc(formatPoint(point[0]))}</span><b>${clientSpeedHtml(point.slice(1))}</b>`;
+  const value =
+    data.measured && !data.measured.has(point[0]) ? esc(t("speed.missing_sample")) : clientSpeedHtml(point.slice(1));
+  const label = `<span>${esc(formatPoint(point[0]))}</span><b>${value}</b>`;
   if (tooltip.innerHTML !== label) tooltip.innerHTML = label;
   const right = px + 10;
   const left = right + tooltip.offsetWidth <= width ? right : px - tooltip.offsetWidth - 10;
@@ -165,7 +183,11 @@ function drawSpeedChart(container, data) {
   }
   if (chart.data?.label !== data.label) chart.selected = null;
   chart.data = data;
-  chart.max = Math.max(data.minScale ?? 125000, ...data.points.flatMap(([, down, up]) => [down, up]));
+  chart.max = Math.max(
+    data.minScale ?? 125000,
+    ...(data.average || []),
+    ...data.points.flatMap(([, down, up]) => [down, up])
+  );
   chart.canvas.setAttribute("aria-label", data.label);
   $(".speed-scale", container).textContent = `${fmtMbps(chart.max)} ${t("u.mbps")}`;
   $(".speed-times", container).innerHTML = (data.ticks || [data.start, data.end])
@@ -181,63 +203,150 @@ window.addEventListener("awgr-theme", () => {
   }
 });
 
+function speedPlotSeries(points, first, end, step) {
+  const measured = new Map(points.map((point) => [point[0], point]));
+  const plot = [];
+  for (let ts = first; ts <= end; ts += step) plot.push(measured.get(ts) || [ts, 0, 0]);
+  return { points: plot, measured };
+}
+
 function fillSpeedChart() {
   const container = $("#client-speed-chart");
   if (!container) return;
-  const chart = S.speed_chart;
-  if (!chart?.points.length) {
-    $("#client-speed-reading").hidden = true;
-    drawSpeedChart(container);
+  const fetched = S.speed_chart;
+  const chart =
+    fetched?.window === overviewSpeedMinutes * 60 ? fetched : overviewSpeedSnapshots.get(container) || fetched;
+  const shown = chart ? chart.window / 60 : overviewSpeedMinutes;
+  showPeriodSelection($("#overview-speed-window"), shown, overviewSpeedMinutes);
+  const legend = $("#overview-speed-legend");
+  const legendHtml = speedLegendHtml(!!chart?.average);
+  if (legend.innerHTML !== legendHtml) legend.innerHTML = legendHtml;
+  const reading = $("#client-speed-reading");
+  const stampLabel = $("#overview-speed-stamp");
+  if (!chart) {
+    if (!container.firstChild) drawSpeedChart(container, { points: [], empty: "ls.loading" });
     return;
   }
-  const { end, window: span, step, points } = chart;
+  overviewSpeedSnapshots.set(container, chart);
+  const { end, window: span, step, points, peak, average } = chart;
   const time = (ts, seconds = false) =>
     dateFmt({ hour: "2-digit", minute: "2-digit", ...(seconds ? { second: "2-digit" } : {}) }).format(
       new Date(ts * 1000)
     );
-  const [stamp, ...latest] = points.at(-1);
-  const reading = $("#client-speed-reading");
-  reading.hidden = false;
-  const summary = `<span class="muted small">${esc(t("speed.latest", { time: time(stamp) }))}</span><b>${clientSpeedHtml(latest)}</b>`;
+  const [stamp, ...latest] = points.at(-1) || [];
+  const stampText = stamp == null ? t("speed.missing_sample") : t("speed.latest", { time: time(stamp) });
+  if (stampLabel.textContent !== stampText) stampLabel.textContent = stampText;
+  const summary = speedReadings(stamp == null ? null : latest, peak);
   if (reading.innerHTML !== summary) reading.innerHTML = summary;
+  const start = end - span;
+  const first = points[0]?.[0] === start + step ? start + step : start;
   drawSpeedChart(container, {
-    start: end - span,
+    start,
     end,
-    points,
-    maxGap: 2 * step,
+    ...speedPlotSeries(points, first, end, step),
+    average,
+    maxGap: step,
+    ticks: [end - span, end - (2 * span) / 3, end - span / 3, end],
     formatTick: time,
     formatPoint: (ts) => time(ts, true),
-    label: t("speed.recent")
+    label: t(shown === 15 ? "speed.recent" : "speed.last_two_hours")
   });
+}
+
+function speedValue(value) {
+  return value == null ? "–" : `${esc(fmtMbps(value))} <small>${esc(t("u.mbps"))}</small>`;
+}
+
+function speedReadings(latest, peak) {
+  return ["down", "up"]
+    .map((direction, index) => {
+      const label = direction === "down" ? "speed.download" : "speed.upload";
+      return `<div class="speed-direction">
+      <dt><b class="transfer-${direction}" aria-hidden="true">${direction === "down" ? "↓" : "↑"}</b> ${esc(t(label))}</dt>
+      <dd class="speed-value">${speedValue(latest?.[index])}</dd>
+      <dd class="speed-direction-peak">${esc(t("speed.aggregate_peak"))} <b>${speedValue(peak?.[index])}</b></dd>
+    </div>`;
+    })
+    .join("");
+}
+
+function speedPeriodControl(id, label, options, selected) {
+  return `<div class="seg speed-period" role="group" id="${id}" aria-label="${esc(t(label))}">
+    ${options
+      .map(
+        ([value, name]) => `<button type="button" id="${id}-${value}" data-period="${value}"
+      aria-pressed="${value === selected}">${esc(t(name))}</button>`
+      )
+      .join("")}</div>`;
+}
+
+function showPeriodSelection(control, shown, requested = shown) {
+  for (const button of $$("[data-period]", control)) {
+    const period = button.dataset.period;
+    button.setAttribute("aria-pressed", String(period === String(shown)));
+    button.toggleAttribute("data-pending", shown !== requested && period === String(requested));
+  }
 }
 
 function speedOverview() {
   const group = groupAdmin();
+  const field = overviewPeakPeriod === "month" ? "speed_peak" : "speed_peak_" + overviewPeakPeriod;
   const ranked = S.clients
-    .filter((c) => c.traffic?.speed_peak)
-    .sort((a, b) => Math.max(...b.traffic.speed_peak) - Math.max(...a.traffic.speed_peak))
+    .filter((c) => c.traffic?.[field])
+    .sort(
+      (a, b) =>
+        Math.max(...b.traffic[field]) - Math.max(...a.traffic[field]) ||
+        (a.name || a.ip || "").localeCompare(b.name || b.ip || "", LANG)
+    )
     .slice(0, group ? 5 : 8);
+  const scale = Math.max(1, ...ranked.flatMap((c) => c.traffic[field]));
   return `
   <section class="section speed-overview">
     <div class="section-head"><h2>${esc(t("speed.title"))}</h2><button class="btn sm" data-goto="clients">${esc(t("tab.clients"))}</button></div>
-    <div class="speed-layout">
-      <div class="panel panel-pad">
-        <div class="speed-head"><h3>${esc(t("speed.recent"))}</h3>
-          ${speedLegendHtml()}</div>
-        <div class="speed-reading" id="client-speed-reading" hidden></div>
+    <div class="panel speed-layout">
+      <div class="panel-pad speed-panel">
+        <div class="speed-head"><h3>${esc(t("speed.total"))}</h3>
+          ${speedPeriodControl(
+            "overview-speed-window",
+            "speed.window",
+            [
+              [15, "speed.short_15m"],
+              [120, "speed.short_2h"]
+            ],
+            overviewSpeedMinutes
+          )}</div>
+        <dl class="speed-reading" id="client-speed-reading">${speedReadings()}</dl>
         <div id="client-speed-chart" data-speed-plot></div>
+        <div class="speed-foot"><div id="overview-speed-legend"></div><time id="overview-speed-stamp" class="muted small"></time></div>
       </div>
-      <div class="panel panel-pad">
-        <h3>${esc(t("speed.month_peak"))}</h3>
+      <div class="panel-pad speed-panel">
+        <div class="speed-head"><h3>${esc(t("speed.peaks"))}</h3>
+          ${speedPeriodControl(
+            "overview-peak-period",
+            "gj.period",
+            [
+              ["hour", "speed.peak_hour"],
+              ["day", "speed.peak_day"],
+              ["month", "speed.peak_month"]
+            ],
+            overviewPeakPeriod
+          )}</div>
         ${
           ranked.length
             ? `<ul class="speed-ranked">${ranked
                 .map(
                   (c) => `<li>
-          <button type="button" class="btn ghost sm" id="speed-client-${esc(c.public_key)}" data-speed-client="${esc(c.public_key)}">
-            <bdi>${esc(c.name || c.ip || t("cl.unnamed"))}</bdi>
-            ${!group && c.owner ? `<span class="muted"><bdi>${esc(c.owner)}</bdi></span>` : ""}</button>
-          <span>${clientSpeedHtml(c.traffic.speed_peak)}</span></li>`
+          <button type="button" class="speed-rank-link" id="speed-client-${esc(c.public_key)}" data-speed-client="${esc(c.public_key)}">
+            <span class="speed-rank-head"><strong><bdi>${esc(c.name || c.ip || t("cl.unnamed"))}</bdi></strong>
+              ${!group && c.owner ? `<span class="muted small"><bdi>${esc(c.owner)}</bdi></span>` : ""}</span>
+            <span class="speed-rank-values">${clientSpeedHtml(c.traffic[field])}</span>
+            <span class="speed-rank-bars" aria-hidden="true">${c.traffic[field]
+              .map(
+                (rate, index) =>
+                  `<i class="speed-rank-${index === 0 ? "down" : "up"}" style="--share:${(rate / scale) * 100}%"></i>`
+              )
+              .join("")}</span>
+          </button></li>`
                 )
                 .join("")}</ul>`
             : `<div class="speed-empty muted">${esc(t("speed.no_peaks"))}</div>`
@@ -252,14 +361,17 @@ let balanceExportDays = 7;
 function ownedExitUsage() {
   const usage = S.balance_activity?.owned_exit_clients;
   if (!S.upstreams.length || !usage) return "";
-  const count = (value) => (value == null ? "—" : esc(fmtNum(value)));
+  const count = (value) => (value == null ? "–" : esc(fmtNum(value)));
+  const total = usage.own == null || usage.guests == null ? null : usage.own + usage.guests;
   return `<section class="section panel panel-pad exit-usage" aria-labelledby="exit-usage-title">
     <div><h2 id="exit-usage-title">${esc(t("gj.owned_usage"))}</h2>
       <p class="muted small">${esc(t(usage.own == null ? "gj.owned_usage_unavailable" : "gj.owned_usage_hint"))}</p></div>
     <dl>
-      <div><dt class="muted small">${esc(t("gj.owned_usage_own"))}</dt><dd>${count(usage.own)}</dd></div>
-      <div><dt class="muted small">${esc(t("gj.owned_usage_guest"))}</dt><dd>${count(usage.guests)}</dd></div>
+      <div><dt class="muted small">${esc(t("gj.owned_usage_total"))}</dt><dd>${count(total)}</dd></div>
+      <div><dt class="muted small" data-activity="own">${esc(t("gj.owned_usage_own"))}</dt><dd>${count(usage.own)}</dd></div>
+      <div><dt class="muted small" data-activity="guests">${esc(t("gj.owned_usage_guest"))}</dt><dd>${count(usage.guests)}</dd></div>
     </dl>
+    <div class="exit-usage-bar" aria-hidden="true">${total ? `<i style="--share:${(usage.own / total) * 100}%"></i>` : ""}</div>
   </section>`;
 }
 
@@ -301,7 +413,7 @@ function balanceJournalOverview() {
   return `<section class="section">
     <div class="section-head"><h2>${esc(t(group ? "gj.my_journal" : "gj.journal"))}</h2>
       <div class="actions balance-export">
-        <button type="button" id="balance-show-history" class="btn sm">${esc(t("gj.history"))}</button>
+        <button type="button" id="balance-show-history" class="btn sm" data-icon="history">${esc(t("gj.history"))}</button>
         ${
           group
             ? ""
@@ -309,41 +421,49 @@ function balanceJournalOverview() {
         <select id="balance-export-days" aria-label="${esc(t("gj.period"))}">
           ${[1, 7, 30].map((days) => `<option value="${days}" ${days === balanceExportDays ? "selected" : ""}>${esc(t("gj.days_" + days))}</option>`).join("")}
         </select>
-        ${["jsonl", "csv"]
-          .map(
-            (kind) => `<a class="btn sm" data-balance-format="${kind}" download="balance-journal.${kind}"
-          href="api/balance-journal/${kind}/${balanceExportDays}">${esc(t("gj.download", { format: kind.toUpperCase() }))}</a>`
-          )
-          .join("")}`
+          ${["jsonl", "csv"]
+            .map(
+              (kind) => `<a class="btn sm" data-balance-format="${kind}" download="balance-journal.${kind}"
+          href="api/balance-journal/${kind}/${balanceExportDays}" aria-label="${esc(t("gj.download", { format: kind.toUpperCase() }))}">${kind.toUpperCase()}</a>`
+            )
+            .join("")}`
         }
       </div>
     </div>
-    ${balanceJournalTable(recent)}
+    ${balanceJournalList(recent)}
   </section>`;
 }
 
-function balanceJournalTable(rows, showDate = false) {
+function balanceJournalList(rows) {
   const group = groupAdmin();
-  const date = showDate ? dateFmt({ day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" }) : null;
-  const exit = (id, name, scope) =>
-    exitNameHtml(id ? name || (group ? t("gj.other_exit") : id) : t("gj.no_route"), scope);
+  const date = dateFmt({ day: "numeric", month: "long" });
+  const clock = dateFmt({ hour: "2-digit", minute: "2-digit" });
+  let day = "";
+  const exit = (id, name, scope, position) =>
+    `<span class="journal-exit" data-route-side="${position}">${exitNameHtml(id ? name || (group ? t("gj.other_exit") : id) : t("gj.no_route"), scope)}</span>`;
   const client = (e) => {
     if (!group)
-      return `<bdi>${esc(e.client_name)}</bdi> <span class="muted small"><bdi>${esc(e.group || "")}</bdi></span>`;
+      return `<bdi>${esc(e.client_name || t("cl.unnamed"))}</bdi>
+        ${e.group ? `<small><bdi>${esc(e.group)}</bdi></small>` : ""}`;
     if (!e.client) return `<span class="muted">${esc(t("gj.guest_client"))}</span>`;
     return `<button class="balance-client" type="button" data-speed-client="${esc(e.client)}"><bdi>${esc(e.client_name || t("cl.unnamed"))}</bdi></button>`;
   };
   return rows.length
-    ? `<div class="panel"><table class="table responsive balance-journal-table">
-      <thead><tr><th>${esc(t("gj.time"))}</th><th>${esc(t("tr.client"))}</th><th>${esc(t("gj.route"))}</th>
-        <th>${esc(t("gj.reason"))}</th><th>${esc(t("gj.result"))}</th></tr></thead>
-      <tbody>${rows
-        .map(
-          (e) => `<tr>
-        <td data-m="sub"><time>${esc(date ? date.format(new Date(e.at * 1000)) : fmtTime(e.at))}</time></td>
-        <td>${client(e)}</td>
-        <td data-m="sub">${exit(e.from, e.from_name, e.from_scope)} → ${exit(e.to, e.to_name, e.to_scope)}</td>
-        <td data-m="sub">${esc(t("gj.reason_" + e.reason))}
+    ? `<ol class="balance-journal-list">${rows
+        .map((e) => {
+          const stamp = new Date(e.at * 1000);
+          const label = date.format(stamp);
+          const heading = day === label ? "" : `<li class="journal-day">${esc(label)}</li>`;
+          day = label;
+          return (
+            heading +
+            `<li class="journal-entry" data-result="${esc(e.status)}">
+        <time class="journal-time" datetime="${stamp.toISOString()}">${esc(clock.format(stamp))}</time>
+        <div class="journal-client">${client(e)}</div>
+        <div class="journal-change"><div class="journal-route">
+          ${exit(e.from, e.from_name, e.from_scope, "from")}<span class="journal-arrow" aria-hidden="true">→</span>${exit(e.to, e.to_name, e.to_scope, "to")}</div>
+        <div class="journal-reason">${esc(t("gj.reason_" + e.reason))}
+          ${e.reason === "packet_loss" && e.source_loss_pct != null ? `<div class="small muted">${esc(qualityLoss(e.source_loss_pct))}</div>` : ""}
           ${
             e.reason === "sustained_load" && e.source_load_pct != null && e.threshold_pct != null
               ? `<div class="small muted">${esc(
@@ -353,12 +473,13 @@ function balanceJournalTable(rows, showDate = false) {
                   })
                 )}</div>`
               : ""
-          }</td>
-        <td data-m="sub" class="${e.status === "failed" ? "warn-text" : "muted"}">${esc(t("gj." + e.status))}</td>
-      </tr>`
-        )
-        .join("")}</tbody></table></div>`
-    : `<div class="panel empty">${esc(t("gj.empty"))}</div>`;
+          }</div></div>
+        <span class="journal-result"><i aria-hidden="true">${e.status === "applied" ? "✓" : "!"}</i> ${esc(t("gj." + e.status))}</span>
+      </li>`
+          );
+        })
+        .join("")}</ol>`
+    : `<p class="journal-empty muted">${esc(t("gj.empty"))}</p>`;
 }
 
 function bindJournalClients(root) {
@@ -366,9 +487,20 @@ function bindJournalClients(root) {
 }
 
 function openBalanceHistory() {
+  openOverviewHistory("balance-history", t("gj.history"), balanceJournalList);
+}
+
+function openOverviewHistory(endpoint, title, table, exit = null) {
   openModal(
-    t("gj.history"),
-    `<div id="balance-history-rows"></div>`,
+    title,
+    `${
+      exit
+        ? `<div class="seg quality-history-filter" role="group" aria-label="${esc(t("quality.pick_exit"))}">
+      <button type="button" aria-pressed="true" data-history-filter="all">${esc(t("quality.all_exits"))}</button>
+      <button type="button" aria-pressed="false" data-history-filter="selected" title="${esc(exit.name)}"><bdi>${esc(exit.name)}</bdi></button>
+    </div>`
+        : ""
+    }<div id="balance-history-rows" class="journal-history${endpoint === "exit-history" ? " quality-history-rows" : ""}"></div>`,
     `
     <span id="balance-history-status" class="small muted left" role="status"></span>
     <button class="btn sm" id="balance-history-prev" disabled>${esc(t("gj.history_prev"))}</button>
@@ -379,38 +511,974 @@ function openBalanceHistory() {
   const previous = $("#balance-history-prev"),
     next = $("#balance-history-next"),
     dialog = $("#modal");
+  const footer = status.closest(".modal-foot");
   let page = 1,
     snapshot = 0,
-    more = false;
-  const load = async (target) => {
+    more = false,
+    sequence = 0,
+    filtered = false;
+  const load = async (target, reset = false) => {
+    const request = ++sequence;
     previous.disabled = next.disabled = true;
-    status.textContent = t("ls.loading");
+    if (reset) {
+      snapshot = 0;
+      page = 1;
+      more = false;
+      footer.hidden = true;
+      output.innerHTML = `<p class="journal-empty muted" role="status">${esc(t("ls.loading"))}</p>`;
+    }
     try {
-      const data = await api("GET", `balance-history/${target}/${snapshot}`);
-      if (!output.isConnected || !dialog.open) return;
+      const headers = filtered ? { "X-AWGR-Exit": exit.id } : null;
+      const data = await api("GET", `${endpoint}/${target}/${snapshot}`, undefined, 0, headers);
+      if (request !== sequence || !output.isConnected || !dialog.open) return;
       page = target;
       snapshot = data.snapshot;
       more = data.more;
-      output.innerHTML = balanceJournalTable(data.rows, true);
+      output.innerHTML = table(data.rows);
       bindJournalClients(output);
       status.textContent = data.rows.length ? t("gj.history_page", { n: fmtNum(page) }) : "";
-      dialog.scrollTop = 0;
+      footer.hidden = page === 1 && !more;
+      output.closest(".modal-body").scrollTop = 0;
     } catch (e) {
-      if (!output.isConnected || !dialog.open || e instanceof AuthError) return;
+      if (request !== sequence || !output.isConnected || !dialog.open || e instanceof AuthError) return;
       if (!snapshot) {
         output.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn sm" type="button">${esc(t("btn.retry"))}</button>`;
-        $("button", output).onclick = () => load(target);
+        $("button", output).onclick = () => load(target, true);
       } else {
         status.textContent = e.message;
       }
     } finally {
-      previous.disabled = page === 1;
-      next.disabled = !more;
+      if (request === sequence) {
+        previous.disabled = page === 1;
+        next.disabled = !more;
+      }
     }
   };
   previous.onclick = () => load(page - 1);
   next.onclick = () => load(page + 1);
-  load(1);
+  const filters = $$("[data-history-filter]", dialog);
+  for (const button of filters)
+    button.onclick = () => {
+      if (button.getAttribute("aria-pressed") === "true") return;
+      filtered = button.dataset.historyFilter === "selected";
+      for (const option of filters) option.setAttribute("aria-pressed", String(option === button));
+      load(1, true);
+    };
+  load(1, true);
+}
+
+function exitQualityLabel(status) {
+  const keys = {
+    stable: "pool.available",
+    attention: "pool.attention",
+    checking: "pool.checking",
+    slow: "pool.slow",
+    lossy: "pool.lossy",
+    transport_down: "quality.transport_down",
+    monitor_unavailable: "quality.monitor_unavailable",
+    unreachable: "quality.unreachable",
+    disabled: "bal.off"
+  };
+  return t(keys[status] || keys.checking);
+}
+
+function qualityIssueText(issues) {
+  return issues.map((issue) => t("quality.issue_" + issue)).join(" · ");
+}
+
+function qualityLoss(percent) {
+  return t("quality.loss_pct", { n: fmtNum(percent) });
+}
+
+function qualityReplies(pair) {
+  const [replies, sent] = pair;
+  const label = t("quality.replies", { replies: fmtNum(replies), sent: fmtNum(sent) });
+  return `<bdi class="quality-replies" role="img" aria-label="${esc(label)}" title="${esc(label)}">${esc(fmtNum(replies))}/${esc(fmtNum(sent))}</bdi>`;
+}
+
+function qualityTime(at, withSeconds = false) {
+  return dateFmt({
+    day: "numeric",
+    month: "short",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: withSeconds ? "2-digit" : undefined
+  }).format(new Date(at * 1000));
+}
+
+function qualityMetrics(probe, issues = []) {
+  const { endpoint, tls, latency_ms, udp, endpoint_loss_pct, udp_loss_pct } = probe || {};
+  const empty = `<span class="muted">${esc(t("quality.no_sample"))}</span>`;
+  const reading = (label, value, tone = "idle") => `<div class="quality-metric" data-tone="${tone}">
+    <dt>${esc(t(label))}</dt><dd>${value}</dd></div>`;
+  const sample = (pair, loss) => {
+    if (!pair) return empty;
+    return `<strong>${qualityReplies(pair)}</strong>
+      ${loss > 0 ? `<small>${esc(qualityLoss(loss))}</small>` : ""}`;
+  };
+  const directTone = endpoint ? (endpoint[0] === endpoint[1] ? "ok" : "warn") : "idle";
+  const tlsTone = !tls ? "idle" : tls[0] === tls[1] ? "ok" : tls[0] ? "warn" : "bad";
+  const udpRows = udp
+    ?.map(
+      (pair, i) => `<span><span>${esc(t("quality.udp_target", { n: i + 1 }))}</span>
+    ${pair ? qualityReplies(pair) : empty}</span>`
+    )
+    .join("");
+  const udpResult = udpRows
+    ? `<span class="quality-targets">${udpRows}</span>
+    ${
+      udp_loss_pct > 0
+        ? `<small title="${esc(t("quality.udp_best_loss", { n: fmtNum(udp_loss_pct) }))}">
+      ${esc(t("quality.udp_min_loss", { n: fmtNum(udp_loss_pct) }))}</small>`
+        : ""
+    }`
+    : empty;
+  return `<dl class="quality-metrics">
+    ${reading("quality.icmp", sample(endpoint, endpoint_loss_pct), directTone)}
+    ${reading("quality.tls", sample(tls), tlsTone)}
+    ${reading("quality.udp", udpResult, udp?.some((pair) => pair && pair[0] < pair[1]) ? "warn" : udp?.some(Boolean) ? "ok" : "idle")}
+    ${reading(
+      "quality.latency",
+      latency_ms == null ? empty : `<strong>${esc(t("probe.ms", { n: latency_ms }))}</strong>`,
+      issues.includes("latency") ? "warn" : "idle"
+    )}
+  </dl>`;
+}
+
+function qualityTone(row) {
+  if (["unreachable", "transport_down"].includes(row.status)) return "bad";
+  if (["slow", "lossy", "attention"].includes(row.status) || row.issues?.length) return "warn";
+  if (row.status === "stable") return "ok";
+  return "idle";
+}
+
+function qualityProbe(protocol, [tone, value], details) {
+  return `<div class="quality-probe" data-protocol="${esc(protocol)}" data-tone="${tone}">
+    <strong class="quality-probe-name"><bdi>${esc(protocol)}</bdi></strong>
+    <span class="quality-probe-state"><i aria-hidden="true"></i>${esc(value)}</span>
+    ${details ? `<div class="quality-probe-values">${details}</div>` : ""}
+  </div>`;
+}
+
+function qualityReading(pairs, slow = false, warningOnly = false) {
+  const measured = pairs.filter(Boolean);
+  if (!measured.length) return ["idle", t("quality.no_sample")];
+  if (measured.every(([replies]) => !replies)) return [warningOnly ? "warn" : "bad", t("quality.no_reply")];
+  if (measured.some(([replies, sent]) => replies < sent)) return ["warn", t("quality.partial_reply")];
+  return slow ? ["warn", t("pool.slow")] : ["ok", t("quality.link_up")];
+}
+
+function qualityTransport(transport, historical = false) {
+  if (!transport) return "";
+  const { kind, state, at } = transport;
+  const socks = kind === "socks5";
+  const up = state === "up";
+  const failed = ["stale", "down", "error"].includes(state);
+  const tone = up ? "ok" : failed ? "bad" : "idle";
+  let label = "pool.checking";
+  if (up) label = socks ? "quality.link_up" : "quality.handshake";
+  else if (failed) label = socks ? "quality.no_reply" : at ? "quality.handshake_stale" : "quality.no_handshake";
+  const stamp = at ? qualityTime(at, historical || !socks) : "";
+  const details = at
+    ? `<time datetime="${new Date(at * 1000).toISOString()}" title="${esc(stamp)}">${esc(historical ? stamp : socks ? fmtAge(S.now - at) : fmtHandshakeAge(S.now - at))}</time>`
+    : "";
+  return qualityProbe(socks ? "SOCKS5" : "AWG", [tone, t(label)], details);
+}
+
+function qualityTopology(row, tls, udp) {
+  const { service = "starting", status, hold } = S.node_health || {};
+  const unconfirmed = ["idle", "quality.route_unconfirmed"];
+  const nodeWarning = service === "ok" && (hold || (status && !["ok", "checking"].includes(status)));
+  const router = nodeWarning
+    ? ["warn", "pool.attention"]
+    : [service === "down" ? "bad" : service === "ok" ? "ok" : "idle", "node_health.service_" + service];
+
+  let exit = row.status === "disabled" ? ["idle", "bal.off"] : unconfirmed;
+  let resources = unconfirmed;
+  if (service === "ok" && !["disabled", "monitor_unavailable"].includes(row.status)) {
+    if (row.status === "transport_down") {
+      exit = ["bad", "pool.unavailable"];
+    } else {
+      const responds =
+        row.transport?.state === "up" || row.probe?.tls?.[0] > 0 || row.probe?.udp?.some((pair) => pair?.[0] > 0);
+      if (responds)
+        exit = row.issues?.includes("endpoint") ? ["warn", "quality.partial_reply"] : ["ok", "quality.link_up"];
+
+      if (tls === "bad" && ["bad", "idle"].includes(udp)) {
+        if (hold || status === "shared") resources = unconfirmed;
+        else resources = ["bad", "quality.no_reply"];
+      } else if (["warn", "bad"].includes(tls) || ["warn", "bad"].includes(udp)) resources = ["warn", "pool.attention"];
+      else if (tls === "ok" || udp === "ok") resources = ["ok", "quality.link_up"];
+    }
+  }
+
+  const node = (kind, label, [tone, state], linkTone) => {
+    const body = `
+      <i class="quality-node quality-node-${kind}" aria-hidden="true"></i>
+      <span class="quality-route-name">${esc(t(label))}</span>
+      <small class="quality-route-state">${esc(t(state))}</small>`;
+    return `<li class="quality-route-point" data-tone="${tone}">
+      ${kind === "router" ? `<button type="button" class="quality-node-action" id="node-health-details" aria-haspopup="dialog">${body}</button>` : body}
+      ${linkTone ? `<i class="quality-route-link" data-tone="${linkTone}" aria-hidden="true"></i>` : ""}
+    </li>`;
+  };
+  return `<ol class="quality-topology" role="list" aria-label="${esc(t("gj.route"))}">
+    ${node("router", "node_health.title", router, exit[0])}
+    ${node("exit", "quality.route_exit", exit, resources[0])}
+    ${node("resource", "quality.route_resources", resources)}
+  </ol>`;
+}
+
+function openNodeHealth() {
+  const node = S.node_health || {};
+  const service = node.service || "starting";
+  const status = service === "ok" ? node.status || "checking" : service;
+  const serviceTone = service === "ok" ? "ok" : service === "down" ? "bad" : "idle";
+  const tone = service !== "ok" ? serviceTone : status === "ok" ? "ok" : status === "checking" ? "idle" : "warn";
+  const targets = (node.tls_targets || S.exit_probe_targets || []).map((ip, index) => {
+    const ms = node.tls_ms?.[index];
+    const targetState = qualityReading([ms === undefined ? null : [ms === null ? 0 : 1, 1]]);
+    return qualityProbe(`${ip}:443`, targetState, qualityLatency(ms));
+  });
+  openModal(
+    t("node_health.title"),
+    `<div class="node-health-detail">
+      <div class="node-health-summary">
+        <span class="state quality-state" data-tone="${tone}"><i class="dot" aria-hidden="true"></i>${esc(t("node_health." + status))}</span>
+        ${node.at ? sampleTimestamp(node.at) : ""}
+      </div>
+      ${status === "ok" ? "" : `<p>${esc(t("node_health.reason_" + status))}</p>`}
+      ${node.hold ? `<p class="warn-text"><strong>${esc(t("node_health.hold"))}</strong>${node.affected ? ` · ${esc(t("node_health.affected", { n: fmtNum(node.affected) }))}` : ""}</p>` : ""}
+      <div class="node-health-readings">
+        ${qualityProbe("AWG", [serviceTone, t("node_health.service_" + service)], "")}
+        ${qualityProbe(t("node_health.direct_tls_label"), qualityReading([node.tls]), (node.tls ? qualityReplies(node.tls) : "") + qualityLatency(node.max_latency_ms, "node_health.slowest_latency"))}
+      </div>
+      ${targets.length ? `<section class="node-health-targets quality-stage"><h4>${esc(t("node_health.direct_targets"))}</h4>${targets.join("")}</section>` : ""}
+      <details class="node-health-method">
+        <summary>${esc(t("node_health.method_title"))}</summary>
+        <p>${esc(t("node_health.method_direct"))}${node.check_interval ? ` ${esc(t("node_health.method_frequency", { n: fmtNum(node.check_interval) }))}` : ""}</p>
+        <p>${esc(t("node_health.method_shared"))}</p>
+        ${node.hold ? `<p>${esc(t("node_health.hold_help"))}</p>` : ""}
+      </details>
+    </div>`
+  );
+}
+
+function qualityLatency(ms, label = "quality.latency") {
+  if (ms == null) return "";
+  const delay = esc(t("probe.ms", { n: ms }));
+  const description = esc(t(label));
+  return `<bdi class="quality-latency" title="${description}" aria-label="${description} · ${delay}">${delay}</bdi>`;
+}
+
+function qualityChecks(row, historical = false) {
+  const { tls, udp, latency_ms, udp_loss_pct } = row.probe || {};
+  const direct = row.icmp_probe || row.probe;
+  const endpoint = direct?.endpoint;
+  const icmp = qualityReading([endpoint], false, true);
+  const tlsWorking = tls && tls[0] === tls[1];
+  const tlsState = qualityReading([tls], row.issues?.includes("latency"));
+  const udpState =
+    row.udp_enabled === false ? ["idle", t("quality.udp_off")] : qualityReading(udp || [], false, tlsWorking);
+  const latency = qualityLatency(latency_ms);
+
+  const loss = (percent) => (percent > 0 ? `<small>${esc(qualityLoss(percent))}</small>` : "");
+  const icmpDetails = endpoint
+    ? qualityReplies(endpoint) + loss(direct.endpoint_loss_pct) + (direct.at ? sampleTimestamp(direct.at) : "")
+    : "";
+  const udpDetails =
+    udp
+      ?.map(
+        (pair, i) => `<span><bdi>${esc(S.exit_probe_targets?.[i] || t("quality.udp_target", { n: i + 1 }))}</bdi>
+    ${pair ? qualityReplies(pair) : `<span class="muted">${esc(t("quality.no_sample"))}</span>`}</span>`
+      )
+      .join("") || "";
+  const udpLoss =
+    udp_loss_pct > 0
+      ? `<small title="${esc(t("quality.udp_best_loss", { n: fmtNum(udp_loss_pct) }))}">${esc(t("quality.udp_min_loss", { n: fmtNum(udp_loss_pct) }))}</small>`
+      : "";
+  return `${historical ? "" : qualityTopology(row, tlsState[0], udpState[0])}
+  <div class="quality-stage-deck">
+    <section class="quality-stage">
+      <h4>${esc(t("quality.to_exit"))}</h4>
+      ${qualityTransport(row.transport, historical)}
+      ${qualityProbe("ICMP", icmp, icmpDetails)}
+    </section>
+    <section class="quality-stage">
+      <h4>${esc(t("quality.through_exit"))}</h4>
+      ${qualityProbe("TLS", tlsState, (tls ? qualityReplies(tls) : "") + latency)}
+      ${qualityProbe("UDP", udpState, udpDetails + udpLoss)}
+    </section>
+  </div>`;
+}
+
+function qualityStatus(row, tone) {
+  if (row.status === "transport_down") return exitQualityLabel(row.status);
+  return tone === "warn" ? t("pool.attention") : tone === "bad" ? t("pool.unavailable") : exitQualityLabel(row.status);
+}
+
+function qualityStateHtml(row, tone = qualityTone(row)) {
+  return `<span class="state quality-state" data-tone="${tone}"><i class="dot" aria-hidden="true"></i>${esc(qualityStatus(row, tone))}</span>`;
+}
+
+function sampleTimestamp(at) {
+  return `<time datetime="${new Date(at * 1000).toISOString()}">${esc(t("quality.last_check"))} ${esc(qualityTime(at))}</time>`;
+}
+
+let qualityTimelinePeriod = "hour";
+const qualityTimelineRequests = new WeakMap();
+const qualityDetailRequests = new WeakMap();
+const qualitySignalStates = [
+  "quality.no_sample",
+  "quality.timeline_normal",
+  "pool.attention",
+  "quality.timeline_failed"
+];
+
+function availabilitySegments({ checks, aggregated }) {
+  const values = checks || aggregated;
+  const extra = checks && aggregated && 1 + aggregated.findLastIndex(Boolean);
+  return `<span class="availability-segments" aria-hidden="true"${extra > 1 ? ` data-extra="${extra}"` : ""}>${
+    values
+      ? values.map((n, i) => (n ? `<i data-state="${i + 1}" style="--share:${Number(n)}"></i>` : "")).join("")
+      : '<i data-state="0"></i>'
+  }</span>`;
+}
+
+function availabilityDescription({ checks, aggregated }) {
+  const states = qualitySignalStates.slice(1).filter((_, i) => checks?.[i] || aggregated?.[i]);
+  return (states.length ? states : ["quality.no_sample"]).map((label) => t(label)).join(" · ");
+}
+
+function qualityIntervalProtocols() {
+  return [t("quality.timeline_transport"), "ICMP", "TLS", "UDP"];
+}
+
+function qualityIntervalSignal(entry, index, state) {
+  if (state === 3) return "quality.no_reply";
+  if (state === 2 && index === 2) {
+    if (entry.slow) return "pool.slow";
+    if (entry.summary) return "pool.attention";
+  }
+  return state === 2 ? "quality.timeline_loss" : qualitySignalStates[state];
+}
+
+function qualityIntervalCauses(entry) {
+  const protocols = qualityIntervalProtocols();
+  const causes = new Map();
+  for (const [i, signal] of (entry.signals || []).entries()) {
+    if (signal < 2) continue;
+    const label = qualityIntervalSignal(entry, i, signal);
+    const names = causes.get(label) || [];
+    names.push(protocols[i]);
+    causes.set(label, names);
+  }
+  return Array.from(causes, ([label, names]) => `${names.join(", ")} · ${t(label)}`);
+}
+
+function qualityIntervalDetails(entry) {
+  if (entry.sample?.probe) return qualityChecks(entry.sample, true);
+  const protocols = qualityIntervalProtocols();
+  const readings = (entry.signals || [])
+    .map((state, index) => {
+      if (!state) return "";
+      const tone = ["idle", "ok", "warn", "bad"][state];
+      return qualityProbe(protocols[index], [tone, t(qualityIntervalSignal(entry, index, state))], "");
+    })
+    .join("");
+  return `<p class="muted small">${esc(t("quality.timeline_summary_only"))}</p>
+    ${readings ? `<div class="quality-interval-signals">${readings}</div>` : ""}`;
+}
+
+function qualityIntervalLog(body, entries, period, limit, retainOpen = true) {
+  if (!entries.some((entry) => entry.state)) {
+    body.textContent = t("quality.no_sample");
+    return;
+  }
+  const time = dateFmt({ hour: "2-digit", minute: "2-digit" });
+  const precise = dateFmt({ hour: "2-digit", minute: "2-digit", second: "2-digit" });
+  const date = (at) => new Date(at * 1000);
+  const open = retainOpen
+    ? new Set($$("details[data-interval-row][open]", body).map((el) => el.dataset.intervalRow))
+    : new Set();
+  const focused =
+    retainOpen && body.contains(document.activeElement)
+      ? document.activeElement.closest("details[data-interval-row]")?.dataset.intervalRow
+      : null;
+  const rows = [];
+  const threshold = S.exit_latency_threshold;
+  for (const entry of entries) {
+    const causes = qualityIntervalCauses(entry);
+    const measured = Number.isFinite(entry.latency_ms);
+    const overLimit = measured && entry.latency_ms > threshold;
+    const latencyKey = period === "hour" ? entry.latency_ms : measured;
+    const previous = rows.at(-1);
+    const key = JSON.stringify([entry.state, !!entry.summary, causes, latencyKey, overLimit]);
+    if (entry.state < 2 && key === previous?.key) {
+      previous.until = entry.until ?? entry.at;
+      if (measured) {
+        previous.minLatency = Math.min(previous.minLatency, entry.latency_ms);
+        previous.maxLatency = Math.max(previous.maxLatency, entry.latency_ms);
+      }
+    } else rows.push({ ...entry, causes, key, overLimit, minLatency: entry.latency_ms, maxLatency: entry.latency_ms });
+  }
+  body.innerHTML = `<ol class="quality-interval-log">${rows
+    .slice(0, limit)
+    .map((row) => {
+      const { at, until, state, causes, summary, minLatency, maxLatency, overLimit } = row;
+      const start = date(at);
+      const end = until == null ? null : date(until);
+      const format = end && period === "day" && time.format(start) !== time.format(end) ? time : precise;
+      const stamp = end ? format.formatRange(start, end) : precise.format(start);
+      const outcome = state === 1 && overLimit ? 2 : state;
+      const label = t(outcome === state ? qualitySignalStates[state] : "pool.slow");
+      const delay =
+        minLatency == null
+          ? ""
+          : t("probe.ms", {
+              n: maxLatency,
+              nText: minLatency === maxLatency ? undefined : `${fmtNum(minLatency)}-${fmtNum(maxLatency)}`
+            });
+      const latencyHint = overLimit ? t("quality.latency_over_limit", { n: threshold }) : t("quality.latency");
+      const heading = `
+        <bdi class="quality-interval-time">${esc(stamp)}</bdi>
+        <span class="quality-interval-outcome" data-outcome="${outcome}">
+          <i data-state="${outcome}" aria-hidden="true"></i>
+          <span class="quality-interval-causes">${causes.length ? `<span class="sr-only">${esc(label)} </span>${causes.map((cause) => `<span>${esc(cause)}</span>`).join("")}` : esc(label)}${summary ? ` <small>${esc(t("quality.timeline_recorded_signals"))}</small>` : ""}</span>
+        </span>
+        ${delay ? `<bdi class="quality-interval-latency${overLimit ? " warn-text" : ""}" title="${esc(latencyHint)}">${esc(delay)}</bdi>` : ""}`;
+      if (state < 2) return `<li><div class="quality-interval-row">${heading}</div></li>`;
+      const id = `${at}:${state}:${summary ? "summary" : "sample"}`;
+      return `<li><details data-interval-row="${esc(id)}" ${open.has(id) ? "open" : ""}>
+        <summary class="quality-interval-row">${heading}<i class="quality-interval-chevron" aria-hidden="true"></i></summary>
+        <div class="quality-interval-details">${qualityIntervalDetails(row)}</div>
+      </details></li>`;
+    })
+    .join(
+      ""
+    )}</ol>${rows.length > limit ? `<button type="button" class="btn sm quality-interval-more">${esc(t("tab.more"))}</button>` : ""}`;
+  if (focused) {
+    $$("details[data-interval-row]", body)
+      .find((el) => el.dataset.intervalRow === focused)
+      ?.querySelector("summary")
+      ?.focus({ preventScroll: true });
+  }
+  const more = $(".quality-interval-more", body);
+  if (more)
+    more.onclick = () => {
+      qualityIntervalLog(body, entries, period, limit + 8);
+      const row = $$(".quality-interval-log > li", body)[limit];
+      const target = $("summary", row) || row;
+      if (target === row) target.tabIndex = -1;
+      target.focus();
+    };
+}
+
+async function fillQualityInterval(body, exit, { period, stamp, version, range, nodeHold, retain }) {
+  const key = `exit-availability/${encodeURIComponent(exit)}/${period}/${stamp}`;
+  const previous = qualityDetailRequests.get(body);
+  const threshold = S.exit_latency_threshold;
+  if (previous?.key === key && (previous.pending || (previous.version === version && previous.threshold === threshold)))
+    return;
+  const request = { key, version, threshold, pending: true };
+  qualityDetailRequests.set(body, request);
+  const describe = () => {
+    $(".quality-interval-date", body.parentElement).innerHTML = `<strong><bdi>${esc(range)}</bdi></strong>`;
+    $(".node-interval-note", body.parentElement).hidden = !nodeHold;
+  };
+  if (previous?.key !== key) {
+    body.setAttribute("aria-busy", "true");
+    if (!retain || !body.dataset.intervalKey) {
+      describe();
+      body.innerHTML = `<p class="quality-interval-loading" role="status">${esc(t("ls.loading"))}</p>`;
+      delete body.dataset.intervalKey;
+    }
+  }
+  try {
+    const entries = await api("GET", key, undefined, STATE_TIMEOUT_MS);
+    if (!body.isConnected || qualityDetailRequests.get(body) !== request) return;
+    const sameInterval = body.dataset.intervalKey === key;
+    const limit = sameInterval ? Math.max($$(".quality-interval-log > li", body).length, 8) : 8;
+    const focused = body.contains(document.activeElement);
+    describe();
+    qualityIntervalLog(body, entries, period, limit, sameInterval);
+    body.dataset.intervalKey = key;
+    if (focused && document.activeElement === document.body) {
+      const restore = $(".quality-interval-more", body) || $(".quality-interval-close", body.parentElement);
+      restore.focus({ preventScroll: true });
+    }
+  } catch (e) {
+    if (body.isConnected && qualityDetailRequests.get(body) === request && !(e instanceof AuthError)) {
+      describe();
+      body.textContent = t("quality.exit_summary_unavailable");
+      body.removeAttribute("aria-busy");
+      delete body.dataset.intervalKey;
+      qualityDetailRequests.delete(body);
+    }
+  } finally {
+    request.pending = false;
+    if (qualityDetailRequests.get(body) === request) body.removeAttribute("aria-busy");
+  }
+}
+
+function qualityTimeline(row) {
+  return `<section class="quality-timeline" aria-labelledby="quality-timeline-title">
+    <div class="quality-timeline-head"><h3 id="quality-timeline-title" tabindex="-1">${esc(t("quality.timeline"))}</h3>
+      <div class="quality-timeline-tools">
+        ${speedPeriodControl(
+          "quality-period",
+          "quality.timeline",
+          [
+            ["hour", "quality.timeline_hour"],
+            ["day", "quality.timeline_day"]
+          ],
+          qualityTimelinePeriod
+        )}
+        <div class="seg speed-period quality-heatmap-nav">
+          <button type="button" data-cell-nav="-1" aria-label="${esc(t("quality.timeline_previous"))}" title="${esc(t("quality.timeline_previous"))}" disabled></button>
+          <button type="button" data-cell-nav="1" aria-label="${esc(t("quality.timeline_next"))}" disabled></button>
+        </div>
+      </div>
+    </div>
+    <div id="quality-timeline-data" data-quality-exit="${esc(row.id)}"></div>
+    <div class="quality-timeline-footer">
+      <ul class="quality-timeline-legend">
+        ${qualitySignalStates
+          .map((label, state) => `<li><i data-state="${state}" aria-hidden="true"></i>${esc(t(label))}</li>`)
+          .join("")}
+      </ul>
+    </div>
+    <div class="quality-interval-summary" hidden>
+      <div class="quality-interval-date"></div>
+      <button type="button" class="icon-btn quality-interval-close" aria-label="${esc(t("btn.close"))}" title="${esc(t("btn.close"))}">✕</button>
+      <div class="node-interval-note" hidden>${esc(t("node_health.timeline_hold"))}</div>
+      <div class="quality-interval-body"></div>
+    </div>
+    <span class="sr-only quality-interval-announcement" role="status"></span>
+  </section>`;
+}
+
+function paintQualityTimeline(output, timeline, data, selected) {
+  const { start, step, resolution, intervals, until } = data;
+  const latest = intervals.length - 1;
+  const time = dateFmt({ hour: "2-digit", minute: "2-digit" });
+  const shortDateTime = { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" };
+  const dateTime = dateFmt(shortDateTime);
+  const preciseTime = dateFmt({ ...shortDateTime, second: "2-digit" });
+  const dateAt = (index) => new Date((start + index * step) * 1000);
+  const endAt = (index) => new Date(Math.min(until, start + (index + 1) * step) * 1000);
+  const interval = (index) => {
+    const end = endAt(index);
+    const format = step === resolution || end.getSeconds() ? preciseTime : dateTime;
+    return format.formatRange(dateAt(index), end);
+  };
+  output.innerHTML = `<div class="quality-heatmap">
+    <div class="quality-heatmap-columns" role="group" aria-label="${esc(t("quality.timeline"))}">
+      ${intervals
+        .map((slot, index) => {
+          const label = [
+            interval(index),
+            index === latest && t("quality.timeline_open"),
+            availabilityDescription(slot),
+            slot.node_hold && t("node_health.timeline_hold")
+          ]
+            .filter(Boolean)
+            .join(" · ");
+          return `<button type="button" class="quality-heatmap-column" data-cell="${index}" tabindex="-1"
+          ${index === latest ? 'aria-current="time"' : ""}
+          data-node-hold="${!!slot.node_hold}"
+          aria-pressed="false" aria-label="${esc(label)}" title="${esc(label)}">${availabilitySegments(slot)}</button>`;
+        })
+        .join("")}
+    </div>
+    <div class="quality-heatmap-axis" aria-hidden="true">
+      ${[0, intervals.length / 2, intervals.length]
+        .map((index) => {
+          const format = step !== resolution && index % intervals.length === 0 ? dateTime : time;
+          const stamp = index === intervals.length ? endAt(index - 1) : dateAt(index);
+          return `<span>${esc(format.format(stamp))}</span>`;
+        })
+        .join("")}
+    </div>
+  </div>`;
+  const buttons = $$(".quality-heatmap-column", output);
+  const [previous, next] = $$("[data-cell-nav]", timeline);
+  const summary = $(".quality-interval-summary", timeline);
+  const body = $(".quality-interval-body", summary);
+  const announcement = $(".quality-interval-announcement", timeline);
+  const select = (index, announce = false) => {
+    selected = index;
+    const cursor = index ?? latest;
+    if (index === null) delete output.dataset.selectedTime;
+    else output.dataset.selectedTime = String(start + index * step);
+    for (const [i, button] of buttons.entries()) {
+      button.tabIndex = i === cursor ? 0 : -1;
+      button.setAttribute("aria-pressed", String(i === index));
+    }
+    previous.disabled = cursor === 0;
+    next.disabled = cursor === latest;
+    const retain = !summary.hidden;
+    summary.hidden = index === null;
+    if (index !== null)
+      fillQualityInterval(body, output.dataset.qualityExit, {
+        period: step === resolution ? "hour" : "day",
+        stamp: start + index * step,
+        version: index === latest ? until : null,
+        range: interval(index),
+        nodeHold: intervals[index].node_hold,
+        retain
+      });
+    if (announce) announcement.textContent = buttons[cursor].getAttribute("aria-label");
+  };
+  const close = () => {
+    select(null, true);
+    buttons[latest].focus({ preventScroll: true });
+  };
+  const move = (offset) => {
+    const cursor = selected ?? latest;
+    const target = Math.min(latest, Math.max(0, cursor + offset));
+    if (target !== cursor) select(target === latest ? null : target, true);
+    return target;
+  };
+  previous.onclick = () => {
+    move(-1);
+    if (previous.disabled) next.focus({ preventScroll: true });
+  };
+  next.onclick = () => {
+    move(1);
+    if (next.disabled) previous.focus({ preventScroll: true });
+  };
+  $(".quality-interval-close", summary).onclick = close;
+  timeline.onkeydown = (event) => {
+    if (event.key !== "Escape" || summary.hidden) return;
+    event.preventDefault();
+    event.stopPropagation();
+    close();
+  };
+  select(selected);
+  const columns = $(".quality-heatmap-columns", output);
+  columns.onclick = (event) => {
+    const button = event.target.closest("[data-cell]");
+    if (!button) return;
+    const index = Number(button.dataset.cell);
+    if (index === selected) close();
+    else select(index, true);
+  };
+  columns.onkeydown = (event) => {
+    const movement = event.key === "ArrowRight" ? 1 : event.key === "ArrowLeft" ? -1 : 0;
+    if (!movement) return;
+    event.preventDefault();
+    const direction = getComputedStyle(columns).direction === "rtl" ? -1 : 1;
+    buttons[move(movement * direction)].focus({ preventScroll: true });
+  };
+}
+
+async function fillQualityTimeline() {
+  const output = $("#quality-timeline-data");
+  if (!output) return;
+  const timeline = output.closest(".quality-timeline");
+  const navigation = $(".quality-heatmap-nav", timeline);
+  const control = $("#quality-period", timeline);
+  const summary = $(".quality-interval-summary", timeline);
+  const previousArrow = $("[data-cell-nav='-1']", navigation);
+  const period = qualityTimelinePeriod;
+  const previous = qualityTimelineRequests.get(output);
+  const now = performance.now();
+  const probeAt = S.exit_quality?.find((exit) => exit.id === output.dataset.qualityExit)?.probe?.at;
+  const threshold = S.exit_latency_threshold;
+  const received = previous?.waitingSince != null && probeAt >= previous.waitingSince && probeAt !== previous.probeAt;
+  if (
+    previous?.period === period &&
+    (previous.pending || (previous.threshold === threshold && !received && now - previous.at < 45000))
+  )
+    return;
+  const shown = output.dataset.period;
+  const switching = shown !== period;
+  const request = { period, threshold, pending: true, at: now, probeAt, signature: previous?.signature };
+  qualityTimelineRequests.set(output, request);
+  if (switching) output.setAttribute("aria-busy", "true");
+  else output.removeAttribute("aria-busy");
+  showPeriodSelection(control, shown || period, period);
+  if (!shown) output.innerHTML = `<div class="quality-heatmap-empty muted" role="status">${esc(t("ls.loading"))}</div>`;
+  try {
+    const data = await api(
+      "GET",
+      `exit-availability/${encodeURIComponent(output.dataset.qualityExit)}/${period}`,
+      undefined,
+      STATE_TIMEOUT_MS
+    );
+    if (!output.isConnected || qualityTimelineRequests.get(output) !== request) return;
+    const open = data.intervals.at(-1);
+    if (!open.checks && !open.aggregated) request.waitingSince = data.start + (data.intervals.length - 1) * data.step;
+    const signature = JSON.stringify([data.start, data.step, Math.floor(data.until / 60), data.intervals, threshold]);
+    if (switching || signature !== request.signature) {
+      const index = Math.floor((Number(output.dataset.selectedTime) - data.start) / data.step);
+      const retained = !switching && index >= 0 && index < data.intervals.length;
+      const active = document.activeElement;
+      const focusedNav = navigation.contains(active);
+      const focusedCell = output.contains(active);
+      paintQualityTimeline(output, timeline, data, retained ? index : null);
+      if (focusedNav && active.disabled) {
+        ($("[data-cell-nav]:enabled", navigation) || previousArrow).focus({ preventScroll: true });
+      } else if (focusedCell || (summary.contains(active) && summary.hidden))
+        $("[data-cell][tabindex='0']", output)?.focus({ preventScroll: true });
+      request.signature = signature;
+    }
+    output.dataset.period = period;
+    showPeriodSelection(control, period);
+  } catch (e) {
+    if (!output.isConnected || qualityTimelineRequests.get(output) !== request || e instanceof AuthError) return;
+    if (switching) request.at = -Infinity;
+    if (!shown) output.innerHTML = `<div class="quality-heatmap-empty muted" role="status">${esc(e.message)}</div>`;
+    else if (switching) {
+      qualityTimelinePeriod = shown;
+      showPeriodSelection(control, shown);
+      toast(e.message, true);
+    }
+  } finally {
+    request.pending = false;
+    if (qualityTimelineRequests.get(output) === request) output.removeAttribute("aria-busy");
+  }
+}
+
+function qualityCard({ row, tone }) {
+  return `<div class="quality-card" data-tone="${tone}" data-exit="${esc(row.id)}"
+    data-running="${!!row.probe_running}">
+    <div class="quality-summary">
+      <div class="quality-card-head">
+        <h3 class="quality-name"><bdi>${esc(row.name)}</bdi>${row.owner ? `<small><bdi>${esc(row.owner)}</bdi></small>` : ""}</h3>
+        <div class="quality-card-meta">${qualityStateHtml(row, tone)}${row.probe?.at ? sampleTimestamp(row.probe.at) : ""}</div>
+      </div>
+      <div class="quality-observation">
+        ${qualityChecks(row)}
+      </div>
+    </div>
+  </div>`;
+}
+
+function qualityHistory(rows) {
+  if (!rows.length) return `<p class="journal-empty muted">${esc(t("quality.no_events"))}</p>`;
+  const dayFormat = dateFmt({ weekday: "short", day: "numeric", month: "long" });
+  const clockFormat = dateFmt({ hour: "2-digit", minute: "2-digit" });
+  let day = "";
+  return `<ol class="quality-events">${rows
+    .map((event) => {
+      const eventDate = new Date(event.at * 1000);
+      const eventDay = dayFormat.format(eventDate);
+      const dayHeading = day !== eventDay ? `<li class="quality-event-day">${esc(eventDay)}</li>` : "";
+      day = eventDay;
+      const tone = qualityTone(event);
+      const label =
+        event.signal === "endpoint"
+          ? t(event.status === "stable" ? "quality.icmp_recovered" : "quality.icmp_loss")
+          : event.status === "stable"
+            ? t("quality.recovered")
+            : exitQualityLabel(event.status);
+      const { endpoint, tls, udp, latency_ms } = event.probe || {};
+      const prior =
+        event.previous &&
+        (event.signal === "endpoint"
+          ? t(event.previous === "stable" ? "quality.link_up" : "pool.attention")
+          : exitQualityLabel(event.previous));
+      const sampleTime = event.probe?.at;
+      return (
+        dayHeading +
+        `<li class="quality-event" data-tone="${tone}">
+        <div class="quality-event-head">
+          <div class="quality-event-name"><bdi>${esc(event.name)}</bdi>
+            ${event.owner ? `<small class="muted"><bdi>${esc(event.owner)}</bdi></small>` : ""}</div>
+          <time datetime="${eventDate.toISOString()}">${esc(clockFormat.format(eventDate))}</time>
+        </div>
+        <div class="quality-event-context">
+          <div class="quality-event-change">
+            ${
+              prior
+                ? `<span class="quality-event-prior" title="${esc(t("quality.before_event"))}">${esc(prior)}</span>
+                  <span class="journal-arrow" aria-hidden="true">→</span>`
+                : ""
+            }
+            <span class="quality-chip">${esc(label)}</span>
+          </div>
+          ${sampleTime && qualityTime(sampleTime) !== qualityTime(event.at) ? sampleTimestamp(sampleTime) : ""}
+        </div>
+        ${
+          endpoint || tls || udp?.some(Boolean) || latency_ms != null
+            ? qualityMetrics(event.probe, event.status === "slow" ? ["latency"] : [])
+            : `<p class="muted small quality-event-no-sample">${esc(t("quality.no_sample"))}</p>`
+        }
+      </li>`
+      );
+    })
+    .join("")}</ol>`;
+}
+
+let selectedQualityExit = "";
+
+function qualityRows() {
+  return (S.exit_quality || [])
+    .map((row) => ({ row, tone: qualityTone(row), key: row.id }))
+    .sort(
+      (a, b) =>
+        a.row.name.localeCompare(b.row.name, LANG) ||
+        (a.row.owner || "").localeCompare(b.row.owner || "", LANG) ||
+        a.key.localeCompare(b.key)
+    );
+}
+
+function qualityChoice({ row, tone, key }) {
+  return `<button class="quality-choice" type="button" id="quality-pick-${esc(key)}"
+    data-quality-pick="${esc(key)}" data-tone="${tone}" aria-pressed="${key === selectedQualityExit}">
+      <span class="quality-choice-name"><bdi>${esc(row.name)}</bdi>
+        ${row.owner ? `<small><bdi>${esc(row.owner)}</bdi></small>` : ""}</span>
+      <span class="quality-choice-status">${esc(qualityStatus(row, tone))}</span>
+    </button>`;
+}
+
+function openQualityPicker() {
+  const rows = qualityRows();
+  const searchable = rows.length > 3;
+  openModal(
+    t("quality.pick_exit"),
+    `
+    ${searchable ? `<input id="quality-search" type="search" aria-label="${esc(t("quality.search"))}" placeholder="${esc(t("quality.search"))}">` : ""}
+    <div class="quality-search-list">${rows.map(qualityChoice).join("")}</div>
+    ${searchable ? `<p id="quality-search-empty" class="muted small" hidden>${esc(t("quality.search_empty"))}</p>` : ""}`
+  );
+  const field = $("#quality-search");
+  const choices = $$(".quality-search-list [data-quality-pick]");
+  for (const button of choices)
+    button.onclick = () => {
+      selectedQualityExit = button.dataset.qualityPick;
+      closeModal();
+    };
+  if (!field) {
+    $(".quality-search-list [aria-pressed='true']")?.focus({ preventScroll: true });
+    return;
+  }
+  field.oninput = () => {
+    const query = field.value.trim().toLocaleLowerCase(LANG);
+    let matches = 0;
+    for (const [index, button] of choices.entries()) {
+      const { name, owner } = rows[index].row;
+      button.hidden = !`${name} ${owner || ""}`.toLocaleLowerCase(LANG).includes(query);
+      if (!button.hidden) matches++;
+    }
+    $("#quality-search-empty").hidden = matches > 0;
+  };
+  if (matchMedia("(pointer: fine)").matches) field.focus({ preventScroll: true });
+}
+
+function nodeHealthNotice() {
+  const node = S.node_health;
+  if (!node || !(node.service === "down" || node.status === "shared" || node.hold)) return "";
+  const state = node.service === "ok" ? node.status : node.service;
+  const paused = node.hold ? `<span class="quality-chip">${esc(t("node_health.hold"))}</span>` : "";
+  const evidence =
+    state === "shared"
+      ? node.affected
+        ? t("node_health.affected", { n: fmtNum(node.affected) })
+        : t("node_health.note_shared")
+      : "";
+  return `<div class="node-notice panel" data-tone="${state === "down" ? "bad" : "warn"}">
+    <div class="node-notice-main">
+      <strong>${esc(t("node_health." + state))}</strong>${evidence ? `<span>${esc(evidence)}</span>` : ""}
+    </div>${paused}
+  </div>`;
+}
+
+function exitQualityOverview() {
+  const priority = { bad: 0, warn: 1, ok: 2, idle: 3 };
+  const rows = qualityRows();
+  const selected =
+    rows.find((item) => item.key === selectedQualityExit) ||
+    rows.reduce((first, item) => (!first || priority[item.tone] < priority[first.tone] ? item : first), null);
+  selectedQualityExit = selected?.key || "";
+  const picker =
+    rows.length === 2
+      ? `<div id="quality-picker" class="quality-picker" role="group" aria-label="${esc(t("quality.pick_exit"))}">
+      ${rows.map(qualityChoice).join("")}</div>`
+      : "";
+  return `<section id="exit-quality" class="section quality-overview">
+    <div class="section-head quality-section-head"><h2>${esc(t("quality.title"))}</h2>
+      <div class="quality-section-actions">
+        ${rows.length > 2 ? `<button id="quality-search-open" class="btn sm" type="button" data-icon="search">${esc(t("quality.pick_exit"))}</button>` : ""}
+        <button id="exit-show-history" class="btn sm" type="button" data-icon="history">${esc(t("quality.history_button"))}</button>
+      </div>
+    </div>
+    <div class="node-notice-slot" role="status">${nodeHealthNotice()}</div>
+    ${
+      selected
+        ? `${picker}<div class="quality-panels panel" data-exit="${esc(selected.row.id)}">
+      ${qualityCard(selected)}
+      ${qualityTimeline(selected.row)}
+    </div>`
+        : `<div class="panel empty">${esc(t("bal.no_exits"))}</div>`
+    }
+  </section>`;
+}
+
+function patchQualityOverview(main, html) {
+  const current = $("#exit-quality", main);
+  if (!current) return false;
+  const template = document.createElement("template");
+  template.innerHTML = html;
+  const next = $("#exit-quality", template.content);
+  if (!next) return false;
+
+  const replaceChanged = (selector, before, after) => {
+    const old = $(selector, before);
+    const updated = $(selector, after);
+    if (old && updated && old.outerHTML !== updated.outerHTML) old.replaceWith(updated);
+  };
+  const picker = $("#quality-picker", current);
+  const nextPicker = $("#quality-picker", next);
+  if (
+    picker?.className === "quality-picker" &&
+    nextPicker?.className === "quality-picker" &&
+    picker.children.length === nextPicker.children.length &&
+    Array.from(picker.children).every((button, i) => button.id === nextPicker.children[i].id)
+  ) {
+    Array.from(picker.children).forEach((button, i) => {
+      const updated = nextPicker.children[i];
+      for (const attr of ["aria-pressed", "data-tone"]) {
+        const value = updated.getAttribute(attr);
+        if (button.getAttribute(attr) !== value) button.setAttribute(attr, value);
+      }
+      replaceChanged(".quality-choice-name", button, updated);
+      replaceChanged(".quality-choice-status", button, updated);
+    });
+  } else if (picker || nextPicker) {
+    if (!picker) $(".node-notice-slot", current).after(nextPicker);
+    else if (!nextPicker) picker.remove();
+    else if (picker.outerHTML !== nextPicker.outerHTML) picker.replaceWith(nextPicker);
+  }
+  const notice = $(".node-notice-slot", current);
+  const nextNotice = $(".node-notice-slot", next);
+  if (notice.innerHTML !== nextNotice.innerHTML) notice.innerHTML = nextNotice.innerHTML;
+  const panels = current.lastElementChild;
+  const nextPanels = next.lastElementChild;
+  if (panels.dataset.exit && panels.dataset.exit === nextPanels.dataset.exit) {
+    const card = $(".quality-card", panels);
+    const nextCard = $(".quality-card", nextPanels);
+    for (const key of ["tone", "running"])
+      if (card.dataset[key] !== nextCard.dataset[key]) card.dataset[key] = nextCard.dataset[key];
+    replaceChanged(".quality-card-head", card, nextCard);
+    for (const selector of [".quality-topology", ".quality-stage-deck"]) replaceChanged(selector, card, nextCard);
+  } else if (panels.outerHTML !== nextPanels.outerHTML) {
+    panels.replaceWith(nextPanels);
+  }
+  replaceChanged(".section-head", current, next);
+  const range = document.createRange();
+  range.setStartBefore(main.firstChild);
+  range.setEndBefore(current);
+  range.deleteContents();
+  while (template.content.firstChild !== next) current.before(template.content.firstChild);
+  range.setStartAfter(current);
+  range.setEndAfter(main.lastChild);
+  range.deleteContents();
+  next.remove();
+  current.after(template.content);
+  return true;
 }
 
 /* ================================================================ обзор */
@@ -455,7 +1523,8 @@ function fillGroupExitTimers() {
 function viewOverview() {
   const speed = speedOverview();
   const journal = balanceJournalOverview();
-  if (groupAdmin()) return ownedExitUsage() + speed + journal;
+  const quality = exitQualityOverview();
+  if (groupAdmin()) return quality + speed + ownedExitUsage() + journal;
   const activity = balanceActivityOverview();
   const counts = {},
     assigned = {};
@@ -477,7 +1546,7 @@ function viewOverview() {
     const label = !p ? "btn.check" : p === "…" ? null : p.ok ? "btn.refresh" : "btn.again";
     return (
       `<span class="probe-res">${probeHtml(k)}</span>` +
-      (label ? ` <button class="btn sm ${p ? "ghost" : ""}" data-probe="${esc(k)}">${esc(t(label))}</button>` : "")
+      (label ? ` <button class="btn sm" data-icon="probe" data-probe="${esc(k)}">${esc(t(label))}</button>` : "")
     );
   };
 
@@ -489,7 +1558,7 @@ function viewOverview() {
     const meta = [
       `<span><bdi>${esc(u.endpoint || "")}</bdi></span>`,
       h.healthy
-        ? `<span>${esc(u.kind === "socks5" ? t("ov.socks_ms", { ms: h.latency_ms ?? "?" }) : t("ov.handshake", { ago: fmtAge(h.handshake_age) }))}</span>`
+        ? `<span>${esc(u.kind === "socks5" ? t("ov.socks_ms", { ms: h.latency_ms ?? "?" }) : t("ov.handshake", { ago: fmtHandshakeAge(h.handshake_age) }))}</span>`
         : "",
       acctOn()
         ? `<span>${esc(t("ex.month"))} ${arrows(u.traffic)}</span>`
@@ -540,6 +1609,7 @@ function viewOverview() {
 
   return `
   ${groupExitOverview()}
+  ${quality}
   ${speed}
   ${activity}
   ${journal}
@@ -604,6 +1674,57 @@ async function applyCountry(cc, b) {
 bind.overview = () => {
   fillSpeedChart();
   fillGroupExitTimers();
+  fillQualityTimeline();
+  const timelinePeriods = $("#quality-period");
+  if (timelinePeriods)
+    timelinePeriods.onclick = (event) => {
+      const choice = event.target.closest("[data-period]");
+      if (!choice || (choice.dataset.period === qualityTimelinePeriod && $("#quality-timeline-data").dataset.period))
+        return;
+      qualityTimelinePeriod = choice.dataset.period;
+      fillQualityTimeline();
+    };
+  $("#overview-speed-window").onclick = async (event) => {
+    const choice = event.target.closest("[data-period]");
+    if (!choice || Number(choice.dataset.period) === overviewSpeedMinutes) return;
+    const request = ++overviewSpeedSelection;
+    overviewSpeedMinutes = Number(choice.dataset.period);
+    fillSpeedChart();
+    await refresh();
+    if (request !== overviewSpeedSelection || tab !== "overview") return;
+    const shown = overviewSpeedSnapshots.get($("#client-speed-chart"));
+    if (shown && shown.window !== overviewSpeedMinutes * 60) {
+      overviewSpeedMinutes = shown.window / 60;
+      fillSpeedChart();
+    }
+    if (document.activeElement === document.body) document.getElementById(choice.id)?.focus({ preventScroll: true });
+  };
+  $("#overview-peak-period").onclick = (event) => {
+    const choice = event.target.closest("[data-period]");
+    if (!choice || choice.getAttribute("aria-pressed") === "true") return;
+    overviewPeakPeriod = choice.dataset.period;
+    render();
+    document.getElementById(choice.id)?.focus({ preventScroll: true });
+  };
+  $("#exit-show-history").onclick = () => {
+    const exits = S.exit_quality || [];
+    const selected = exits.length > 1 ? exits.find((row) => row.id === selectedQualityExit) : null;
+    openOverviewHistory("exit-history", t("quality.history"), qualityHistory, selected);
+  };
+  const qualitySearch = $("#quality-search-open");
+  if (qualitySearch) qualitySearch.onclick = openQualityPicker;
+  const nodeDetails = $("#node-health-details");
+  if (nodeDetails) nodeDetails.onclick = openNodeHealth;
+  const qualityPicker = $("#quality-picker");
+  if (qualityPicker) {
+    qualityPicker.onclick = (event) => {
+      const choice = event.target.closest("[data-quality-pick]");
+      if (!choice || choice.dataset.qualityPick === selectedQualityExit) return;
+      selectedQualityExit = choice.dataset.qualityPick;
+      render();
+      document.getElementById(choice.id)?.focus({ preventScroll: true });
+    };
+  }
   $$("[data-exit-account]").forEach(
     (button) =>
       (button.onclick = () => {
@@ -620,14 +1741,7 @@ bind.overview = () => {
         a.href = `api/balance-journal/${a.dataset.balanceFormat}/${balanceExportDays}`;
       });
     };
-  $$("[data-goto]").forEach(
-    (b) =>
-      (b.onclick = () => {
-        tab = b.dataset.goto;
-        history.replaceState(null, "", "#" + tab);
-        render();
-      })
-  );
+  $$("[data-goto]").forEach((b) => (b.onclick = () => goTab(b.dataset.goto)));
   bindJournalClients($("#main"));
   $$("[data-probe]").forEach((b) => (b.onclick = () => runProbe(b.dataset.probe, render)));
   $$("[data-cp]").forEach((b) => (b.onclick = () => applyCountry(b.dataset.cp, b)));

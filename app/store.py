@@ -363,8 +363,32 @@ class Store:
     @staticmethod
     def can_add_client(state: dict, account: str, available=None) -> bool:
         return state.get("panel_accounts", {}).get(account, {}).get("allow_no_exit") is True or any(
-            u.get("owner") == account and u.get("verified") and u.get("enabled", True)
+            account in Store.full_exit_groups(u) and u.get("verified") and u.get("enabled", True)
             and (available is None or available(u)) for u in state["upstreams"])
+
+    @staticmethod
+    def full_exit_groups(u: dict) -> set[str]:
+        owner = u.get("owner")
+        if not owner:
+            return set()
+        if (u.get("pool_access") or {}).get("scope") == "selected":
+            return {owner}
+        return {owner, *u.get("shared_groups", ())}
+
+    @staticmethod
+    def can_pin_exit(u: dict, pk: str, owner: str | None, account: str | None) -> bool:
+        return (u.get("owner") == account or account == owner and account in Store.full_exit_groups(u)) \
+            and Store.pool_allows(u, pk, owner)
+
+    @staticmethod
+    def fixed_exit(policy: dict) -> str | None:
+        return policy.get("shared_fixed_exit") or policy.get("fixed_exit")
+
+    @staticmethod
+    def pin_fields(uid: str, shared: bool) -> dict:
+        # An older panel can only see the first field. An invalid exit ID makes it use
+        # the configured fallback instead of pinning to a public exit without a grant.
+        return {"fixed_exit": "{shared-exit}", "shared_fixed_exit": uid} if shared else {"fixed_exit": uid}
 
     @staticmethod
     def group_primary_exits(state: dict) -> dict[str, dict]:
@@ -380,6 +404,11 @@ class Store:
     def group_default_rates(state: dict, primary: dict | None = None) -> dict[str, dict]:
         primary = Store.group_primary_exits(state) if primary is None else primary
         sources = {name: a["last_rates"] for name, a in state.get("panel_accounts", {}).items() if a.get("last_rates")}
+        shared = {}
+        for u in state.get("upstreams", []):
+            for group in Store.full_exit_groups(u) - {u.get("owner")}:
+                shared.setdefault(group, u)
+        sources.update(shared)
         sources.update(primary)
         return {name: {k: u[k] for k in ("rate_down", "rate_up") if u.get(k)} for name, u in sources.items()}
 
@@ -391,7 +420,8 @@ class Store:
     def pool_allows(u: dict, pk: str | None, owner: str | None) -> bool:
         access = u.get("pool_access")
         return not access or pk is not None and (
-            pk in access["clients"] or access["scope"] == "owner" and owner == u.get("owner")
+            pk in access["clients"] or access["scope"] == "owner" and (
+                owner == u.get("owner") or owner in Store.full_exit_groups(u))
         )
 
     @staticmethod

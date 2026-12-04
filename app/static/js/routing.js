@@ -198,7 +198,11 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     <label class="field"><span>${esc(t("rw.name"))}</span><input type="text" id="rw-name" maxlength="80" value="${esc(r.comment || "")}" placeholder="${esc(t("re.comment_ph"))}"></label>
     <div class="field"><span>${esc(t("rw.lists"))}</span><div id="rw-lists"></div></div>
     <div id="rw-dns"></div>
-    <label class="field"><span>${esc(t("rw.exit"))}</span><select id="rw-out"><option value="balance" ${r.balance && r.balance.length ? "selected" : ""}>${esc(t("bal.option"))}</option>${outOptions(r.balance && r.balance.length ? "" : r.outbound)}</select></label>
+    <label class="field"><span>${esc(t("rw.exit"))}</span><select id="rw-out">
+      <option value="auto" ${r.outbound === "auto" ? "selected" : ""}>${esc(t("rbal.auto"))}</option>
+      <option value="balance" ${r.balance && r.balance.length ? "selected" : ""}>${esc(t("rbal.mode_selected"))}</option>
+      ${outOptions(r.balance && r.balance.length ? "" : r.outbound)}</select>
+      <span class="hint" id="rw-auto" ${r.outbound === "auto" ? "" : "hidden"}>${esc(t("rbal.auto_hint"))}</span></label>
     <div class="panel panel-pad bal-box rw-bal" id="rw-bal" ${r.balance && r.balance.length ? "" : "hidden"}>
       <p class="small muted" style="margin-top:0">${esc(t("rbal.hint"))}</p>
       <div class="field"><span>${esc(t("bal.exits"))}</span>${
@@ -314,6 +318,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
   };
   $("#rw-out", m).onchange = (e) => {
     $("#rw-bal", m).hidden = e.target.value !== "balance";
+    $("#rw-auto", m).hidden = e.target.value !== "auto";
   };
 
   const drawDns = (dom) => {
@@ -564,7 +569,7 @@ async function panelDnsOn(rules) {
 function routingNow() {
   return {
     default: S.routing.default,
-    balance: { on: balOn(), skip: (S.routing.balance && S.routing.balance.skip) || [], ...S.group_balance },
+    balance: { on: balOn(), skip: (S.routing.balance && S.routing.balance.skip) || [] },
     strict: !!S.routing.strict
   };
 }
@@ -585,7 +590,7 @@ function poolStatus(u) {
   if (quotaSwitched(u)) return t("bal.quota");
   if (quality === "checking") return t("pool.checking");
   if (!u.health?.healthy || quality === "unreachable") return t("bal.down");
-  if (quality === "slow") return t("pool.slow");
+  if (quality === "slow" || quality === "lossy") return t("pool." + quality);
   return t("ex.bal_clients", { n: u.bal_clients + u.group_clients });
 }
 function drawPoolStatus() {
@@ -641,15 +646,7 @@ function viewRouting() {
     <div class="panel panel-pad bal-box" id="g-bal-exits">
       <h3>${esc(t("pool.title"))}</h3><p class="small muted">${esc(t("pool.hint"))}</p>
       ${balBox(rd)}
-      <details><summary>${esc(t("pool.settings"))}</summary><div class="row2" style="margin-top:12px">
-        ${Object.entries(S.group_balance_ranges)
-          .map(
-            ([key, [min, max]]) => `
-          <label class="field"><span>${esc(t("pool." + key))}</span><input type="number" min="${min}" max="${max}" step="1"
-            data-pool-option="${key}" data-field="${key}" value="${rd.balance[key]}"></label>`
-          )
-          .join("")}
-      </div></details>
+      <button type="button" class="btn sm" id="g-quality-settings">${esc(t("pool.settings"))}</button>
     </div>
     ${
       S.lists.some((l) => l.kind === "domains") || rd.strict
@@ -761,13 +758,10 @@ bind.routing = () => {
         upd();
       })
   );
-  $$("[data-pool-option]").forEach(
-    (i) =>
-      (i.oninput = () => {
-        draft.balance[i.dataset.poolOption] = i.valueAsNumber;
-        upd();
-      })
-  );
+  $("#g-quality-settings").onclick = () => {
+    goTab("system");
+    $("#system-balance")?.scrollIntoView({ block: "start" });
+  };
   $("#g-reset").onclick = () => {
     routingDraft = null;
     render();
@@ -790,6 +784,7 @@ bind.routing = () => {
     try {
       const r = await api("POST", "trace", { client: $("#t-client").value, ip: $("#t-ip").value.trim() });
       out.innerHTML = `<div>${th("tr.result", { exit: effChip(r.effective, r.result) })}</div>
+        ${r.rule ? `<div class="small">${esc(t("tr.rule_name", { rule: r.rule }))}</div>` : ""}
         <ol>${r.steps.map((s) => `<li>${esc(tm(s))}</li>`).join("")}</ol>`;
     } catch (err) {
       out.innerHTML = `<p class="err">${esc(err.message)}</p>`;

@@ -2,6 +2,29 @@
 "use strict";
 
 /* ================================================================ система */
+function balanceQualitySettings() {
+  const options = S.group_balance || {};
+  return `<section class="section" id="system-balance">
+    <div class="section-head"><h2>${esc(t("pool.settings"))}</h2></div>
+    <form class="panel panel-pad" id="s-balance-quality">
+      <div class="grid2 even">
+        ${Object.entries(S.group_balance_ranges || {})
+          .map(
+            ([key, [min, max]]) =>
+              `<label class="field"><span>${esc(t("pool." + key))}</span>
+            <input type="number" name="${key}" data-field="${key}" min="${min}" max="${max}" step="1" required
+              value="${esc(options[key])}"></label>`
+          )
+          .join("")}
+      </div>
+      <label class="check"><input type="checkbox" name="node_guard" ${options.node_guard !== false ? "checked" : ""}>
+        <span>${esc(t("pool.node_guard"))}</span></label>
+      <p class="hint">${esc(t("pool.node_guard_hint"))}</p>
+      <div class="actions"><button type="submit" class="btn sm primary">${esc(t("btn.save"))}</button></div>
+    </form>
+  </section>`;
+}
+
 function viewSystem() {
   const tg = S.target;
   const P = S.panel || {},
@@ -48,7 +71,7 @@ function viewSystem() {
         ${pub ? `<button class="btn sm" id="tls-setup">${esc(t("sy.tls_setup"))}</button>` : ""}
         ${pub && T.port80 && T.source === "letsencrypt" && !W ? `<button class="btn sm primary" id="tls-web">${esc(t("sy.tls_port80_btn"))}</button>` : ""}
         ${pub && T.source === "letsencrypt" && !T.port80 ? `<button class="btn sm" id="tls-renew">${esc(t("sy.tls_renew"))}</button>` : ""}
-        ${pub && W ? `<button class="btn sm ghost" id="tls-web-rm">${esc(t("sy.tls_web_remove"))}</button>` : ""}
+        ${pub && W ? `<button class="btn sm" data-icon="delete" id="tls-web-rm">${esc(t("sy.tls_web_remove"))}</button>` : ""}
         <button class="btn sm" id="upd-check">${esc(t("sy.check_updates"))}</button>
         ${standalone() ? "" : `<button type="button" class="btn sm" id="app-phone">${esc(t("app.btn"))}</button>`}
       </div>
@@ -74,6 +97,7 @@ function viewSystem() {
       </div>
     </section>
   </div>
+  ${balanceQualitySettings()}
   ${viewTelegram()}
   <div class="grid2 pair even">
     <section class="section">
@@ -100,6 +124,31 @@ function viewSystem() {
 bind.system = () => {
   bindLang("lang-sys");
   bindUpdate();
+  const qualityForm = $("#s-balance-quality");
+  const initialQuality = { ...S.group_balance };
+  qualityForm.onsubmit = async (e) => {
+    e.preventDefault();
+    const changes = {};
+    for (const input of $$("input", qualityForm)) {
+      const current = input.type === "checkbox" ? input.checked : input.valueAsNumber;
+      if (current !== initialQuality[input.name]) changes[input.name] = current;
+    }
+    if (!Object.keys(changes).length) return;
+    const button = $("button", qualityForm);
+    button.disabled = true;
+    try {
+      await api("PUT", "settings", { balance_quality: changes });
+      toast(t("toast.settings_saved"));
+      await refreshKeep(button);
+    } catch (error) {
+      if (!(error instanceof AuthError)) {
+        toast(error.message, true);
+        markField(error, qualityForm);
+      }
+    } finally {
+      button.disabled = false;
+    }
+  };
   let onStop = S.settings.on_stop || "keep";
   const seg = () => $$("#s-stop button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === onStop));
   $$("#s-stop button").forEach(
@@ -230,7 +279,7 @@ function tlsModal() {
   openModal(
     t("tls.title"),
     body,
-    `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="tls-apply">${esc(t("tls.apply"))}</button>`
+    `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="tls-apply">${esc(t("tls.apply"))}</button>`
   );
   const paths = () => {
     const d = $("#tls-domain").value.trim().toLowerCase() || "example.com";
@@ -321,8 +370,8 @@ function webModal(w) {
     : `${tm(w.reason)}. ${t("web.manual", { dir: "/var/lib/awg-router/acme" })}`;
   const body = `<p>${esc(t("web.busy", { server }))}</p><p>${esc(text)}</p>
     <pre class="code" dir="ltr" id="web-snippet">${esc(w.snippet || "")}</pre>`;
-  const foot = `<button class="btn ghost" data-close>${esc(t("btn.cancel"))}</button>
-    <button class="btn" id="web-copy">${esc(t("web.copy"))}</button>
+  const foot = `<button class="btn" data-close>${esc(t("btn.cancel"))}</button>
+    <button class="btn" data-icon="copy" id="web-copy">${esc(t("web.copy"))}</button>
     <button class="btn primary" id="web-go">${esc(w.auto ? t("web.add", { server: w.process || "" }) : t("web.check"))}</button>`;
   openModal(t("web.title"), body, foot);
   $("#web-copy").onclick = () => copyText(w.snippet || "");

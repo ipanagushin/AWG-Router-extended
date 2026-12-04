@@ -166,11 +166,21 @@ class Sticky(int):
         return f"Sticky({int(self)})"
 
 
+class DefaultSticky(Sticky):
+    """Метки соединений проверяются по рабочим выходам штатной балансировки."""
+
+
+class GroupSticky(int):
+    """Транзитный TCP сохраняет выход по карте разрешённых выходов клиента."""
+
+
 def out_chain(out) -> str:
     if out == "direct":
         return "o_direct"
     if out == "block":
         return "o_block"
+    if isinstance(out, DefaultSticky):
+        return f"obp_u{int(out)}"
     if isinstance(out, Sticky):
         return f"ob_u{int(out)}"
     return f"o_u{int(out)}"
@@ -178,7 +188,7 @@ def out_chain(out) -> str:
 
 def _okey(o):
     """Выход в ключе политики: Sticky(N) и N — разные цепочки."""
-    return ("sticky", int(o)) if isinstance(o, Sticky) else o
+    return (type(o), int(o)) if isinstance(o, (Sticky, GroupSticky)) else o
 
 
 def _no_quic(block: bool) -> str:
@@ -266,6 +276,8 @@ def _policy_chain(name: str, policy: dict, available: set[str], sniff: bool = Fa
             lab += f"ct label set {config.RULE_LIM_BASE + int(lims[i])} ct label set {config.RULE_LIM_ANY} "
         for lid in list_ids:
             if lid in available:
+                if group_tcp and isinstance(out, GroupSticky):
+                    lines.append(f"\t\tip daddr @l_{lid} meta l4proto tcp {lab}ip saddr vmap @group_tcp")
                 lines.append(f"\t\tip daddr @l_{lid} {lab}goto {oc(out)}")
     dlab = f"ct label set {config.RULE_DEFAULT_SLOT} " if slots is not None else ""
     if group_tcp:
@@ -276,16 +288,21 @@ def _policy_chain(name: str, policy: dict, available: set[str], sniff: bool = Fa
 
 
 def layout(global_policy: dict, client_policies: dict[str, dict], up_nums: set[int],
-           balance: set[int] | frozenset = frozenset()) -> tuple[dict, dict]:
+           balance: set[int] | frozenset = frozenset(), *,
+           default_balance: set[int] | frozenset | None = None) -> tuple[dict, dict]:
     """Уникальные политики и какому клиенту какая: ({имя: политика}, {IP клиента: имя}).
     Политика: {"rules": [(списки, выход)], "default": выход, "domain": [(списки доменов, выход)]}.
     Ту же раскладку использует sniproxy.py (через engine), поэтому имена должны совпадать.
     balance — номера рабочих выходов балансировки: Sticky на другой выход становится обычным."""
+    default_balance = balance if default_balance is None else default_balance
+
+    def unstick(out):
+        pool = default_balance if isinstance(out, DefaultSticky) else balance
+        return int(out) if isinstance(out, Sticky) and out not in pool else out
+
     def norm(policy: dict) -> dict:
         # выход на несуществующий туннель → блок (безопасный вариант)
         fix = lambda o: o if o in ("direct", "block") or o in up_nums else "block"
-        # Sticky — только на рабочий выход балансировки (у «По умолчанию» и у правил с балансировкой, 1.24.0)
-        unstick = lambda o: int(o) if isinstance(o, Sticky) and int(o) not in balance else o  # noqa: E731
         rules = [(l, unstick(fix(o))) for l, o in policy["rules"]]
         default = unstick(fix(policy["default"]))
         slots = policy.get("slots")
@@ -396,7 +413,8 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
              balance: set[int] | frozenset = frozenset(), dom_filter: bool = False,
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, fixed_ips: set[str] | None = None,
-             group_tcp: dict[str, tuple[int, tuple[int, ...]]] | None = None) -> str:
+             group_tcp: dict[str, tuple[int, tuple[int, ...]]] | None = None, *,
+             default_balance: set[int] | frozenset | None = None) -> str:
     """sniff_port — где слушает sniproxy.py (правила по доменам);
     None — посредника нет, правила по доменам не действуют, работают только правила по адресам.
     balance — номера рабочих выходов балансировки: соединение, записанное в conntrack на один из них,
@@ -412,9 +430,14 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     T = config.NFT_TABLE
     up_nums = {u["num"] for u in upstreams}
     alive = sorted(n for n in balance if n in up_nums)
+    if default_balance is None:
+        default_balance = balance
+    default_alive = sorted(default_balance & up_nums)
     group_tcp = {ip: (num, tuple(n for n in pool if n in up_nums))
                  for ip, (num, pool) in (group_tcp or {}).items() if num in up_nums}
-    policies, client_map = layout(global_policy, client_policies, up_nums, balance)
+    policies, client_map = layout(global_policy, client_policies, up_nums, balance, default_balance=default_balance)
+    default_sticky = sorted({int(o) for p in policies.values() for o in
+                             [p["default"], *(out for _, out in p["rules"])] if isinstance(o, DefaultSticky)})
     marks = sniff_marks(policies, slots) if sniff_port else {}
 
     used_lists = sorted({lid for p in policies.values() for l, _ in p["rules"] for lid in l})
@@ -504,6 +527,8 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
                    f"\t\tmeta mark set {mark_for(u['num']):#x} accept\n\t}}")
     for n in alive:
         out.append(_sticky_chain(f"ob_u{n}", n, alive, n in no_quic, quic))
+    for n in default_sticky:
+        out.append(_sticky_chain(f"obp_u{n}", n, default_alive, n in no_quic, quic))
 
     fwd = [
         "\tchain c_forward {",
@@ -574,8 +599,8 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
 \t}}""")
         # соединения sniproxy.py без совпадения по домену: обычные правила политики клиента
         # (метка политики → цепочка q_*; смена метки в type route — новый выбор маршрута)
-        oq = lambda o: "oq_direct" if o == "direct" else "oq_block" if o == "block" else \
-            f"oqb_u{int(o)}" if isinstance(o, Sticky) else f"oq_u{int(o)}"
+        def oq(out):
+            return "oq" + out_chain(out)[1:]
         vm = ", ".join(f"{m:#x} : goto q_{n}" for n, m in marks.items())
         out.append(f"""\tchain c_output {{
 \t\ttype route hook output priority mangle; policy accept;
@@ -590,6 +615,8 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
             out.append(f"\tchain oq_u{u['num']} {{\n\t\tmeta mark set {mark_for(u['num']):#x} accept\n\t}}")
         for n in alive:
             out.append(_sticky_chain(f"oqb_u{n}", n, alive))
+        for n in default_sticky:
+            out.append(_sticky_chain(f"oqbp_u{n}", n, default_alive))
         # MSS clamp для соединений sniproxy.py: они локальные (output), а не транзитные, поэтому
         # правило из c_forward их не видит — без него SYN объявит MSS 1460 под MTU туннеля ~1280
         mss = [f'\t\toifname "{config.IFACE_PREFIX}{u["num"]}" tcp flags & (syn | rst) == syn '

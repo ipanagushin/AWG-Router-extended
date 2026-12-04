@@ -153,7 +153,8 @@ def rules(st: dict, rules, self_dns: str | None = None) -> list[dict]:
         for lid in ls:
             if not Store.lst(st, lid):
                 bad(Msg("err.unknown_list", id=lid))
-        to = outbound(st, r.get("outbound"))
+        raw_out = r.get("outbound")
+        to = "auto" if raw_out == "auto" else outbound(st, raw_out)
         # списки доменов и списки сетей в одном правиле не смешиваются: домены sniproxy.py
         # проверяет раньше правил по адресам (по имени в начале соединения), выход — любой
         if len({Store.lst(st, lid)["kind"] == "domains" for lid in ls}) > 1:
@@ -168,7 +169,7 @@ def rules(st: dict, rules, self_dns: str | None = None) -> list[dict]:
         bal = r.get("balance")
         if bal not in (None, "", []):
             with field(f"rule_balance_{i}"):
-                if not isinstance(bal, list) or len(bal) > config.MAX_UPSTREAMS or \
+                if to == "auto" or not isinstance(bal, list) or len(bal) > config.MAX_UPSTREAMS or \
                         not all(isinstance(x, str) for x in bal):
                     bad("err.bad_value")
                 ids = [outbound(st, "up:" + x)[3:] for x in dict.fromkeys(bal)]
@@ -238,12 +239,24 @@ def balance(st: dict, b) -> dict:
         bad("err.bad_value")
     skip = list(dict.fromkeys(x for x in b.get("skip", []) if isinstance(x, str) and Store.upstream(st, x)))
     out = {"on": flag(b.get("on"), False), "skip": skip}
+    out.update(balance_quality(b))
+    return out
+
+
+def balance_quality(values) -> dict:
+    if not isinstance(values, dict):
+        bad("err.bad_value")
+    out = {}
     for key, (low, high) in balance_policy.GROUP_RANGES.items():
-        if key in b:
-            value = b[key]
+        if key in values:
+            value = values[key]
             if type(value) is not int or not low <= value <= high:
                 bad("err.bad_value", field=key)
             out[key] = value
+    if "node_guard" in values:
+        if type(values["node_guard"]) is not bool:
+            bad("err.bad_value", field="node_guard")
+        out["node_guard"] = values["node_guard"]
     return out
 
 

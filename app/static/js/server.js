@@ -90,6 +90,11 @@ const PARAM_GROUPS = [
 ];
 let SRV = null; // /api/server
 let srvDraft = null; // редактируемые параметры
+let serverLoad = null;
+
+function resetServerView() {
+  SRV = srvDraft = serverLoad = null;
+}
 
 // поля по смыслу (владелец 2026-11-19): слева «Сервер AmneziaWG» — адреса, порт, подсеть, MTU; справа «DNS»
 function viewServer() {
@@ -285,7 +290,7 @@ function engineBanner() {
   const E = S.awg_engine || {},
     kind = engKind();
   if (!kind) return "";
-  const btn = (act, key, cls = "") => `<button class="btn sm ${cls}" data-eng="${act}">${esc(t(key))}</button>`;
+  const btn = (act, key) => `<button class="btn sm" data-eng="${act}">${esc(t(key))}</button>`;
   const text =
     kind === "disabled" && E.disabled && E.disabled.error
       ? t("eng.n_disabled_reboot")
@@ -295,7 +300,7 @@ function engineBanner() {
   else if (kind === "disabled") acts = btn("install", "eng.btn_retry");
   else if (kind === "restart") acts = btn("restart", "srv.restart");
   if (kind === "installing") acts = btn("open", "eng.btn_details");
-  else acts += " " + btn("hide", "eng.btn_hide", "ghost");
+  else acts += " " + btn("hide", "eng.btn_hide");
   return `<div class="banner ${["disabled", "old"].includes(kind) ? "bad" : "info"}"><b>${esc(text)}</b> ${acts}</div>`;
 }
 
@@ -367,7 +372,7 @@ function engInstallBlock(E, m) {
     ${engInstallHtml(E, m)}
     <span class="hint">${esc(t("eng.or_ssh"))}</span>
     <pre class="code" dir="ltr">${esc(KERNEL_CMD)}</pre>
-    <div><button class="btn sm" id="eng-copy">${esc(t("web.copy"))}</button></div></div>`;
+    <div><button class="btn sm" data-icon="copy" id="eng-copy">${esc(t("web.copy"))}</button></div></div>`;
 }
 
 /** Кнопка установки и журнал в разделе «Движок AmneziaWG». */
@@ -544,13 +549,21 @@ function srvKeepTyped(all = true) {
   return true;
 }
 async function loadServer() {
+  if (serverLoad || SRV) return;
+  const request = api("GET", "server", undefined, STATE_TIMEOUT_MS);
+  serverLoad = request;
+  let result;
   try {
-    SRV = await api("GET", "server");
+    result = await request;
   } catch (e) {
-    SRV = { exists: false, error: e.message };
+    result = { exists: false, error: e.message };
   }
+  if (serverLoad !== request) return;
+  serverLoad = null;
+  if (tab !== "server") return;
+  SRV = result;
   srvDraft = null;
-  if (tab === "server") render();
+  render();
 }
 function ingressModal() {
   const data = SRV.ingress || { ips: [], choices: [] };
@@ -594,7 +607,7 @@ bind.server = () => {
   const retry = $("#s-retry");
   if (retry)
     retry.onclick = () => {
-      SRV = null;
+      resetServerView();
       render();
     };
   const create = $("#i-create");
@@ -604,7 +617,7 @@ bind.server = () => {
       try {
         await api("POST", "server/init", { port: +$("#i-port").value, subnet: $("#i-subnet").value.trim() });
         toast(t("toast.server_created"));
-        SRV = null;
+        resetServerView();
         await refresh();
       } catch (e) {
         toast(e.message, true);
@@ -765,8 +778,7 @@ bind.server = () => {
       // новый порт или подсеть — тоже новые конфиги у всех клиентов (Endpoint, Address)
       const moved = port !== SRV.port || (!SRV.subnet_locked && addr !== SRV.address);
       if (r.server_side_changed || r.host_changed || r.dns_changed || moved) toast(t("toast.reimport"));
-      SRV = null;
-      srvDraft = null;
+      resetServerView();
       await refresh();
       loadServer();
     } catch (e) {

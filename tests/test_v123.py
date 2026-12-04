@@ -1,6 +1,7 @@
 """1.23.0: смена движка без «Ошибки» в шапке, настройки Telegram, вкладка «Сервер», окно правила, скорость клиентов,
 запасные пути бота."""
 import os
+import re
 import sys
 import time
 import unittest
@@ -359,7 +360,10 @@ class RuleListsTest(unittest.TestCase):
         self.assertNotIn("re.countries", js)
         self.assertNotIn('value="cc:', js)
         # окно клиента: «Удалить» — внизу слева, рядом с «Сохранить»; в «Управлении» строки удаления больше нет
-        self.assertIn('<button class="btn danger left" id="c-delete">${esc(t("cl.delete"))}</button>', js)
+        delete = re.search(r'<button\b[^>]*\bid="c-delete"[^>]*>', js)
+        self.assertIsNotNone(delete)
+        self.assertRegex(delete[0], r'\bclass="[^"]*\bdanger\b[^"]*\bleft\b[^"]*"')
+        self.assertIn('aria-label="${esc(t("cl.delete"))}"', delete[0])
         self.assertNotIn("cl.delete_hint", js)
         # «Маршрутизация»: «+ Добавить правило» и «Применить для …» — строкой под заголовком, не в шапке справа
         self.assertIn('<div class="add-row rules-add"><button class="btn primary" id="g-add">', js)
@@ -387,7 +391,11 @@ class SmallUiTest(unittest.TestCase):
         self.assertIn(r'"ls.domains_ph": ".net\n.ru\nyoutube.com\ngooglevideo.com\nhttps://example.com/domains.txt"', src)
         with open(os.path.join(root, "app.css"), encoding="utf-8") as f:
             css = f.read()
-        self.assertRegex(css, r'input\[type="?search"?\],\s*input\[type="?date"?\],\s*select,\s*textarea \{')
+        fields = ('input[type="search"]', 'input[type="date"]', 'select', 'textarea')
+        self.assertTrue(any(
+            all(field in selectors for field in fields) and "width: 100%;" in declarations
+            for selectors, declarations in re.findall(r"([^{}]+)\{([^{}]*)\}", css)
+        ), "Search, date, select and textarea share the full-width field style")
         self.assertRegex(css, r"\.field \{[^}]*align-content: start")  # поле рядом с высоким не растягивается
 
 

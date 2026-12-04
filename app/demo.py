@@ -113,6 +113,26 @@ def seed_balance_demo():
     return {"rates": rates, "assigned": assigned}
 
 
+def ensure_awg_demo_exit() -> str:
+    from .api import exits
+    from .panel import store
+
+    owner, name = "demo-admin", "AWG без ICMP"
+    config = (
+        f"[Interface]\nPrivateKey = {'A' * 43}=\nAddress = 10.77.0.3/32\n\n"
+        f"[Peer]\nPublicKey = {'B' * 42}E=\nEndpoint = 203.0.113.25:51820\n"
+        "AllowedIPs = 0.0.0.0/0\nPersistentKeepalive = 25\n"
+    )
+    existing = store.peek(lambda st: next(
+        (u["id"] for u in st["upstreams"] if u.get("owner") == owner and u["config"] == config), None
+    ))
+    if existing:
+        return existing
+    return exits.add_upstream(SimpleNamespace(account=owner, json=lambda: {
+        "name": name, "config": config, "rate_down": 100, "rate_up": 50, "group_preference": "standby",
+    }))["id"]
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description="Run the local AWG Router demo")
     parser.add_argument("--port", default=8080, type=int, help="Local HTTP port (default: 8080)")
@@ -140,11 +160,64 @@ def main() -> None:
     if fixture.exists():
         demo = json.loads(fixture.read_text(encoding="utf-8"))
         engine._fake.accounting_rates = demo["rates"]
+        awg_exit = ensure_awg_demo_exit()
+        probes = {1: {"endpoint": [3, 4], "endpoint_loss_pct": 25, "udp": [[2, 3], [3, 3]], "udp_loss_pct": 0},
+                  2: {"endpoint": [4, 4], "endpoint_loss_pct": 0, "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0},
+                  4: {"endpoint": [4, 4], "endpoint_loss_pct": 0, "tls": [1, 2],
+                      "udp": [[2, 3], [2, 3]], "udp_loss_pct": 33}}
+
+        def demo_quic(st):
+            for u in st["upstreams"]:
+                if u["num"] in probes and u.get("owner") in ("demo-admin", "demo-partner"):
+                    u["quic"] = True
+
+        store.mutate(demo_quic)
+        exits = store.snapshot()["upstreams"]
+        engine._fake.probe_samples = {u["id"]: probes[u["num"]] for u in exits
+                                      if u["num"] in probes}
+        awg_probe = {"endpoint": [0, 4], "udp": [[3, 3], [3, 3]], "udp_loss_pct": 0}
+        engine._fake.probe_samples[awg_exit] = awg_probe
+        if fresh or not engine.exit_availability.path.exists():
+            awg_num = next(u["num"] for u in exits if u["id"] == awg_exit)
+            seed_exit_availability(engine.exit_availability, exits, {**probes, awg_num: awg_probe})
         engine.group_balancer.assign = demo["assigned"]
         engine.group_balancer.moved = dict.fromkeys(demo["assigned"], time.monotonic())
         engine._group_applied = dict(demo["assigned"])
     print(f"Demo: http://127.0.0.1:{args.port}/  admin / demo, demo-admin / demo-admin", flush=True)
     run()
+
+
+def seed_exit_availability(availability, exits: list[dict], probes: dict) -> None:
+    from .exit_availability import STEP, probe_signals
+
+    now = time.time()
+    latest = int(now) // STEP * STEP
+    observations = []
+    samples = []
+    for u in exits:
+        if u["num"] not in probes or not u.get("enabled", True):
+            continue
+        current = {"tls": [2, 2], "latency_ms": 35, **probes[u["num"]]}
+        healthy = {**current, "tls": [2, 2], "udp": [[3, 3], [3, 3]],
+                   "udp_loss_pct": 0, "endpoint": None, "endpoint_loss_pct": None}
+        for i in range(24 * 3600 // STEP):
+            elapsed = i + u["num"] * 2
+            cycle = elapsed % 47
+            if cycle in (16, 17) or elapsed % 71 in (32, 33, 34):
+                continue
+            for offset in range(0, STEP, 30):
+                at = latest - i * STEP + offset
+                if at >= int(now) // 30 * 30:
+                    continue
+                probe = {**(current if i < 2 else healthy), "at": at}
+                if cycle in (9, 10) and i > 1:
+                    probe.update(tls=[0, 2], udp=[[0, 3], [0, 3]], udp_loss_pct=100, latency_ms=None)
+                elif cycle in (6, 7, 8, 11, 20, 21, 22) and offset == 30 and i > 1:
+                    probe.update(udp=[[2, 3], [3, 3]])
+                identity = (at, u["id"], u.get("owner"))
+                observations.append((*identity, probe_signals(probe, False)))
+                samples.append((*identity, {"probe": probe, "udp_enabled": True}))
+    availability.record(observations, now, samples=samples)
 
 
 if __name__ == "__main__":

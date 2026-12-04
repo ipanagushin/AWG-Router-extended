@@ -4,6 +4,15 @@
 
 <a id="en"></a>
 
+## 2.1.0
+
+- Share an owned VPN exit with specific administrator groups. Their clients can use it in automatic routing or pin to it. The panel shows which clients and groups would be affected before access is revoked.
+- System administrators can move an automatically routed client to another eligible exit. IP and domain rules can follow the same automatic exit as the client.
+- The dashboard shows VPN node health, exit availability and a history of transport, ICMP, TLS and QUIC checks. During a detected shared outage, the node guard pauses discretionary moves while allowing necessary failover.
+- Client speed charts show peaks for the local hour, day and month. The dashboard has updated exit and balancing history views.
+
+[Full release notes and upgrade instructions](release-notes/v2.1.0.md#en)
+
 ## 2.0.0
 
 First public release in the fork's own version series. AWG Router Extended started from [AWG Router 1.24.0](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.24.0).
@@ -31,6 +40,15 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.1.0
+
+- Собственным VPN-выходом можно поделиться с выбранными группами администраторов. Их клиенты могут использовать его в автоматической маршрутизации или закрепить за ним маршрут. Перед отзывом доступа панель показывает, каких клиентов и групп он коснётся.
+- Системный администратор может перевести клиента с автоматической маршрутизацией на другой доступный выход. Правила по IP и доменам могут использовать тот же выход, который автоматически выбрала балансировка для клиента.
+- На обзоре видны состояние узла, доступность выходов и история проверок транспорта, ICMP, TLS и QUIC. При общем сбое защита узла приостанавливает необязательные переключения и сохраняет аварийное переключение.
+- Графики скорости клиентов показывают пики за час, день и месяц по местному времени. Обновлены представления истории выходов и балансировки.
+
+[Полный список изменений и инструкция по обновлению](release-notes/v2.1.0.md#ru)
 
 ## 2.0.0
 

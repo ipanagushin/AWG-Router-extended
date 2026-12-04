@@ -500,6 +500,71 @@ class RuleBalanceTest(unittest.TestCase):
             self.e.health[uid] = {"state": "stale", "healthy": False}
         self.assertEqual(self.e.default_out(st, None), "direct")       # все упали — запасной, как раньше
 
+    def test_automatic_rule_uses_the_client_assignment_and_ends_the_search(self):
+        auto = {"id": "r_auto", "lists": ["ru"], "outbound": "auto", "comment": "Exception"}
+        block = {"id": "r_block", "lists": ["ru"], "outbound": "block"}
+        pk = next(c["public_key"] for c in self.e.clients if c.get("ip"))
+        with mock.patch.object(self.e.matcher, "contains", return_value="155.212.173.99/32"):
+            for own in (False, True):
+                with self.subTest(own=own):
+                    st = self.e.store.snapshot()
+                    st["routing"].update(rules=[block] if own else [auto, block], default="direct",
+                                         balance={"on": True, "skip": []})
+                    if own:
+                        st["clients"][pk] = {"rules_mode": "custom", "rules": [auto, block]}
+                    self.e._balance(st)
+                    expected = self.e.default_out(st, pk)
+                    with mock.patch.object(self.e.store, "snapshot", return_value=st):
+                        result = self.e.trace(pk, "155.212.173.99")
+                    self.assertTrue(expected.startswith("up:"))
+                    self.assertEqual((result["rule"], result["result"], result["steps"][-1].key),
+                                     ("Exception", expected, "tr.auto_assigned"))
+                    self.assertNotIn(auto["id"], self.e.rbal_plan)
+
+    def test_automatic_rule_reports_fallback_checking_and_disabled(self):
+        pk = next(c["public_key"] for c in self.e.clients if c.get("ip"))
+        st = self.e.store.snapshot()
+        st["routing"].update(rules=[{"id": "r_auto", "lists": ["ru"], "outbound": "auto"}],
+                             default="direct", balance={"on": True, "skip": list(self.ids)})
+        with mock.patch.object(self.e.store, "snapshot", return_value=st), \
+                mock.patch.object(self.e.matcher, "contains", return_value="155.212.173.99/32"):
+            self.e._balance(st)
+            result = self.e.trace(pk, "155.212.173.99")
+            self.assertEqual((result["effective"], result["steps"][-1].key), ("direct", "tr.auto_fallback"))
+            st["routing"]["balance"]["skip"].pop()
+            self.e.health[self.ids[-1]] = {"state": "connecting", "healthy": False}
+            result = self.e.trace(pk, "155.212.173.99")
+            self.assertEqual((result["effective"], result["steps"][-1].key), ("block", "tr.auto_checking"))
+            st["routing"]["rules"][0].update(quota=1, quota_action="direct")
+            with mock.patch.object(self.e, "rule_used", return_value=1):
+                result = self.e.trace(pk, "155.212.173.99")
+                self.assertEqual((result["effective"], result["steps"][-1].key), ("direct", "tr.rule_quota"))
+                st["clients"][pk] = {"outbound": "direct"}
+                result = self.e.trace(pk, "155.212.173.99")
+                self.assertEqual(self.e.rule_out(st, st["routing"]["rules"][0], pk), ("block", False))
+            self.assertEqual((result["effective"], result["steps"][-1].key), ("block", "tr.auto_disabled"))
+
+    def test_automatic_and_manual_rules_survive_reopening_the_store(self):
+        st = self.e.store.snapshot()
+        auto = {"id": "r_auto", "lists": ["ru"], "outbound": "auto"}
+        manual = {"id": "r_manual", "lists": ["ru"], "outbound": "up:" + self.ids[0],
+                  "balance": self.ids, "balance_fb": "direct"}
+        with self.assertRaises(HTTPError):
+            checks.rules(st, [{**auto, "balance": self.ids}])
+        with self.assertRaises(HTTPError):
+            checks.outbound(st, "auto")
+        rules = checks.rules(st, [auto, manual])
+        with tempfile.TemporaryDirectory() as tmp:
+            path = os.path.join(tmp, "state.json")
+            store = Store(path)
+            store.mutate(lambda s: s.update(lists=st["lists"], upstreams=st["upstreams"],
+                                           routing={**st["routing"], "rules": rules},
+                                           clients={"peer": {"rules_mode": "custom", "rules": rules}}))
+            reloaded = Store(path).snapshot()
+        self.assertEqual(reloaded["routing"]["rules"], rules)
+        self.assertEqual(reloaded["clients"]["peer"]["rules"], rules)
+        self.assertEqual(reloaded["routing"]["rules"][1]["balance_fb"], "direct")
+
     def test_feed_clients_only_client_rates(self):
         """Вход: прирост трафика правила у клиента. Ожидание: растёт скорость клиента на его выходе, скорости выходов
         не трогаются (они общие с основной балансировкой)."""

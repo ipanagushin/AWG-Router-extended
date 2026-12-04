@@ -112,34 +112,39 @@ function viewClients() {
 }
 function clientRoute(c) {
   const wanted = c.fixed_exit ? "up:" + c.fixed_exit : c.policy.outbound !== "inherit" ? c.policy.outbound : c.default;
-  const preferred = wanted?.startsWith("up:") ? upstreamById(wanted.slice(3)) : null;
+  const preferredId = wanted?.startsWith("up:") ? wanted.slice(3) : null;
+  const preferred =
+    preferredId && (upstreamById(preferredId) || (S.shared_exits || []).find((u) => u.id === preferredId));
   const upstream = upstreamByNum(c.effective);
   const blocked = c.enabled && !c.shared_exit && c.effective === "block";
   const reserve = c.fixed_exit_assigned && c.balanced;
   if (!c.enabled) return { name: "", note: "", blocked, preferred };
   if (blocked) {
     const explicit = wanted === "block" && !c.balanced && !c.fixed_exit_assigned;
-    const note = reserve
-      ? t("cl.route_no_reserve")
-      : preferred
-        ? t("cl.route_exit_down", { name: preferred.name })
-        : "";
+    const note = c.fixed_access_revoked
+      ? t("sharing.fixed_revoked")
+      : reserve
+        ? t("cl.route_no_reserve")
+        : preferred
+          ? t("cl.route_exit_down", { name: preferred.name })
+          : "";
     return { name: t(explicit ? "out.block" : "cl.route_unavailable"), note, blocked, preferred };
   }
   const name = c.shared_exit
     ? c.shared_exit_name || t("acc.shared_exit")
     : upstream?.name || t(c.effective === "direct" ? "out.direct" : "out.deleted");
-  const fallback = reserve || (preferred && preferred !== upstream);
+  const fallback = reserve || (preferred && preferred.id !== (upstream?.id || c.shared_exit_id));
   let note = "";
   if (fallback) {
     note = t("cl.route_reserve");
-    if (preferred) note += " " + t("out.instead", { name: preferred.name });
+    if (c.fixed_access_revoked) note += " · " + t("sharing.fixed_revoked");
+    else if (preferred) note += " " + t("out.instead", { name: preferred.name });
   } else if (!c.shared_pool) {
     if (c.fixed_exit_assigned) note = t("cl.route_pinned");
     else if (c.manual_route) note = t("cl.manual");
     else if (c.balanced) note = t("pool.fixed_auto");
   }
-  const scope = c.shared_exit ? "pool" : upstream ? "own" : null;
+  const scope = c.shared_exit ? c.shared_exit_scope || "pool" : upstream ? "own" : null;
   return { name, note, blocked, preferred, scope };
 }
 
@@ -179,7 +184,8 @@ function clientRow(c, groupLabel, online) {
     <td><span class="client-name"><bdi>${esc(c.name || t("cl.unnamed"))}</bdi></span>${tags}</td>
     <td data-m="sub" class="client-activity">${activity}<span class="cl-speed small muted"${speed}>—</span></td>
     <td data-m="right" class="client-route"><span class="client-route-name ${route.blocked ? "err" : ""}">${exitNameHtml(route.name || "—", group ? route.scope : null)}</span>
-      ${route.note ? `<div class="small muted">${esc(route.note)}</div>` : ""}</td>
+      ${route.note ? `<div class="small muted">${esc(route.note)}</div>` : ""}
+      ${c.enabled && c.exit_issue ? `<div class="small warn-text">${esc(exitQualityLabel(c.exit_issue))}</div>` : ""}</td>
     <td data-m="month" class="client-traffic muted"><div class="client-traffic-value">${group ? esc(fmtBytes(monthBytes(c))) : trafficCell(c)}</div><span class="m-label">${esc(t("ex.month"))}</span></td>
   </tr>`
   ];
@@ -278,9 +284,10 @@ function clientStatsHtml(c) {
   const tr = c.traffic || {},
     bo = tr.by_out || {};
   const group = groupAdmin();
-  const route = group ? clientRoute(c) : null;
-  const active = c.active_exits || [];
-  const showActive = group && active.some((u) => u.name !== route.name || u.scope !== route.scope);
+  const route = clientRoute(c);
+  const active = (c.active_exits || []).map((u) => (u.direct ? { name: t("out.direct") } : u));
+  const showActive = active.some((u) => u.name !== route.name || (group && u.scope !== route.scope));
+  const handshake = c.live?.handshake;
   const exits =
     c.exit_traffic ||
     [{ id: "direct", direct: true }, ...S.upstreams]
@@ -304,6 +311,7 @@ function clientStatsHtml(c) {
       </div>
       <div class="speed-head client-stat-chart-head"><span class="muted small" id="c-speed-window">${esc(t("speed.last_hours"))}</span>${speedLegendHtml()}</div>
       <div id="c-speed-data" data-speed-plot aria-describedby="c-speed-window"></div>
+      <p class="client-stat-speed-note muted small" id="c-speed-note" hidden>${esc(t("speed.no_peaks"))}</p>
       <div class="client-stat-peak"><span class="muted small">${esc(t("speed.month_peak"))}</span><b>${clientSpeedHtml(tr.speed_peak)}</b></div>
     </section>
     <section class="client-stat-block" aria-labelledby="c-traffic-heading">
@@ -319,9 +327,15 @@ function clientStatsHtml(c) {
       </table>
     </section>
     ${
-      group && (route.name || showActive)
+      route.name || showActive || handshake
         ? `<dl class="client-stat-block client-stat-routes">
-      ${route.name ? `<div><dt>${esc(t("cl.default_exit"))}</dt><dd>${exitNameHtml(route.name, route.scope)}</dd></div>` : ""}
+      ${handshake ? `<div><dt>${esc(t("cl.last_handshake"))}</dt><dd>${esc(fmtTime(handshake))}</dd></div>` : ""}
+      ${
+        route.name
+          ? `<div><dt>${esc(t("cl.default_exit"))}</dt><dd>${exitNameHtml(route.name, group ? route.scope : null)}
+        ${c.exit_issue ? `<span class="small warn-text">${esc(exitQualityLabel(c.exit_issue))}</span>` : ""}</dd></div>`
+          : ""
+      }
       ${showActive ? `<div><dt>${esc(t("cl.sample_exits"))}</dt><dd>${active.map((u) => exitNameHtml(u.name, u.scope)).join("")}</dd></div>` : ""}
     </dl>`
         : ""
@@ -331,7 +345,8 @@ function clientStatsHtml(c) {
 
 function bindClientSpeed(pk) {
   const output = $("#c-speed-data"),
-    windowLabel = $("#c-speed-window");
+    windowLabel = $("#c-speed-window"),
+    note = $("#c-speed-note");
   const buttons = $$("#c-speed-period button");
   let period = "hours",
     history = null,
@@ -342,23 +357,23 @@ function bindClientSpeed(pk) {
     const points = hourly
       ? history.hours.points
       : history.days.map(([day, ...rates]) => [Date.parse(day) / 1000, ...rates]).reverse();
-    const end = hourly ? history.hours.end : Math.max(Math.floor(S.now / step) * step, points.at(-1)?.[0] ?? 0);
+    const end = hourly ? history.hours.end : Math.floor(history.hours.end / step) * step;
     const start = hourly ? history.hours.start : end - 13 * step;
     const date = { day: "numeric", month: "short" },
       time = { hour: "2-digit", minute: "2-digit" };
     const tick = dateFmt(hourly ? time : date);
     const dateTime = dateFmt({ ...date, ...time });
+    note.hidden = points.length > 0;
     drawSpeedChart(output, {
       start,
       end,
-      points,
+      ...speedPlotSeries(points, start, end, step),
       maxGap: step,
       minScale: 12500,
       ticks: [start, end - Math.floor((end - start) / step / 2) * step, end],
       formatTick: (ts) => tick.format(new Date(ts * 1000)),
       formatPoint: (ts) => dateTime.formatRange(new Date(ts * 1000), new Date((ts + step) * 1000)),
-      label: windowLabel.textContent,
-      empty: "speed.no_peaks"
+      label: windowLabel.textContent
     });
   };
   const load = async () => {
@@ -374,13 +389,14 @@ function bindClientSpeed(pk) {
       if (output.isConnected) render();
     } catch (e) {
       if (output.isConnected && !(e instanceof AuthError))
-        output.innerHTML = `<p class="err" role="status">${esc(e.message)}</p>`;
+        output.innerHTML = `<div class="speed-empty err" role="status">${esc(e.message)}</div>`;
     } finally {
       loading = false;
     }
   };
   for (const button of buttons)
     button.onclick = () => {
+      if (button.dataset.period === period && (history || loading)) return;
       period = button.dataset.period;
       for (const other of buttons) other.setAttribute("aria-pressed", other === button);
       windowLabel.textContent = t(period === "hours" ? "speed.last_hours" : "speed.last_days");
@@ -452,10 +468,7 @@ bind.clients = () => {
 
 function goTab(name) {
   if (!leaveOk()) return;
-  if (tab === "server" && name !== "server") {
-    SRV = null;
-    srvDraft = null;
-  }
+  if (tab === "server" && name !== "server") resetServerView();
   tab = name;
   history.replaceState(null, "", "#" + tab);
   render();
@@ -577,6 +590,13 @@ function drawQr(img) {
   const style = getComputedStyle(box);
   const pad = parseFloat(style.paddingLeft),
     border = 2 * parseFloat(style.borderLeftWidth);
+  const layout = box.closest(".client-connect");
+  if (layout && layout.clientWidth) {
+    const column = Math.min(400, Math.floor(layout.clientWidth * 0.67));
+    const minimumWidth = Math.ceil((size * QR_MIN_MODULE_PX) / dpr) + 2 * pad + border;
+    layout.style.setProperty("--connect-qr-width", `${column}px`);
+    layout.classList.toggle("connect-split", layout.clientWidth >= 540 && column >= minimumWidth);
+  }
   const room = box.parentElement.clientWidth - border;
   const fitPx = Math.floor((Math.min(QR_TARGET_CSS_PX, room - 2 * pad) * dpr) / size);
   const modulePx = Math.max(QR_MIN_MODULE_PX, fitPx);
@@ -632,6 +652,66 @@ async function copyText(text) {
   toast(t("toast.copied"));
 }
 
+async function openClientExitMove(pk, trigger) {
+  const path = "client-exit-move/" + encodeURIComponent(pk);
+  trigger.disabled = true;
+  try {
+    const { current, pending, exits } = await api("GET", path);
+    if (!trigger.isConnected || !trigger.getClientRects().length || $("#modal2").open) return;
+    const targets = exits.filter((u) => u.id !== pending && (pending || u.id !== current?.id));
+    if (!targets.length) {
+      toast(t(pending ? "cl.move_exit_queued" : "cl.move_exit_no_targets"));
+      return;
+    }
+    const exitLabel = (u) => {
+      const duplicate = [...exits, current].some((other) => other && other.id !== u.id && other.name === u.name);
+      return duplicate ? `${u.name} · ${u.owner || u.id}` : u.name;
+    };
+    const currentLabel = current ? exitLabel(current) : t("cl.move_exit_unassigned");
+    openModal2(
+      t("cl.move_exit"),
+      `<p class="small muted">${esc(t("cl.move_exit_current"))} <bdi><strong>${esc(currentLabel)}</strong></bdi></p>
+      <label class="field"><span>${esc(t("cl.move_exit_destination"))}</span>
+        <select id="c-move-destination" data-field="exit">
+          <option value="" disabled selected>${esc(t("cl.move_exit_pick"))}</option>
+          ${targets.map((u) => `<option value="${esc(u.id)}">${esc(exitLabel(u))}</option>`).join("")}
+        </select>
+        <span class="hint">${esc(t("cl.move_exit_hint"))}</span>
+      </label>`,
+      `<button class="btn" data-close>${esc(t("btn.cancel"))}</button>
+      <button class="btn primary" id="c-move-confirm" disabled>${esc(t("cl.move_exit_apply"))}</button>`
+    );
+    const dialog = $("#modal2");
+    dialog.addEventListener(
+      "close",
+      () => {
+        if (!dialog.open && trigger.isConnected) trigger.focus({ preventScroll: true });
+      },
+      { once: true }
+    );
+    const select = $("#c-move-destination", dialog);
+    const confirm = $("#c-move-confirm", dialog);
+    select.onchange = () => (confirm.disabled = !select.value);
+    confirm.onclick = async () => {
+      select.disabled = confirm.disabled = true;
+      try {
+        const { queued } = await api("POST", path, { exit: select.value });
+        if (dialog.open && confirm.isConnected) closeModal2();
+        if (queued) toast(t("cl.move_exit_queued"));
+        refresh();
+      } catch (e) {
+        if (!(e instanceof AuthError)) toast(e.message, true);
+        select.disabled = confirm.disabled = false;
+        if (dialog.open && confirm.isConnected) markField(e, dialog);
+      }
+    };
+  } catch (e) {
+    if (!(e instanceof AuthError)) toast(e.message, true);
+  } finally {
+    trigger.disabled = false;
+  }
+}
+
 function editClient(pk, section = null) {
   const c = S.clients.find((x) => x.public_key === pk);
   if (!c) return;
@@ -642,27 +722,36 @@ function editClient(pk, section = null) {
     rules: c.policy.rules_mode === "custom" ? structuredClone(c.policy.rules) : copyRules(S.routing.rules)
   };
   const group = groupAdmin();
+  const canMoveExit = !group && c.enabled && c.balanced && !c.fixed_exit_assigned;
   let view = section || (c.has_config ? "connect" : group ? "manage" : "route");
   const L = c.limits || {};
   const heldByGroup = !c.enabled && L.auto_off === "group_exit";
   const fixed = c.fixed_exit || (c.fixed_exit_assigned ? "_" : "");
   const fixedFallback = c.fixed_fallback || (fixed ? "block" : "auto");
-  const exits = S.upstreams.filter((u) => (c.fixed_choices || []).includes(u.id));
+  const choices = new Set(c.fixed_choices || []);
+  const ownExits = S.upstreams.filter((u) => choices.has(u.id));
+  const grantedExits = (S.shared_exits || []).filter((u) => choices.has(u.id));
+  const exitOptions = (list) =>
+    list
+      .map((u) => `<option value="${esc(u.id)}" ${u.id === fixed ? "selected" : ""}>${esc(u.name)}</option>`)
+      .join("");
+  const exitGroup = (list, title) =>
+    list.length ? `<optgroup label="${esc(t(title))}">${exitOptions(list)}</optgroup>` : "";
   const fixedField =
-    fixed || exits.length
-      ? `<label class="field"><span>${esc(t("pool.fixed"))}</span>
+    fixed || choices.size
+      ? `<div class="client-fixed-fields"><label class="field"><span>${esc(t("pool.fixed"))}</span>
     <select id="c-fixed" data-field="fixed_exit"><option value="">${esc(t("pool.fixed_auto"))}</option>
-      ${fixed && !exits.some((u) => u.id === fixed) ? `<option value="${esc(fixed)}" selected>${esc(t("pool.fixed_unavailable"))}</option>` : ""}
-      ${exits.map((u) => `<option value="${esc(u.id)}" ${u.id === fixed ? "selected" : ""}>${esc(u.name)}</option>`).join("")}</select>
-    <span class="hint">${esc(t("pool.fixed_hint"))}</span></label>
+      ${fixed && !choices.has(fixed) ? `<option value="${esc(fixed)}" selected>${esc(t("pool.fixed_unavailable"))}</option>` : ""}
+      ${group ? exitGroup(ownExits, "quality.own_exits") + exitGroup(grantedExits, "sharing.received") : exitOptions(ownExits)}</select>
+    ${c.fixed_access_revoked ? `<span class="hint" id="c-fixed-revoked">${esc(t("sharing.fixed_revoked"))}</span>` : ""}</label>
     <label class="field" id="c-fixed-fallback-field" ${fixed ? "" : "hidden"}>
-      <span>${esc(t("pool.fixed_failover"))}</span>
-      <select id="c-fixed-fallback" data-field="fixed_fallback">
+      <span>${esc(t("sharing.fallback_label"))}</span>
+      <select id="c-fixed-fallback" data-field="fixed_fallback" aria-describedby="c-fixed-explanation">
         <option value="auto" ${fixedFallback === "auto" ? "selected" : ""}>${esc(t("pool.fixed_failover_auto"))}</option>
         <option value="block" ${fixedFallback === "block" ? "selected" : ""}>${esc(t("pool.fixed_failover_block"))}</option>
       </select>
-      <span class="hint">${esc(t("pool.fixed_failover_hint"))}</span>
-    </label>`
+      <span class="hint" id="c-fixed-explanation">${esc(t("sharing.fallback_" + fixedFallback))}</span>
+    </label></div>`
       : "";
   const rateField = (key, id) => {
     const cap = c.default_rates?.[key];
@@ -697,6 +786,7 @@ function editClient(pk, section = null) {
         <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(S.routing.default) }) })}</select>
         <span class="hint">${esc(t("cl.default_exit_hint"))}</span>
       </label>
+      ${canMoveExit ? `<div class="actions field"><button type="button" class="btn sm" id="c-move-exit">${esc(t("cl.move_exit"))}</button></div>` : ""}
       <div class="field"><span>${esc(t("cl.rules"))}</span>
         <div class="seg" id="c-mode"><button type="button" data-v="inherit">${esc(t("cl.rules_global"))}</button><button type="button" data-v="custom">${esc(t("cl.rules_own"))}</button></div>
       </div>
@@ -715,7 +805,7 @@ function editClient(pk, section = null) {
           <span class="hint">${esc(t("cl.expires_hint"))}</span></label>
         <div class="field"><span>${esc(t("cl.quota"))}</span>
           <div class="input-btn"><input type="number" id="c-quota" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${L.quota ? +(L.quota / 1024 ** 3).toFixed(3) : ""}">
-            <select id="c-period" style="width:auto"><option value="month" ${L.period !== "total" ? "selected" : ""}>${esc(t("cl.per_month"))}</option><option value="total" ${L.period === "total" ? "selected" : ""}>${esc(t("cl.in_total"))}</option></select></div>
+            <select id="c-period"><option value="month" ${L.period !== "total" ? "selected" : ""}>${esc(t("cl.per_month"))}</option><option value="total" ${L.period === "total" ? "selected" : ""}>${esc(t("cl.in_total"))}</option></select></div>
           <span class="hint">${esc(t("cl.quota_hint", { time: monthResetLocal() }))}</span></div>
       </div>
       <div class="row2">
@@ -730,16 +820,30 @@ function editClient(pk, section = null) {
     </div>
   `, // «Удалить клиента» — внизу окна слева, как «Удалить правило» в окне правила (владелец, 2026-11-20); на узком
     // телефоне подпись переносится внутри кнопки, кнопки остаются в одной строке
-    `<button class="btn danger left" id="c-delete">${esc(t("cl.delete"))}</button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`
+    `<button class="btn danger left" id="c-delete" data-icon="delete" aria-label="${esc(t("cl.delete"))}">
+      <span class="client-delete-full">${esc(t("cl.delete"))}</span><span class="client-delete-short">${esc(t("btn.delete"))}</span>
+    </button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`
   );
+
+  const clientTabs = $("#c-view");
+  const modalBody = clientTabs.closest(".modal-body");
+  modalBody.before(clientTabs);
+  const moveExit = $("#c-move-exit");
+  if (moveExit) moveExit.onclick = () => openClientExitMove(pk, moveExit);
 
   const pin = $("#c-fixed");
   const fallback = $("#c-fixed-fallback");
-  if (pin)
+  if (pin) {
+    fallback.onchange = () => {
+      $("#c-fixed-explanation").textContent = t("sharing.fallback_" + fallback.value);
+    };
     pin.onchange = () => {
       $("#c-fixed-fallback-field").hidden = !pin.value;
       fallback.value = pin.value === fixed ? fixedFallback : "auto";
+      if ($("#c-fixed-revoked")) $("#c-fixed-revoked").hidden = pin.value !== fixed;
+      fallback.onchange();
     };
+  }
   const hostSel = $("#c-host");
   if (hostSel)
     hostSel.onchange = async () => {
@@ -756,14 +860,7 @@ function editClient(pk, section = null) {
       }
       hostSel.disabled = false;
     };
-  const loadCps = async () => {
-    const box = $("#c-cps-box");
-    let info;
-    try {
-      info = await api("GET", "cps");
-    } catch {
-      return;
-    }
+  const drawCps = (box, info) => {
     const cur = c.cps ? c.cps.preset : "server";
     // шаблон сервера — это и есть пункт «по умолчанию»: отдельно его не показываем
     // (кроме клиента, за которым он закреплён раньше, чтобы его выбор было видно)
@@ -777,8 +874,8 @@ function editClient(pk, section = null) {
           <option value="custom" ${cur === "custom" ? "selected" : ""}>${esc(t("cps.custom"))}</option></select>
         <span class="hint">${esc(t("cl.cps_hint"))}</span></label>
       <div id="c-cps-custom" hidden></div>`;
-    const sel = $("#c-cps"),
-      custom = $("#c-cps-custom");
+    const sel = $("#c-cps", box),
+      custom = $("#c-cps-custom", box);
     const save = async (body) => {
       sel.disabled = true;
       try {
@@ -823,6 +920,7 @@ function editClient(pk, section = null) {
     };
   };
   let connectRequest = 0;
+  let cpsRequest;
   const loadConnect = async () => {
     const box = $("#c-conn");
     if (!c.has_config) {
@@ -832,27 +930,42 @@ function editClient(pk, section = null) {
     const id = ++connectRequest;
     const host = $("#c-config-host")?.value;
     const path = `users/${encodeURIComponent(pk)}/config`;
-    box.innerHTML = `<p class="muted">${esc(t("probe.checking"))}</p>`;
+    const loading = `<p class="client-connect-loading muted" role="status">${esc(t("probe.checking"))}</p>`;
+    if (!$(".client-connect-loading", box)) {
+      if ($(".client-connect", box)) box.insertAdjacentHTML("beforeend", loading);
+      else box.innerHTML = loading;
+    }
+    box.setAttribute("aria-busy", "true");
     try {
-      const cfg = host ? await api("POST", path, { host }) : await api("GET", path);
+      const [config, cps] = await Promise.allSettled([
+        host ? api("POST", path, { host }, STATE_TIMEOUT_MS) : api("GET", path, undefined, STATE_TIMEOUT_MS),
+        cpsRequest
+      ]);
       if (id !== connectRequest || !box.isConnected) return;
+      const cpsBox = $("#c-cps-box");
+      if (cps.status === "fulfilled" && cps.value && !cpsBox.firstElementChild) drawCps(cpsBox, cps.value);
+      if (config.status === "rejected") throw config.reason;
+      const cfg = config.value;
       box.innerHTML = `
         ${cfg.warn_host ? `<div class="notice warn">${esc(t("cl.warn_host"))}</div>` : ""}
-        <div class="connect">
-          <div class="qr-box">${qrImage(cfg.conf)}</div>
-          <div class="connect-actions">
-            <p class="small muted" style="margin-top:0">${esc(t("cl.qr_hint"))}</p>
-            <button class="btn" id="c-dl">${esc(t("cl.download"))}</button>
-            <button class="btn" id="c-link">${esc(t("cl.copy_link"))}</button>
-            <button class="btn ghost" id="c-copy">${esc(t("cl.copy_conf"))}</button>
-            <details class="small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
+        <div class="client-connect">
+          <div class="connect-transfer">
+            <button type="button" class="btn primary" id="c-dl" data-icon="download">${esc(t("cl.download"))}</button>
+            <button type="button" class="btn" id="c-link" data-icon="link">${esc(t("cl.copy_link"))}</button>
           </div>
+          <div class="connect-qr"><div class="qr-box">${qrImage(cfg.conf)}</div></div>
+          <p class="connect-hint small muted">${esc(t("cl.qr_hint"))}</p>
+          <button type="button" class="btn sm connect-copy" id="c-copy" data-icon="copy">${esc(t("cl.copy_conf"))}</button>
+          <details class="connect-config small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
         </div>`;
       $("#c-dl").onclick = () => download(cfg.filename, cfg.conf);
       $("#c-link").onclick = () => copyText(cfg.link);
       $("#c-copy").onclick = () => copyText(cfg.conf);
     } catch (e) {
-      if (id === connectRequest) box.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+      if (id === connectRequest && box.isConnected && !(e instanceof AuthError))
+        box.innerHTML = `<p class="err">${esc(e.message)}</p>`;
+    } finally {
+      if (id === connectRequest) box.removeAttribute("aria-busy");
     }
   };
   if ($("#c-config-host")) $("#c-config-host").onchange = loadConnect;
@@ -860,11 +973,10 @@ function editClient(pk, section = null) {
   const showView = () => {
     $$("#c-view button").forEach((b) => b.setAttribute("aria-pressed", b.dataset.v === view));
     $$(".c-pane").forEach((el) => (el.hidden = el.id !== "c-pane-" + view));
-    $("#c-save").hidden = view === "connect" || view === "stats";
-    $("#c-delete").hidden = view === "stats";
+    modalBody.scrollTop = 0;
     if (view === "connect" && !$("#c-pane-connect").dataset.loaded) {
       $("#c-pane-connect").dataset.loaded = 1;
-      if (c.has_config) loadCps();
+      if (c.has_config) cpsRequest = api("GET", "cps", undefined, STATE_TIMEOUT_MS);
       loadConnect();
     }
     if (view === "stats") loadSpeed();
@@ -872,6 +984,7 @@ function editClient(pk, section = null) {
   $$("#c-view button").forEach(
     (b) =>
       (b.onclick = () => {
+        if (view === b.dataset.v) return;
         view = b.dataset.v;
         showView();
       })
@@ -979,7 +1092,12 @@ function editClient(pk, section = null) {
   showView();
 
   $("#c-save").onclick = async () => {
-    if (badNumber(["c-quota", "c-rd", "c-ru"])) return;
+    const numberFields = ["c-quota", "c-rd", "c-ru"];
+    if (view !== "manage" && numberFields.some((id) => $("#" + id).validity.badInput)) {
+      view = "manage";
+      showView();
+    }
+    if (badNumber(numberFields)) return;
     try {
       const exp = $("#c-exp").value ? Math.floor(new Date($("#c-exp").value + "T23:59:59").getTime() / 1000) : null;
       const q = $("#c-quota").value.trim();
@@ -1034,8 +1152,10 @@ function editClient(pk, section = null) {
       toast(t("toast.saved_applying"));
       refresh();
     } catch (e) {
-      if (["rate_down", "rate_up"].includes(e.field)) {
-        view = "manage";
+      const field = $$("#modal .c-pane [data-field]").find((el) => el.dataset.field.split(" ").includes(e.field));
+      const pane = field?.closest(".c-pane");
+      if (pane?.hidden) {
+        view = pane.id.slice("c-pane-".length);
         showView();
       }
       toast(e.message, true);
@@ -1086,7 +1206,7 @@ function clientLinks(c, web, invites) {
   const row = (title, hint, url, id) => `<div class="manage-row">
       <div style="min-width:0"><b>${esc(title)}</b><div class="small muted">${esc(hint)}</div>
         ${url ? `<div class="mono small share-url" dir="ltr">${esc(url)}</div>` : ""}</div>
-      ${url ? `<div class="actions" style="flex:none"><button class="btn sm" id="${id}">${esc(t("btn.copy"))}</button></div>` : ""}
+      ${url ? `<div class="actions" style="flex:none"><button class="btn sm" data-icon="link" id="${id}">${esc(t("btn.copy"))}</button></div>` : ""}
     </div>`;
   return `<div class="client-links">
     ${web ? row(t("cl.share"), t("cl.share_hint"), c.share_url, "c-share-copy") : ""}

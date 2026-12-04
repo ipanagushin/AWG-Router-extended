@@ -77,22 +77,14 @@ class DiagMixin:
                 if f"up:{u['id']}" != via and u.get("enabled", True)
                 and (self.health.get(u["id"]) or {}).get("healthy")]
 
-    def probe(self, out: str, *, owner: str | None = None) -> dict:
+    def probe(self, out: str) -> dict:
         """Проверка выхода: внешний IP, страна, задержка."""
         t = self.target
         if not t:
             raise system.SysError(self.target_error if isinstance(self.target_error, Msg)
                                   else Msg("sys.no_container"))
         st = self.store.snapshot()
-        iface = None
-        if owner:
-            u = Store.upstream(st, out[3:]) if out.startswith("up:") else None
-            r = self.rt.get(u["id"]) if u and u.get("owner") == owner and u.get("enabled", True) else None
-            if not r or r.num != u["num"]:
-                return {"ok": False, "error": Msg("probe.blocked")}
-            eff, iface = r.num, r.iface
-        else:
-            eff = self.resolve(out, st)
+        eff = self.resolve(out, st)
         if eff == "block":
             return {"ok": False, "error": Msg("probe.blocked")}
         mark = 0 if eff == "direct" else nftgen.mark_for(eff)
@@ -110,8 +102,7 @@ class DiagMixin:
             return {**res, "udp": False} if socks else res
         # имена разбираем в сети панели — в сети контейнера может не быть DNS
         hosts = [f"{h}={ip}" for h, ip in awgconf.resolve_many(PROBE_HOSTS, 4).items()]
-        p = t.ns(["python3", PROBE, str(mark), *(["--interface", iface] if iface else []),
-                  *(["--udp"] if socks else []), *hosts],
+        p = t.ns(["python3", PROBE, str(mark), *(["--udp"] if socks else []), *hosts],
                  check=False, timeout=35)
         try:
             res = json.loads(p.stdout)
@@ -140,7 +131,16 @@ class DiagMixin:
                          == "custom" else "tr.global_rules"))
         def out_of(r: dict) -> str:
             """Выход правила для клиента; с балансировкой (1.24.0) — шаг «балансировка в правиле: выход …»."""
-            out, _ = self.rule_out(st, r, pk, pol.get("own", False))
+            own = pol.get("own", False)
+            if r["outbound"] == "auto":
+                out, status = self.automatic_rule_out(st, r, pk, pol)
+                if status == "quota":
+                    steps.append(Msg("tr.rule_quota"))
+                else:
+                    steps.append(Msg("tr.auto_" + status, exit=(Store.upstream(st, out[3:]) or {}).get("name", out)
+                                     if out.startswith("up:") else Msg("out." + out)))
+                return out
+            out, _ = self.rule_out(st, r, pk, own, policy=pol)
             if r.get("balance"):
                 steps.append(Msg("tr.rule_balance" if pk else "tr.rule_balance_new",
                                  exit=(Store.upstream(st, out[3:]) or {}).get("name", out) if out.startswith("up:")

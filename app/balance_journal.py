@@ -237,7 +237,8 @@ class BalanceJournal:
         fields = ("utc", "batch", "decided_at", "scope", "status", "group", "client", "client_name", "from", "from_name", "from_owner",
                   "to", "to_name", "to_owner", "reason", "selection", "candidates", "threshold_pct", "source_load_pct",
                   "destination_load_pct", "source_projected_pct", "destination_projected_pct", "source_latency_ms",
-                  "destination_latency_ms", "latency_threshold_ms", "sustained_seconds", "active_on_source", "decision_from",
+                  "source_loss_pct", "destination_latency_ms", "latency_threshold_ms", "sustained_seconds",
+                  "active_on_source", "decision_from",
                   "own_candidates", "own_with_headroom", "error")
         out = io.StringIO(newline="")
         writer = csv.writer(out)

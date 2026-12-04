@@ -46,6 +46,9 @@ function fmtAge(sec) {
   if (sec < 86400) return rtf.format(-Math.floor(sec / 3600), "hour");
   return rtf.format(-Math.floor(sec / 86400), "day");
 }
+function fmtHandshakeAge(sec) {
+  return sec != null && sec < 60 ? t("quality.handshake_under_minute") : fmtAge(sec);
+}
 /** между датой и временем: в персидском — своя запятая, в китайском — пробел */
 function dtSep() {
   return LANG === "fa" ? "، " : LANG === "zh" ? " " : ", ";
@@ -241,6 +244,7 @@ function listName(id) {
   return l.kind === "country" ? countryName(l.source) : l.source || l.id;
 }
 function exitName(v) {
+  if (v === "auto") return t("rbal.auto");
   if (v === "direct") return t("out.direct");
   if (v === "block") return t("out.block");
   const u = typeof v === "string" && v.startsWith("up:") ? upstreamById(v.slice(3)) : null;
@@ -267,7 +271,7 @@ function ruleOutChip(r) {
       return u ? `<bdi>${esc(u.name)}</bdi>` : "";
     })
     .filter(Boolean);
-  return `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
+  return `<span class="line bal-chip" title="${esc(t("rbal.mode_selected"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
 }
 function exitNameHtml(name, scope) {
   if (!scope) return `<bdi>${esc(name)}</bdi>`;
@@ -280,6 +284,7 @@ function exitNameHtml(name, scope) {
     fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><title>${label}</title>${shape}</svg><bdi>${esc(name)}</bdi></span>`;
 }
 function outChip(v, extra = "") {
+  if (v === "auto") return `<span class="line bal-chip">${esc(t("rbal.auto"))}${extra}</span>`;
   if (v === "direct") return `<span class="line direct">${esc(t("out.direct"))}${extra}</span>`;
   if (v === "block") return `<span class="line block">${esc(t("out.block"))}${extra}</span>`;
   if (typeof v === "string" && v.startsWith("up:")) {
@@ -537,8 +542,10 @@ function showLogin() {
   $("#panel-preferences").open = false;
   pollOn = false;
   clearTimeout(pollTimer);
+  closeModal2();
   closeModal();
-  S = pendingS = routingDraft = SRV = srvDraft = null;
+  S = pendingS = routingDraft = null;
+  resetServerView();
   clientOnline = false;
   stateShown = ++stateSeq;
   Object.keys(probes).forEach((key) => {
@@ -672,11 +679,17 @@ async function refresh(auto = false) {
     // фоновый опрос шлёт отпечаток прошлого ответа: ничего не изменилось — сервер отвечает коротко, и
     // вкладка не перерисовывается (обновляются только время, процессор и память в шапке)
     const tagged = auto && S && S.tag;
-    const dayStart = new Date();
+    const now = new Date();
+    const dayStart = new Date(now);
     dayStart.setHours(0, 0, 0, 0);
+    const monthStart = new Date(now.getFullYear(), now.getMonth(), 1);
+    const hourStart = Math.floor(now.getTime() / 1000) - 60 * now.getMinutes() - now.getSeconds();
     const headers = {
       "X-AWGR-Day-Start": String(dayStart.getTime() / 1000),
+      "X-AWGR-Month-Start": String(monthStart.getTime() / 1000),
+      "X-AWGR-Hour-Start": String(hourStart),
       "X-Speeds": tab === "clients" ? "1" : "0",
+      "X-Speed-Window": tab === "overview" ? String(overviewSpeedMinutes) : "15",
       ...(tagged ? { "X-State-Tag": S.tag } : {})
     };
     const data = await api("GET", "state", undefined, STATE_TIMEOUT_MS, headers);
@@ -734,6 +747,7 @@ async function refresh(auto = false) {
     if (tab === "overview" && !anyModal()) {
       fillSpeedChart();
       fillGroupExitTimers();
+      fillQualityTimeline();
     }
     return;
   }
@@ -757,10 +771,10 @@ async function refresh(auto = false) {
   // при фоновом опросе не трогаем вкладки с формами и результатами проверок
   const securityWarningChanged =
     tab === "security" && groupAdmin() && JSON.stringify(previousExitWarning) !== JSON.stringify(S.group_exit_warning);
-  if (auto && !securityWarningChanged && !["overview", "clients", "exits", "pool", "accounts"].includes(tab)) return;
+  if (auto && !securityWarningChanged && !["overview", "clients", "exits", "accounts"].includes(tab)) return;
   if (auto && anyModal()) return;
   if (auto && tab === "accounts" && JSON.stringify(previousAccounts) === JSON.stringify(S.accounts)) return;
-  // не перерисовываем, пока человек печатает в поиске или выбирает сортировку
+  // не перерисовываем, пока человек работает с полем ввода
   const a = document.activeElement;
   if (
     auto &&
@@ -770,10 +784,10 @@ async function refresh(auto = false) {
     Date.now() - lastTyping < 15000
   )
     return;
-  const focusId = auto && ["accounts", "overview"].includes(tab) && $("#main").contains(a) ? a.id : "";
+  const focusId = auto && ["accounts", "overview", "clients"].includes(tab) && $("#main").contains(a) ? a.id : "";
   const t0 = performance.now();
   render();
-  if (focusId) document.getElementById(focusId)?.focus();
+  if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
   renderCost = performance.now() - t0;
 }
 
@@ -849,10 +863,7 @@ tabsBar.addEventListener("click", (e) => {
   if (tabsExtra.contains(b) && tabsMore.offsetWidth) tabsMore.focus();
   if (tab === "routing") routingDraft = null;
   tab = b.dataset.tab;
-  if (tab === "server") {
-    SRV = null;
-    srvDraft = null;
-  }
+  if (tab === "server") resetServerView();
   history.replaceState(null, "", "#" + tab);
   render();
   window.scrollTo(0, 0);
@@ -984,29 +995,27 @@ function render(force = false) {
   const views = new Map([
     ["overview", viewOverview],
     ["clients", viewClients],
-    ["exits", viewExits],
-    ["pool", viewPool],
+    ["exits", viewExitPool],
     ["accounts", viewAccounts],
     ["routing", viewRouting],
     ["server", viewServer],
     ["system", viewSystem],
     ["security", viewSecurity]
   ]);
+  if (tab === "pool") {
+    tab = "exits";
+    history.replaceState(null, "", "#exits");
+  }
   if (!views.has(tab)) tab = "overview";
   if (groupAdmin()) {
     for (const name of views.keys())
-      if (!["overview", "clients", "exits", "pool", "security"].includes(name)) views.delete(name);
+      if (!["overview", "clients", "exits", "security"].includes(name)) views.delete(name);
     if (!views.has(tab)) {
       tab = "clients";
       history.replaceState(null, "", "#clients");
     }
   } else {
     views.delete("security");
-    views.delete("pool");
-    if (tab === "pool") {
-      tab = "exits";
-      history.replaceState(null, "", "#exits");
-    }
     if (tab === "security") {
       tab = "system";
       history.replaceState(null, "", "#system");
@@ -1022,14 +1031,18 @@ function render(force = false) {
   // поиск печатают, пока идёт опрос: перерисовка не должна уводить курсор из поля
   const keepCaret = sEl && document.activeElement === sEl ? [sEl.selectionStart, sEl.selectionEnd] : null;
   const html = banners() + views.get(tab)();
+  const main = $("#main");
+  const top = main.dataset.tab === tab ? window.scrollY : null;
   if (!force && tab === "clients" && patchClients(html)) {
     fillSpeeds();
+    if (top !== null && top !== window.scrollY) window.scrollTo({ top, behavior: "instant" });
     return;
   }
   if (tab === "clients" && clientParts) clientParts.banner = html.slice(0, html.length - clientParts.html.length);
   clientsShown = tab === "clients" ? clientParts : null;
   const speedChart = tab === "overview" && $("#client-speed-chart");
-  $("#main").innerHTML = html;
+  if (tab !== "overview" || !patchQualityOverview(main, html)) main.innerHTML = html;
+  main.dataset.tab = tab;
   if (speedChart) $("#client-speed-chart").replaceWith(speedChart);
   watchRules($("#main"));
   const bindTab = new Map(Object.entries(bind)).get(tab);
@@ -1050,6 +1063,7 @@ function render(force = false) {
     }
   }
   $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  if (top !== null && top !== window.scrollY) window.scrollTo({ top, behavior: "instant" });
 }
 
 function banners() {
@@ -1058,7 +1072,7 @@ function banners() {
   if (updatingTo)
     h += `<div class="banner info"><b>${esc(updatingTo === CLI_UPDATE ? t("sy.updating_cli") : t("sy.updating", { version: updatingTo }))}</b> <span id="upd-line" class="small">${esc(updLine || t("sy.updating_wait"))}</span></div>`;
   if (S.demo)
-    h += `<div class="banner info"><b>${esc(t("banner.demo_title"))}</b> ${th("banner.demo", { flag: code("DRY_RUN=1") })}</div>`;
+    h += `<div class="banner demo-banner"><b>${esc(t("banner.demo_title"))}</b> <span>${esc(t("banner.demo"))}</span></div>`;
   if (!S.target)
     h += `<div class="banner bad"><b>${esc(t("banner.no_target_title"))}</b> ${esc(tm(S.target_error))}<br><span class="small">${th("banner.no_target_hint", { a: code("pid: host"), b: code("privileged: true") })}</span></div>`;
   if (groupAdmin()) {
@@ -1068,7 +1082,7 @@ function banners() {
       const detail = warning.suspended
         ? t("group_exit.resume")
         : t("group_exit.deadline", { date: fmtDeadline(warning.deadline) });
-      h += `<div class="banner ${warning.suspended ? "bad" : "warn"} group-exit-banner">
+      h += `<div class="banner ${warning.suspended ? "bad" : warning.early ? "" : "warn"} group-exit-banner">
         <div><b>${esc(t(title))}</b><div>${esc(detail)}</div></div>
         ${tab === "exits" ? "" : `<button type="button" class="btn sm" data-goto="exits">${esc(t("tab.exits"))}</button>`}
       </div>`;
@@ -1146,9 +1160,7 @@ async function runProbe(k, after) {
   after();
   let result;
   try {
-    result = groupAdmin()
-      ? await api("POST", `upstreams/${encodeURIComponent(k.slice(3))}/probe`)
-      : await api("POST", "probe", { outbound: k });
+    result = await api("POST", "probe", { outbound: k });
   } catch (e) {
     result = { ok: false, error: e.message };
   }
@@ -1158,27 +1170,30 @@ async function runProbe(k, after) {
 }
 
 /* ================================================================ модалка */
-function openModal(title, body, foot, tag) {
-  const m = $("#modal");
+let modalPagePosition = null;
+
+function openDialog(m, title, body, foot, tag) {
+  if (!modalPagePosition && !anyModal())
+    modalPagePosition = { tab, top: window.scrollY, left: window.scrollX, opener: document.activeElement };
   // tag — короткая метка рядом с заголовком (интерфейс выхода awgrN)
   const tg = tag ? ` <span class="tag mono" dir="ltr">${esc(tag)}</span>` : "";
-  $("#modal-body").innerHTML =
-    `<div class="modal-head"><h2><bdi>${esc(title)}</bdi>${tg}</h2><button class="icon-btn" data-close aria-label="${esc(t("btn.close"))}">✕</button></div>
-    <div class="modal-body">${body}</div><div class="modal-foot">${foot}</div>`;
-  $$("[data-close]", m).forEach((b) => (b.onclick = closeModal));
+  const titleId = `${m.id}-title`;
+  m.setAttribute("aria-labelledby", titleId);
+  $(`#${m.id}-body`, m).innerHTML =
+    `<div class="modal-head"><h2 id="${titleId}"><bdi>${esc(title)}</bdi>${tg}</h2><button class="icon-btn" data-close aria-label="${esc(t("btn.close"))}">✕</button></div>
+    <div class="modal-body">${body}</div>${foot ? `<div class="modal-foot">${foot}</div>` : ""}`;
+  $$("[data-close]", m).forEach((b) => (b.onclick = () => m.close()));
   m.showModal();
+}
+function openModal(title, body, foot, tag) {
+  openDialog($("#modal"), title, body, foot, tag);
 }
 function closeModal() {
   $("#modal").close();
 }
 /* Окно над окном (1.23.0): окно правила — и на «Маршрутизации», и в окне клиента; у него свой dialog */
 function openModal2(title, body, foot) {
-  const m = $("#modal2");
-  $("#modal2-body").innerHTML =
-    `<div class="modal-head"><h2><bdi>${esc(title)}</bdi></h2><button class="icon-btn" data-close aria-label="${esc(t("btn.close"))}">✕</button></div>
-    <div class="modal-body">${body}</div><div class="modal-foot">${foot}</div>`;
-  $$("[data-close]", m).forEach((b) => (b.onclick = closeModal2));
-  m.showModal();
+  openDialog($("#modal2"), title, body, foot);
 }
 function closeModal2() {
   $("#modal2").close();
@@ -1188,30 +1203,30 @@ const anyModal = () => $("#modal").open || $("#modal2").open;
 // по нему, и введённое пропадало
 let downOnBackdrop = false;
 for (const id of ["modal", "modal2"]) {
-  $("#" + id).addEventListener("pointerdown", (e) => {
-    downOnBackdrop = e.target.id === id;
+  const dialog = document.getElementById(id);
+  dialog.addEventListener("pointerdown", (e) => {
+    downOnBackdrop = e.target === dialog;
   });
-  $("#" + id).addEventListener("click", (e) => {
-    if (e.target.id === id && downOnBackdrop) $("#" + id).close();
+  dialog.addEventListener("click", (e) => {
+    if (e.target === dialog && downOnBackdrop) dialog.close();
+  });
+  dialog.addEventListener("close", () => {
+    const active = $("#modal2[open]") || $("#modal[open]");
+    (active || document.body).append($("#toasts"));
+    if (active) return;
+    const position = modalPagePosition;
+    modalPagePosition = null;
+    if (pendingS) {
+      S = pendingS;
+      pendingS = null;
+    }
+    if (id === "modal2" || tab !== "routing") render();
+    if (!S || position?.tab !== tab) return;
+    if (document.activeElement === document.body) {
+      const { opener } = position;
+      const target = opener?.isConnected ? opener : opener?.id && document.getElementById(opener.id);
+      if (target) target.focus({ preventScroll: true });
+    }
+    window.scrollTo({ top: position.top, left: position.left, behavior: "instant" });
   });
 }
-$("#modal2").addEventListener("close", () => {
-  document.body.append($("#toasts"));
-  if ($("#modal").open) {
-    $("#modal").append($("#toasts"));
-    return;
-  } // под ним окно клиента — оно на своём состоянии
-  if (pendingS) {
-    S = pendingS;
-    pendingS = null;
-  }
-  render();
-});
-$("#modal").addEventListener("close", () => {
-  document.body.append($("#toasts")); // сообщения, начатые в окне, досматриваются после него
-  if (pendingS) {
-    S = pendingS;
-    pendingS = null;
-  }
-  if (tab !== "routing") render();
-});
