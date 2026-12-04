@@ -244,6 +244,7 @@ function listName(id) {
   return l.kind === "country" ? countryName(l.source) : l.source || l.id;
 }
 function exitName(v) {
+  if (v === "auto") return t("rbal.auto");
   if (v === "direct") return t("out.direct");
   if (v === "block") return t("out.block");
   const u = typeof v === "string" && v.startsWith("up:") ? upstreamById(v.slice(3)) : null;
@@ -270,7 +271,7 @@ function ruleOutChip(r) {
       return u ? `<bdi>${esc(u.name)}</bdi>` : "";
     })
     .filter(Boolean);
-  return `<span class="line bal-chip" title="${esc(t("bal.option"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
+  return `<span class="line bal-chip" title="${esc(t("rbal.mode_selected"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
 }
 function exitNameHtml(name, scope) {
   if (!scope) return `<bdi>${esc(name)}</bdi>`;
@@ -283,6 +284,7 @@ function exitNameHtml(name, scope) {
     fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><title>${label}</title>${shape}</svg><bdi>${esc(name)}</bdi></span>`;
 }
 function outChip(v, extra = "") {
+  if (v === "auto") return `<span class="line bal-chip">${esc(t("rbal.auto"))}${extra}</span>`;
   if (v === "direct") return `<span class="line direct">${esc(t("out.direct"))}${extra}</span>`;
   if (v === "block") return `<span class="line block">${esc(t("out.block"))}${extra}</span>`;
   if (typeof v === "string" && v.startsWith("up:")) {

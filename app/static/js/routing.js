@@ -198,7 +198,11 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     <label class="field"><span>${esc(t("rw.name"))}</span><input type="text" id="rw-name" maxlength="80" value="${esc(r.comment || "")}" placeholder="${esc(t("re.comment_ph"))}"></label>
     <div class="field"><span>${esc(t("rw.lists"))}</span><div id="rw-lists"></div></div>
     <div id="rw-dns"></div>
-    <label class="field"><span>${esc(t("rw.exit"))}</span><select id="rw-out"><option value="balance" ${r.balance && r.balance.length ? "selected" : ""}>${esc(t("bal.option"))}</option>${outOptions(r.balance && r.balance.length ? "" : r.outbound)}</select></label>
+    <label class="field"><span>${esc(t("rw.exit"))}</span><select id="rw-out">
+      <option value="auto" ${r.outbound === "auto" ? "selected" : ""}>${esc(t("rbal.auto"))}</option>
+      <option value="balance" ${r.balance && r.balance.length ? "selected" : ""}>${esc(t("rbal.mode_selected"))}</option>
+      ${outOptions(r.balance && r.balance.length ? "" : r.outbound)}</select>
+      <span class="hint" id="rw-auto" ${r.outbound === "auto" ? "" : "hidden"}>${esc(t("rbal.auto_hint"))}</span></label>
     <div class="panel panel-pad bal-box rw-bal" id="rw-bal" ${r.balance && r.balance.length ? "" : "hidden"}>
       <p class="small muted" style="margin-top:0">${esc(t("rbal.hint"))}</p>
       <div class="field"><span>${esc(t("bal.exits"))}</span>${
@@ -314,6 +318,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
   };
   $("#rw-out", m).onchange = (e) => {
     $("#rw-bal", m).hidden = e.target.value !== "balance";
+    $("#rw-auto", m).hidden = e.target.value !== "auto";
   };
 
   const drawDns = (dom) => {
@@ -779,6 +784,7 @@ bind.routing = () => {
     try {
       const r = await api("POST", "trace", { client: $("#t-client").value, ip: $("#t-ip").value.trim() });
       out.innerHTML = `<div>${th("tr.result", { exit: effChip(r.effective, r.result) })}</div>
+        ${r.rule ? `<div class="small">${esc(t("tr.rule_name", { rule: r.rule }))}</div>` : ""}
         <ol>${r.steps.map((s) => `<li>${esc(tm(s))}</li>`).join("")}</ol>`;
     } catch (err) {
       out.innerHTML = `<p class="err">${esc(err.message)}</p>`;

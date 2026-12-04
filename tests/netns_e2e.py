@@ -25,11 +25,13 @@ from pyroute2 import IPRoute, NetNS, netns
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 from app import balance, config, nftgen, web  # noqa: E402
+from app.engine.diag import DiagMixin  # noqa: E402
 from app.engine.routes import RoutesMixin  # noqa: E402
 from app.store import DEFAULT_STATE, Store  # noqa: E402
 
-NS = ["cli", "amz", "inet", "up1"]
-TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "metadata": "169.254.169.254"}
+NS = ["cli", "amz", "inet", "up1", "up2"]
+TARGETS = {"foreign": "8.8.8.8", "russian": "77.88.55.242", "metadata": "169.254.169.254",
+           "exception": "155.212.173.99"}
 SERVER = r"""
 import socket,sys
 s=socket.socket(); s.setsockopt(socket.SOL_SOCKET,socket.SO_REUSEADDR,1); s.bind(("0.0.0.0",80)); s.listen(16)
@@ -62,6 +64,22 @@ with socket.create_connection((sys.argv[1], 8080), timeout=1, source_address=('1
             print('ok' if conn.recv(1) == b'x' else 'blocked', flush=True)
         except OSError:
             print('blocked', flush=True)
+"""
+UDP_SERVER = """
+import socket, sys
+with socket.socket(type=socket.SOCK_DGRAM) as sock:
+    sock.bind((sys.argv[1], 9987))
+    print("ready", flush=True)
+    while True:
+        _, peer = sock.recvfrom(1024)
+        sock.sendto(sys.argv[2].encode(), peer)
+"""
+UDP_CLIENT = """
+import socket, sys
+with socket.socket(type=socket.SOCK_DGRAM) as sock:
+    sock.settimeout(2)
+    sock.sendto(b"test", (sys.argv[1], 9987))
+    print(sock.recv(100).decode())
 """
 
 
@@ -97,9 +115,10 @@ def setup():
         netns.create(n)
     with IPRoute() as ip:
         # временные имена (в корневом пространстве eth0 уже есть), затем переименование
-        for a, b in (("c0", "awg0"), ("eth0", "i0"), ("awgr1", "u0")):
+        for a, b in (("c0", "awg0"), ("eth0", "i0"), ("awgr1", "u0"), ("awgr2", "u2")):
             ip.link("add", ifname="t_" + a, kind="veth", peer="t_" + b)
-        moves = {"c0": "cli", "awg0": "amz", "eth0": "amz", "i0": "inet", "awgr1": "amz", "u0": "up1"}
+        moves = {"c0": "cli", "awg0": "amz", "eth0": "amz", "i0": "inet",
+                 "awgr1": "amz", "u0": "up1", "awgr2": "amz", "u2": "up2"}
         for ifn, ns in moves.items():
             ip.link("set", index=ip.link_lookup(ifname="t_" + ifn)[0], net_ns_fd=ns)
     for ifn, ns in moves.items():
@@ -119,9 +138,10 @@ def setup():
     conf("cli", [("c0", "10.8.1.2", 24)], [dict(dst="0.0.0.0/0", gateway="10.8.1.1")])
     with NetNS("cli") as ip:  # второй клиент с тем же адресом, что у нас на выходном сервере
         ip.addr("add", index=ip.link_lookup(ifname="c0")[0], address="10.8.1.3", prefixlen=24)
-    conf("amz", [("awg0", "10.8.1.1", 24), ("eth0", "172.20.0.2", 24), ("awgr1", "169.254.200.1", 32)],
+    conf("amz", [("awg0", "10.8.1.1", 24), ("eth0", "172.20.0.2", 24),
+                 ("awgr1", "169.254.200.1", 32), ("awgr2", "169.254.200.2", 32)],
          [dict(dst="0.0.0.0/0", gateway="172.20.0.1")])
-    for ns, ifn in (("inet", "i0"), ("up1", "u0")):
+    for ns, ifn in (("inet", "i0"), ("up1", "u0"), ("up2", "u2")):
         addrs = [(ifn, "172.20.0.1", 24)] if ns == "inet" else [(ifn, None, 0)]
         conf(ns, addrs)
         with NetNS(ns) as ip:
@@ -138,6 +158,8 @@ def setup():
         with NetNS("amz") as ip2:
             mac = ip2.get_links(ip2.link_lookup(ifname="awgr1")[0])[0].get_attr("IFLA_ADDRESS")
         ip.neigh("add", dst="10.8.1.3", lladdr=mac, ifindex=u0, state=0x80)
+    with NetNS("up2") as ip:
+        ip.route("add", dst="169.254.200.2/32", oif=ip.link_lookup(ifname="u2")[0])
     sysctl("amz", "net.ipv4.ip_forward", 1)
     # как у Docker по умолчанию — строгая проверка источника; панель переключает на «loose»
     for k in ("all", "awgr1", "eth0", "awg0"):
@@ -146,7 +168,7 @@ def setup():
     nft("amz", "table ip amnezia {\n chain c_post {\n  type nat hook postrouting priority 100;\n"
                "  oifname \"eth0\" ip saddr 10.8.1.0/24 masquerade\n }\n}\n")
     procs = []
-    for ns, name in (("inet", "DIRECT"), ("up1", "UP1")):
+    for ns, name in (("inet", "DIRECT"), ("up1", "UP1"), ("up2", "UP2")):
         procs.append(subprocess.Popen(["nsenter", f"--net=/var/run/netns/{ns}", "--",
                                        sys.executable, "-c", SERVER, name]))
     time.sleep(0.5)
@@ -167,18 +189,24 @@ def panel_apply(global_policy, clients, upstream_alive=True, labels=False, balan
     ups = [{"num": 1, "snat": "10.8.1.3", "mtu": 1280}] if upstream_alive else []
     nft("amz", nftgen.generate("awg0", {"ru": ["77.88.0.0/18", "5.3.0.0/16"]}, ups,
                                global_policy, clients, balance, labels=labels))
+    exit_route(1, upstream_alive)
+
+
+def exit_route(num, upstream_alive=True):
+    iface = f"awgr{num}"
+    sysctl("amz", f"net.ipv4.conf.{iface}.rp_filter", 2)
     with NetNS("amz") as ip:
-        table = config.TABLE_BASE + 1
-        if not ip.get_rules(priority=config.RULE_PRIO_BASE + 1):
-            ip.rule("add", fwmark=nftgen.mark_for(1), table=table, priority=config.RULE_PRIO_BASE + 1)
+        table = config.TABLE_BASE + num
+        if not ip.get_rules(priority=config.RULE_PRIO_BASE + num):
+            ip.rule("add", fwmark=nftgen.mark_for(num), table=table, priority=config.RULE_PRIO_BASE + num)
         ip.route("replace", dst="0.0.0.0/0", type="unreachable", table=table, priority=4096)
-        idx = ip.link_lookup(ifname="awgr1")
+        idx = ip.link_lookup(ifname=iface)
         if idx:
             try:
                 ip.route("replace", dst="0.0.0.0/0", oif=idx[0], table=table)
             except Exception as e:  # интерфейс лежит — панель тоже игнорирует (check=False)
                 if upstream_alive:  # а когда выход жив, это ошибка самого теста: не прятать её
-                    raise RuntimeError(f"route to awgr1 in table {table}: {e!r}") from e
+                    raise RuntimeError(f"route to {iface} in table {table}: {e!r}") from e
 
 
 def acct():
@@ -299,6 +327,101 @@ def shared_exit_routes():
     return checks + [expect("автовыбор после отзыва использует публичный пул", "foreign", "UP1")]
 
 
+def automatic_rule_routes():
+    class Engine(RoutesMixin, DiagMixin):
+        pass
+
+    rt = Engine()
+    rt.balancer, rt.group_balancer = balance.Balancer(), balance.GroupBalancer()
+    rt._sniff_slots = {}
+    rt.over_quota = lambda _: False
+    rt.event = lambda *_: None
+    rt.traffic = SimpleNamespace(take_recent_rules=lambda: {})
+    rt.parsed = lambda u: SimpleNamespace(address=f"169.254.200.{u['num']}", mtu=1280, kind="awg")
+    rt.rt = {"u1": object(), "u2": object()}
+    rt.health = {uid: {"healthy": True, "state": "up"} for uid in rt.rt}
+    rt.clients = [{"public_key": "boris", "ip": "10.8.1.2"}]
+    rt.sni_state = None
+    ip = TARGETS["exception"]
+    prefixes = {"exception": [ip + "/32"], "ru": ["155.212.0.0/16", "77.88.0.0/18"]}
+    rt._cidrs = prefixes.get
+    rt.matcher = SimpleNamespace(contains=lambda lid, addr: prefixes[lid][0]
+                                 if addr == ip or lid == "ru" and addr == TARGETS["russian"] else None)
+    st = copy.deepcopy(DEFAULT_STATE)
+    rt.store = SimpleNamespace(snapshot=lambda: st)
+    st["upstreams"] = [{"id": uid, "name": uid.upper(), "num": n} for n, uid in enumerate(rt.rt, 1)]
+    st["routing"].update(default="direct", balance={"on": True, "skip": []}, rules=[
+        {"id": "r_auto", "lists": ["exception"], "outbound": "auto"},
+        {"id": "r_block", "lists": ["ru"], "outbound": "block"},
+    ])
+    exit_route(1)
+    exit_route(2)
+
+    def apply(scope, uid):
+        rt._manual_exit_moves = {"boris": (scope, uid)} if uid else {}
+        rt._balance(st)
+        nft("amz", rt.build_ruleset(SimpleNamespace(iface="awg0"), st))
+
+    def trace(status, effective):
+        result = rt.trace("boris", ip)
+        return (result["rule"], result["steps"][-1].key, result["effective"]) == ("r_auto", status, effective)
+
+    checks = []
+    with stream_peer("up1", UDP_SERVER, ip, "UP1") as udp1, stream_peer("up2", UDP_SERVER, ip, "UP2") as udp2:
+        assert stream_reply(udp1) == stream_reply(udp2) == b"ready"
+        for scope in ("default", "group"):
+            if scope == "group":
+                st["client_owners"] = {"boris": "boris"}
+                st["upstreams"][0].update(owner="anna", verified=True, shared_groups=["boris"],
+                                          pool_access={"scope": "owner", "clients": []})
+                st["upstreams"][1].update(owner="boris", verified=True)
+            apply(scope, "u1")
+            checks += [
+                check(f"{scope}: проверка правила и штатный маршрут совпадают",
+                      trace("tr.auto_assigned", 1) and rt.default_out(st, "boris") == "up:u1"),
+                expect(f"{scope}: исключение выше блокировки", "exception", "UP1"),
+                expect(f"{scope}: нижнее правило блокирует другой адрес", "russian", "FAIL"),
+                check(f"{scope}: UDP 9987 через UP1",
+                      sh("cli", sys.executable, "-c", UDP_CLIENT, ip, timeout=5).stdout.strip() == "UP1"),
+            ]
+            with stream_peer("up1", STREAM_SERVER) as server:
+                assert stream_reply(server) == b"ready"
+                with stream_peer("cli", STREAM_CLIENT, ip) as client:
+                    client.stdin.write(b"x")
+                    client.stdin.flush()
+                    checks.append(check(f"{scope}: открыта TCP-сессия через UP1", stream_reply(client) == b"ok"))
+                    apply(scope, "u2")
+                    client.stdin.write(b"x")
+                    client.stdin.flush()
+                    checks += [
+                        check(f"{scope}: TCP-сессия осталась на UP1", stream_reply(client) == b"ok"),
+                        expect(f"{scope}: новое TCP-соединение через UP2", "exception", "UP2"),
+                        check(f"{scope}: проверка маршрута показывает UP2", trace("tr.auto_assigned", 2)),
+                        check(f"{scope}: новый UDP 9987 через UP2",
+                              sh("cli", sys.executable, "-c", UDP_CLIENT, ip, timeout=5).stdout.strip() == "UP2"),
+                    ]
+    st["upstreams"][0]["shared_groups"].clear()
+    st["routing"]["balance"]["skip"] = ["u2"]
+    apply("group", None)
+    checks += [
+        check("группа: отзыв доступа и исключение оставляют штатный резерв", trace("tr.auto_fallback", "block")),
+        expect("группа: недоступные выходы не используются", "exception", "FAIL"),
+    ]
+    st["client_owners"].clear()
+    st["routing"]["balance"]["skip"] = ["u1", "u2"]
+    apply("default", None)
+    checks += [
+        check("общая балансировка: проверка маршрута показывает штатный резерв", trace("tr.auto_fallback", "direct")),
+        expect("общая балансировка: правило использует резерв", "exception", "DIRECT"),
+    ]
+    st["routing"]["balance"]["on"] = False
+    apply("default", None)
+    return checks + [
+        check("отключена балансировка: проверка маршрута объясняет блокировку", trace("tr.auto_disabled", "block")),
+        expect("отключена балансировка: правило блокирует", "exception", "FAIL"),
+    ]
+
+
 def main():
     results = panel_ipv4_only()
     procs = setup()
@@ -363,6 +486,7 @@ def main():
         panel_apply({"rules": [], "default": 1}, {})
         results += [expect("без правил: RU тоже через выход", "russian", "UP1")]
         results += shared_exit_routes()
+        results += automatic_rule_routes()
         # туннель исчез (упал amneziawg-go): маршрут по таблице → unreachable, утечки нет
         panel_apply(g, {})
         with NetNS("amz") as ip:

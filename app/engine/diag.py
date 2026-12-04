@@ -140,7 +140,16 @@ class DiagMixin:
                          == "custom" else "tr.global_rules"))
         def out_of(r: dict) -> str:
             """Выход правила для клиента; с балансировкой (1.24.0) — шаг «балансировка в правиле: выход …»."""
-            out, _ = self.rule_out(st, r, pk, pol.get("own", False))
+            own = pol.get("own", False)
+            if r["outbound"] == "auto":
+                out, status = self.automatic_rule_out(st, r, pk, pol)
+                if status == "quota":
+                    steps.append(Msg("tr.rule_quota"))
+                else:
+                    steps.append(Msg("tr.auto_" + status, exit=(Store.upstream(st, out[3:]) or {}).get("name", out)
+                                     if out.startswith("up:") else Msg("out." + out)))
+                return out
+            out, _ = self.rule_out(st, r, pk, own, policy=pol)
             if r.get("balance"):
                 steps.append(Msg("tr.rule_balance" if pk else "tr.rule_balance_new",
                                  exit=(Store.upstream(st, out[3:]) or {}).get("name", out) if out.startswith("up:")

@@ -153,7 +153,8 @@ def rules(st: dict, rules, self_dns: str | None = None) -> list[dict]:
         for lid in ls:
             if not Store.lst(st, lid):
                 bad(Msg("err.unknown_list", id=lid))
-        to = outbound(st, r.get("outbound"))
+        raw_out = r.get("outbound")
+        to = "auto" if raw_out == "auto" else outbound(st, raw_out)
         # списки доменов и списки сетей в одном правиле не смешиваются: домены sniproxy.py
         # проверяет раньше правил по адресам (по имени в начале соединения), выход — любой
         if len({Store.lst(st, lid)["kind"] == "domains" for lid in ls}) > 1:
@@ -168,7 +169,7 @@ def rules(st: dict, rules, self_dns: str | None = None) -> list[dict]:
         bal = r.get("balance")
         if bal not in (None, "", []):
             with field(f"rule_balance_{i}"):
-                if not isinstance(bal, list) or len(bal) > config.MAX_UPSTREAMS or \
+                if to == "auto" or not isinstance(bal, list) or len(bal) > config.MAX_UPSTREAMS or \
                         not all(isinstance(x, str) for x in bal):
                     bad("err.bad_value")
                 ids = [outbound(st, "up:" + x)[3:] for x in dict.fromkeys(bal)]
