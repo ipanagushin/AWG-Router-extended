@@ -4,14 +4,16 @@ English · [Русский](README.ru.md) · [中文](README.zh.md) · [فارس
 
 AWG Router Extended is a self-hosted AmneziaWG panel for running one VPN installation across several independently managed groups. It is maintained by [ipanagushin](https://github.com/ipanagushin) and based on [AWG Router by r-slashslash](https://github.com/r-slashslash/AWG-Router), starting from upstream [1.24.0](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.24.0).
 
-[Releases](https://github.com/ipanagushin/AWG-Router-extended/releases) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/ipanagushin/AWG-Router-extended/issues)
+[Releases](https://github.com/ipanagushin/AWG-Router-extended/releases) · [2.1.0 release notes](release-notes/v2.1.0.md#en) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/ipanagushin/AWG-Router-extended/issues)
 
-![Group overview with live speed, exit usage and balancing history](docs/screenshots/overview.png)
+![Group overview with exit monitoring, the availability timeline and live speeds](docs/screenshots/overview.png)
 
 ## What the fork adds
 
 - The system administrator manages the installation, group administrators and shared exit policies. Group administrators manage their own VPN clients and exits.
 - Clients prefer their group's exits and can use compatible exits from the shared pool. A pinned exit can fall back to automatic balancing or block traffic according to the client's setting.
+- Owners can share an exit with specific groups. System administrators can move automatically routed clients to another eligible exit. IP and domain rules can follow the client's automatic exit.
+- The dashboard shows VPN node health and exit availability history, including transport, ICMP, TLS and QUIC checks.
 - Groups can see how many of their own and other clients are active on their exits. The group journal contains events relevant to that group. The system administrator can inspect and export balancing history, including reasons for switches.
 - Client profiles have readable file names. Client statistics show hourly and daily speed peaks, traffic and the exits used. The list has a quick filter for clients currently online.
 - Groups without a usable own exit enter a grace period. The system administrator can make exceptions. Automatic recovery respects the clients' manual state and individual limits.
@@ -23,7 +25,7 @@ AWG Router Extended is a self-hosted AmneziaWG panel for running one VPN install
 
 ## Install
 
-Once the first Extended release is published, download and run the fork's installer on an Ubuntu or Debian server. A fresh installation can use an installer-managed AmneziaWG container or AmneziaWG on the host. Release builds provide a server image for amd64 and a panel image for amd64 and arm64.
+Download and run the fork's installer on an Ubuntu or Debian server. A fresh installation can use an installer-managed AmneziaWG container or AmneziaWG on the host. Release builds provide a server image for amd64 and a panel image for amd64 and arm64.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh -o install.sh
@@ -32,11 +34,11 @@ sudo bash install.sh
 
 ### Install a specific release
 
-The command below installs `v2.0.0`. You can choose other published tags from [Releases](https://github.com/ipanagushin/AWG-Router-extended/releases).
+After [v2.1.0](https://github.com/ipanagushin/AWG-Router-extended/releases/tag/v2.1.0) is published, this command installs that exact version.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.0.0/install.sh -o install.sh &&
-  sudo env AWGR_TAG=v2.0.0 bash install.sh
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.1.0/install.sh -o install.sh &&
+  sudo env AWGR_TAG=v2.1.0 bash install.sh
 ```
 
 Use the same tag in the URL and in `AWGR_TAG`. The installer fetches that release's archive and verifies its checksum and version. The tag applies to this run. Later updates use the configured release channel.
@@ -57,7 +59,7 @@ Export a backup from the panel first. For an installation already on the fork's 
 sudo awg-router update
 ```
 
-If the installation tracks a development branch, switch to the fork's release channel after `2.0.0` is published:
+If the installation tracks a development branch, switch to the fork's release channel with this command.
 
 ```bash
 sudo env AWGR_REPO=ipanagushin/AWG-Router-extended AWGR_BRANCH=main awg-router update

@@ -4,14 +4,16 @@
 
 AWG Router Extended помогает управлять одной установкой AmneziaWG, когда у нескольких администраторов есть свои VPN-клиенты и выходы. Форк поддерживает [ipanagushin](https://github.com/ipanagushin). Проект вырос из [AWG Router от r-slashslash](https://github.com/r-slashslash/AWG-Router) на базе оригинальной версии [1.24.0](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.24.0).
 
-[Релизы](https://github.com/ipanagushin/AWG-Router-extended/releases) · [История изменений](CHANGELOG.md) · [Задачи](https://github.com/ipanagushin/AWG-Router-extended/issues)
+[Релизы](https://github.com/ipanagushin/AWG-Router-extended/releases) · [Что нового в 2.1.0](release-notes/v2.1.0.md#ru) · [История изменений](CHANGELOG.md#ru) · [Задачи](https://github.com/ipanagushin/AWG-Router-extended/issues)
 
-![Обзор группы со скоростью, активностью выходов и журналом балансировки](docs/screenshots/overview.png)
+![Обзор группы с мониторингом выходов, шкалой доступности и скоростью клиентов](docs/screenshots/overview.png)
 
 ## Что добавил форк
 
 - Системный администратор управляет установкой, аккаунтами групп и общим пулом выходов. Администратор группы работает со своими клиентами и выходами.
 - Клиенты предпочитают выходы своей группы и могут использовать разрешённые выходы общего пула. При сбое закреплённого выхода можно перейти на автоматическую балансировку или заблокировать трафик.
+- Владелец выхода может открыть его выбранным группам. Системный администратор может перевести клиента с автоматической маршрутизацией на другой доступный выход. Правила по IP и доменам могут следовать за автоматическим выходом клиента.
+- На обзоре видны состояние узла и история доступности выходов с результатами проверок транспорта, ICMP, TLS и QUIC.
 - На обзоре группы видны свои и чужие клиенты, активные на её выходах. В журнале группы видны относящиеся к ней события. Системный администратор может выгружать журнал с причинами переключений.
 - Файлы конфигураций получают читаемые имена. В карточке клиента есть пики скорости по часам и дням, трафик и статистика по выходам. В списке можно быстро оставить только клиентов в сети.
 - У группы без рабочего собственного выхода есть льготный период. Системный администратор может выдать исключение. Возврат после автопаузы учитывает ручное отключение и индивидуальные лимиты.
@@ -23,7 +25,7 @@ AWG Router Extended помогает управлять одной устано�
 
 ## Установка
 
-После публикации первого релиза Extended скачайте и запустите установщик форка на сервере Ubuntu или Debian. Можно использовать контейнер AmneziaWG от установщика или сервер AmneziaWG на хосте. Релизная сборка выпускает образ сервера для amd64 и образ панели для amd64 и arm64.
+Скачайте и запустите установщик форка на сервере Ubuntu или Debian. Можно использовать контейнер AmneziaWG от установщика или сервер AmneziaWG на хосте. Релизная сборка выпускает образ сервера для amd64 и образ панели для amd64 и arm64.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/main/install.sh -o install.sh
@@ -32,11 +34,11 @@ sudo bash install.sh
 
 ### Установка конкретной версии
 
-Команда ниже установит `v2.0.0`. Другие опубликованные теги есть на [странице релизов](https://github.com/ipanagushin/AWG-Router-extended/releases).
+После публикации [v2.1.0](https://github.com/ipanagushin/AWG-Router-extended/releases/tag/v2.1.0) эта команда установит именно эту версию.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.0.0/install.sh -o install.sh &&
-  sudo env AWGR_TAG=v2.0.0 bash install.sh
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.1.0/install.sh -o install.sh &&
+  sudo env AWGR_TAG=v2.1.0 bash install.sh
 ```
 
 Укажите один и тот же тег в ссылке и в `AWGR_TAG`. Установщик скачает архив этого выпуска и проверит его контрольную сумму и версию. Тег применяется к этому запуску. Дальше обновления идут по настроенному каналу.
@@ -57,7 +59,7 @@ sudo env AWGR_PANEL_URL=https://panel.example.com bash install.sh
 sudo awg-router update
 ```
 
-Если установка следует за веткой разработки, переключите её на канал релизов форка после публикации `2.0.0`:
+Если установка следует за веткой разработки, переключите её на канал релизов форка этой командой.
 
 ```bash
 sudo env AWGR_REPO=ipanagushin/AWG-Router-extended AWGR_BRANCH=main awg-router update
