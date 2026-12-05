@@ -58,6 +58,7 @@ class UpRT:
         self.group_probe_at = float("-inf")
         self.group_probe_busy = False
         self.group_quality = "checking"
+        self.beyond_down = False
         self.group_udp_seen: set[int] = set()
         self.group_endpoint: str | None = None
         self.group_endpoint_seen = False

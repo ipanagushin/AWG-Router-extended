@@ -207,9 +207,9 @@ def _active_account(st: dict, name: str, generation: str) -> dict:
     return record
 
 
-def _password_record(password: str) -> dict:
+def _password_record(password: str, *, error_field: str = "password") -> dict:
     if not isinstance(password, str) or not 10 <= len(password) <= 128:
-        bad("err.pw_length", field="password")
+        bad("err.pw_length", field=error_field)
     salt = secrets.token_hex(16)
     return {"salt": salt, "hash": _pw_hash(password, salt), "iter": PW_ITER}
 
@@ -641,7 +641,7 @@ def _totp_disable(req, ip: str):
 
 
 # ------------------------------------------------------------- смена пароля
-@app.post("/api/password")
+@app.post("/api/password", scope="session")
 def change_password(req):
     ip = req.client_ip
     _check_blocked(ip)
@@ -652,7 +652,9 @@ def change_password(req):
 
 
 def _change_password(req, ip: str):
-    body = req.json()
+    body = req.json(limit=LOGIN_BODY)
+    if name := request_account(req):
+        return _change_account_password(req, ip, name, body)
     if not check_password(str(body.get("current", ""))):
         _failed(ip, "err.wrong_password")
     new = str(body.get("new", ""))
@@ -664,4 +666,24 @@ def _change_password(req, ip: str):
     _set_session(req)          # остальные сессии больше не действуют
     notifier.event("login", "pw_changed", cooldown=0, ip=ip)
     log.info("Panel password changed in the panel")
+    return {"ok": True}
+
+
+def _change_account_password(req, ip: str, name: str, body: dict):
+    generation = req.account_generation
+    account = store.peek(lambda st: dict(_active_account(st, name, generation)))
+    current = body.get("current")
+    if not isinstance(current, str) or len(current) > 128 or not hmac.compare_digest(
+        _pw_hash(current, account["salt"], account["iter"]), account["hash"]
+    ):
+        _failed(ip, "err.wrong_password")
+
+    new = body.get("new")
+    if new == current:
+        bad("err.pw_same", field="new")
+    password = _password_record(new, error_field="new")
+    new_generation = secrets.token_hex(16)
+    store.mutate(lambda st: _active_account(st, name, generation).update(password, generation=new_generation))
+    _set_session(req, account_session(name, new_generation))
+    log.info("Group administrator %s changed their password", name)
     return {"ok": True}

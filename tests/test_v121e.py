@@ -6,6 +6,7 @@ python3 -m unittest discover tests
 import io
 import json
 import os
+import subprocess
 import sys
 import tempfile
 import threading
@@ -583,14 +584,19 @@ class ListFetchTest(unittest.TestCase):
             self.assertEqual(lists._fetch("https://x.example/l"), "1.0.0.0/24\n")
 
     def test_too_large(self):
-        with mock.patch.object(lists, "FETCH_MAX", 10), \
-                mock.patch("urllib.request.urlopen", return_value=self._resp(b"x" * 20, {"Content-Length": "20"})):
-            with self.assertRaises(RuntimeError):
-                lists._fetch_direct("https://x.example/l")
+        response = self._resp(b"x" * 20, {"Content-Length": "20"})
+        response.read1 = mock.Mock(wraps=response.read1)
+        with mock.patch("urllib.request.urlopen", return_value=response):
+            with self.assertRaises(lists.FetchTooLarge):
+                lists._fetch_direct("https://x.example/l", limit=10)
+        response.read1.assert_not_called()
+        with mock.patch("urllib.request.urlopen", return_value=self._resp(b"x" * 20, {})):
+            with self.assertRaises(lists.FetchTooLarge):
+                lists._fetch_direct("https://x.example/l", limit=10)
 
     def test_via_exit(self):
         with mock.patch.object(lists, "_fetch_direct", side_effect=OSError("blocked")), \
-                mock.patch.object(lists, "alt_fetch", lambda url: ("2.0.0.0/16\n5.5.0.0/1", False)):
+                mock.patch.object(lists, "alt_fetch", lambda url, limit: ("2.0.0.0/16\n5.5.0.0/1", False)):
             self.assertEqual(lists._fetch("https://raw.example/l"), "2.0.0.0/16\n")
         with mock.patch.object(lists, "_fetch_direct", return_value=('{"data": 1}', False)):
             self.assertEqual(lists._fetch("https://stat.example/j", lines=False), '{"data": 1}')
@@ -611,6 +617,14 @@ class ListFetchTest(unittest.TestCase):
             with self.assertRaises(urllib.error.HTTPError):    # сайт ответил — через выход не пробуем
                 lists._fetch("https://raw.example/l")
         alt.assert_not_called()
+
+    def test_domain_limit_is_forwarded_to_exit(self):
+        url = "https://raw.example/domains"
+        alt = mock.Mock(return_value=("examples.test\n", True))
+        with mock.patch.object(lists, "_fetch_direct", side_effect=OSError("blocked")), \
+                mock.patch.object(lists, "alt_fetch", alt):
+            self.assertEqual(lists.fetch_domains({"source": url}), (["examples.test"], []))
+        alt.assert_called_once_with(url, lists.DOMAINS_FETCH_MAX)
 
     def test_main_fetch_via_exit(self):
         with mock.patch.object(panel.engine, "alt_routes", return_value=["up:a", "up:b"]), \
@@ -1008,6 +1022,56 @@ class PassProcessesTest(unittest.TestCase):
         self.assertEqual(calls, [["awg", "show", "all", "dump"], ["awg", "show", "awgr4", "dump"]])
         self.assertEqual(e.health["u4"]["rx"], 6)
 
+    def test_ip_timeout_keeps_the_health_pass_running(self):
+        e = self._eng([1, 2])
+        e._socks_res, e._socks_busy = {"u2": {"ok": True, "at": time.time(), "ms": 10}}, set()
+        calls = []
+
+        def ns(cmd, **kwargs):
+            calls.append(cmd)
+            if cmd[0] == "ip":
+                raise subprocess.TimeoutExpired(cmd, kwargs["timeout"])
+            return mock.Mock(returncode=0, stdout=AWG_ALL)
+
+        t = mock.Mock(ns=ns)
+        st = {"upstreams": [{"id": "u1", "name": "AWG"}, {"id": "u2", "name": "SOCKS", "kind": "socks5"}]}
+        with mock.patch.object(engine.config, "DRY_RUN", False):
+            self.assertIsNone(e._links(t))
+            e._update_health(t, st)
+        self.assertEqual(e.health["u1"]["rx"], 11)
+        self.assertTrue(e.health["u2"]["healthy"])
+        self.assertEqual([cmd for cmd in calls if cmd[0] == "ip"],
+                         [["ip", "-j", "link", "show"], ["ip", "-j", "-s", "link", "show"]])
+
+    def test_socks_retries_before_replacing_healthy_result(self):
+        from app.engine import tunnels
+
+        now = time.time()
+        e = self._eng([2])
+        e.lock, e.trigger = threading.RLock(), mock.Mock()
+        r = e.rt["u2"]
+        r.socks_ip = "192.0.2.9"
+        e.health["u2"] = {"healthy": True}
+        old = {"ok": True, "at": now - socks.CHECK_EVERY, "ms": 10}
+        e._socks_res, e._socks_busy = {"u2": old}, set()
+        failed = {"ok": False, "at": now, "ms": None}
+        recovered = {"ok": True, "at": now, "ms": 15}
+        u = {"id": "u2", "name": "SOCKS", "kind": "socks5"}
+        for second in (recovered, failed):
+            with self.subTest(second=second["ok"]), mock.patch.object(engine.config, "DRY_RUN", False), \
+                    mock.patch.object(tunnels.threading, "Thread") as thread, \
+                    mock.patch.object(socks, "check_in", side_effect=[failed, second]) as check, \
+                    mock.patch.object(tunnels.time, "sleep") as pause:
+                e._socks_res["u2"] = old
+                e._socks_health(mock.Mock(), u, r, now, {})
+                self.assertTrue(e.health["u2"]["healthy"])
+                pause.side_effect = lambda _: self.assertIs(e._socks_res["u2"], old)
+                thread.call_args.kwargs["target"]()
+                self.assertEqual(check.call_count, 2)
+                pause.assert_called_once_with(socks.CHECK_RETRY)
+                self.assertIs(e._socks_res["u2"], second)
+                self.assertFalse(e._socks_busy)
+
     def _rules_t(self, rules="[]", rc=0):
         t = mock.Mock(key="k1")
         calls = []
@@ -1179,8 +1243,8 @@ class ErrorFieldTest(unittest.TestCase):
         for fld in ("config", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}", "awg_domain", "exit"):
             self.assertIn(f'data-field="{fld}"', js)
         # и свой DNS правила: общие и клиента (1.22.0), окно правила (1.23.0), окно сертификата (1.24.0, токен Cloudflare)
-        self.assertEqual(js.count("markField(e, "), 10)
-        self.assertIn("markField(e, form)", js)  # одна форма для создания администратора и смены пароля
+        self.assertEqual(js.count("markField(e, "), 11)
+        self.assertEqual(js.count("markField(e, form)"), 2)  # формы создания администратора и смены пароля
         self.assertIn("pendingS = data", js)
 
 

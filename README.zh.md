@@ -6,7 +6,8 @@ AWG Router Extended 是面向多个管理组的自托管 AmneziaWG 面板，由 
 
 - 系统管理员管理整套部署和共享出口池。组管理员管理本组的客户端和出口。
 - 客户端优先使用本组的可用出口，可按策略使用共享池。面板提供流量统计、速率峰值和负载均衡日志。
-- 手机界面支持底部导航，面板提供中文、英语、俄语和波斯语。
+- 组管理员可以管理获授权的出口，并在「安全」中验证当前密码后更改自己的密码。
+- 客户端列表默认按名称排序，也可按活动、出口或月流量排序。手机界面提供排序菜单和底部导航。面板支持中文、英语、俄语和波斯语。
 
 ![组概览](docs/screenshots/overview.png)
 
@@ -17,8 +18,8 @@ curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/mai
 sudo bash install.sh
 ```
 
-要安装指定版本，请在发布页面选择标签，例如 `v2.1.1`。[按标签安装](README.md#install-a-specific-release) · [2.1.1 发布说明（英语）](release-notes/v2.1.1.md#en)
+要安装指定版本，请在发布页面选择标签，例如 `v2.2.0`。[按标签安装](README.md#install-a-specific-release) · [2.2.0 发布说明（英语）](release-notes/v2.2.0.md#en)
 
-本地体验可运行 `python3 -m app.demo --port 8080`，然后打开 [演示](http://127.0.0.1:8080/)。系统管理员账号为 `admin` / `demo`，组管理员账号为 `demo-admin` / `demo-admin`。
+本地体验可运行 `python3 -m app.demo --port 8080`，然后打开 [演示](http://127.0.0.1:8080/)。系统管理员账号为 `admin` / `demo`。以 `demo-admin` / `demo-admin` 登录可查看获授权的 Amsterdam 出口，其所有者账号为 `demo-partner` / `demo-partner`。演示数据存放在 `demo/showcase/`，VPN 操作以模拟方式执行。
 
 完整的安装、升级和维护说明以[英语](README.md)和[俄语](README.ru.md)为主。另见[发行版](https://github.com/ipanagushin/AWG-Router-extended/releases)、[更新日志](CHANGELOG.md)和 [MIT 许可证](LICENSE)。

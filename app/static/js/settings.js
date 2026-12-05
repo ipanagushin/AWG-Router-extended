@@ -20,7 +20,7 @@ function viewTelegram() {
         <span class="hint">${th("tg.token_hint", { bot: "<bdi><b>@BotFather</b></bdi>" })}</span></label>
       <div class="field"><span>${esc(t("tg.chat"))}</span>
         <div class="input-btn"><input type="text" data-field="chat_id" id="tg-chat" autocomplete="off" spellcheck="false" dir="ltr" value="${esc(c.chat_id || "")}">
-          <button type="button" class="btn sm" id="tg-detect">${esc(t("tg.find"))}</button></div>
+          <button type="button" class="btn" id="tg-detect">${esc(t("tg.find"))}</button></div>
         <span class="hint">${esc(t("tg.chat_hint"))}</span></div>
       <label class="field"><span>${esc(t("tg.lang"))}</span>
         <select id="tg-lang" style="max-width:220px">${Object.entries(LANGS)
@@ -70,11 +70,11 @@ function viewTelegram() {
                 ? `<p class="small">${esc(t("tg.backup_last", { time: fmtDay(c.backup_last) + dtSep() + fmtTime(c.backup_last) }))}</p>`
                 : ""
           }
-          <button type="button" class="btn sm" id="tg-bk-send">${esc(t("tg.backup_send"))}</button>
+          <button type="button" class="btn" id="tg-bk-send">${esc(t("tg.backup_send"))}</button>
         </div></div>
       </fieldset>
       ${c.enabled && S.notify_error ? `<p class="err small">${esc(t("tg.last_error"))}: <bdi>${esc(tm(S.notify_error))}</bdi></p>` : ""}
-      <div class="actions"><button class="btn sm primary" id="tg-save">${esc(t("btn.save"))}</button><button class="btn sm" id="tg-test">${esc(t("tg.test"))}</button></div>
+      <div class="actions"><button class="btn primary" id="tg-save">${esc(t("btn.save"))}</button><button class="btn" id="tg-test">${esc(t("tg.test"))}</button></div>
     </div>
   </section>`;
 }
@@ -164,16 +164,13 @@ function viewSecurity() {
         <div><span>${esc(t("sec.totp"))}</span><b><span class="state"><span class="dot ${on ? "ok" : ""}"></span>${esc(t(on ? "sec.on" : "sec.off"))}</span></b></div>
       </div>
       <p class="muted small" style="margin-top:0">${esc(t(on ? "sec.on_hint" : "sec.off_hint"))}</p>
-      <div class="actions"><button class="btn sm ${on ? "" : "primary"}" id="totp-btn">${esc(t(on ? "sec.disable" : "sec.enable"))}</button></div>
+      <div class="actions"><button class="btn ${on ? "" : "primary"}" id="totp-btn">${esc(t(on ? "sec.disable" : "sec.enable"))}</button></div>
       ${on ? `<p class="muted small" style="margin:12px 0 0">${group ? esc(t("acc.totp_lost")) : th("sec.lost", { cmd: `<bdi class="mono">awg-router 2fa-off</bdi>` })}</p>` : ""}
-      ${
-        group
-          ? ""
-          : `<div class="manage-row" style="margin-top:16px">
-        <div><b>${esc(t("pw.title"))}</b><div class="small muted">${th("pw.hint", { cmd: `<bdi class="mono">awg-router password</bdi>` })}</div></div>
-        <button class="btn sm" id="pw-btn" style="flex:none">${esc(t("pw.change"))}</button>
-      </div>`
-      }
+      <div class="manage-row" style="margin-top:16px">
+        <div><b>${esc(t(group ? "pw.account_title" : "pw.title"))}</b>
+        ${group ? "" : `<div class="small muted">${th("pw.hint", { cmd: `<bdi class="mono">awg-router password</bdi>` })}</div>`}</div>
+        <button type="button" class="btn" id="pw-btn">${esc(t("pw.change"))}</button>
+      </div>
     </div>
   </section>`;
 }
@@ -184,8 +181,7 @@ function codeField(id, label) {
 function bindSecurity() {
   const on = !!(S.security && S.security.totp);
   $("#totp-btn").onclick = on ? totpDisable : totpEnable;
-  const password = $("#pw-btn");
-  if (password) password.onclick = changePassword;
+  $("#pw-btn").onclick = changePassword;
 }
 bind.security = bindSecurity;
 /* ====================================================== администраторы групп */
@@ -212,7 +208,7 @@ function viewAccounts() {
             : `<span class="muted">${esc(t("acc.no_login"))}</span>`
         }
       </div>
-      <button class="btn sm" id="account-edit-${name}" data-account-edit="${name}" aria-describedby="account-user-${name}">${esc(t("btn.edit"))}</button>
+      <button class="btn" id="account-edit-${name}" data-account-edit="${name}" aria-describedby="account-user-${name}">${esc(t("btn.edit"))}</button>
     </li>`;
     })
     .join("");
@@ -302,40 +298,54 @@ function showAccountForm(account = null) {
   };
 }
 function changePassword() {
+  const group = groupAdmin();
   const f = (id, key, ac) =>
-    `<label class="field"><span>${esc(t(key))}</span><input type="password" id="${id}" autocomplete="${ac}" maxlength="128"></label>`;
+    `<label class="field"><span>${esc(t(key))}</span><input type="password" id="pw-${id}" data-field="${id}" autocomplete="${ac}" required></label>`;
   openModal(
-    t("pw.title"),
-    `
-    ${f("pw-cur", "pw.current", "current-password")}
-    ${f("pw-new", "pw.new", "new-password")}
-    ${f("pw-new2", "pw.repeat", "new-password")}
-    <p class="muted small" style="margin:0">${esc(t("pw.rules"))}</p>`,
-    `<button class="btn" data-close>${esc(t("btn.cancel"))}</button><button class="btn primary" id="pw-ok">${esc(t("pw.change"))}</button>`
+    t(group ? "pw.account_title" : "pw.title"),
+    `<form id="pw-form">
+    ${f("current", "pw.current", "current-password")}
+    ${f("new", "pw.new", "new-password")}
+    ${f("repeat", "pw.repeat", "new-password")}
+    <p class="muted small" style="margin:0">${esc(t(group ? "pw.account_rules" : "pw.rules"))}</p>
+    </form>`,
+    `<button type="button" class="btn" data-close>${esc(t("btn.cancel"))}</button><button type="submit" form="pw-form" class="btn primary" id="pw-ok">${esc(t("pw.change"))}</button>`
   );
-  $("#pw-cur").focus();
-  $("#pw-ok").onclick = async () => {
-    const cur = $("#pw-cur").value,
-      nw = $("#pw-new").value;
-    if (nw.length < 10) {
+  const form = $("#pw-form"),
+    current = $("#pw-current"),
+    next = $("#pw-new"),
+    repeat = $("#pw-repeat"),
+    submit = $("#pw-ok");
+  current.focus();
+  form.onsubmit = async (event) => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    const newPassword = next.value;
+    const length = [...newPassword].length;
+    if (length < 10 || length > 128) {
       toast(t("err.pw_length"), true);
-      $("#pw-new").focus();
+      next.focus();
       return;
     }
-    if (nw !== $("#pw-new2").value) {
+    if (newPassword !== repeat.value) {
       toast(t("pw.mismatch"), true);
-      $("#pw-new2").focus();
+      repeat.focus();
       return;
     }
-    $("#pw-ok").disabled = true;
+    submit.disabled = true;
     try {
-      await api("POST", "password", { current: cur, new: nw });
-      closeModal();
+      await api("POST", "password", { current: current.value, new: newPassword });
+      if (form.isConnected) closeModal();
       toast(t("pw.done"));
       refresh();
     } catch (e) {
       if (!(e instanceof AuthError)) toast(e.message, true);
-      $("#pw-ok").disabled = false;
+      if (form.isConnected) {
+        if (e.key === "err.wrong_password") current.select();
+        else markField(e, form);
+      }
+    } finally {
+      submit.disabled = false;
     }
   };
 }
@@ -348,8 +358,8 @@ function viewBackup() {
     <div class="panel panel-pad">
       <p class="small" style="margin:0 0 14px">${esc(t("bk.sub"))}</p>
       <div class="actions">
-        <button class="btn sm primary" id="bk-save">${esc(t("bk.download"))}</button>
-        <label class="btn sm" for="bk-file">${esc(t("bk.restore"))}</label>
+        <button class="btn primary" id="bk-save">${esc(t("bk.download"))}</button>
+        <label class="btn" for="bk-file">${esc(t("bk.restore"))}</label>
         <input type="file" id="bk-file" accept=".json,.enc,application/json" hidden>
       </div>
       <p class="muted small" style="margin:12px 0 0">${esc(t("bk.secret"))}</p>
@@ -613,7 +623,7 @@ async function totpEnable() {
         <p style="margin-top:0"><b>${esc(fmtNum(1))}.</b> ${esc(t("sec.step1"))}</p>
         <p class="muted small" style="margin-bottom:4px">${esc(t("sec.manual"))}</p>
         <p class="mono" dir="ltr" style="margin:0 0 6px;overflow-wrap:anywhere">${esc(key)}</p>
-        <button type="button" class="btn sm" data-icon="copy" id="totp-copy">${esc(t("sec.copy_key"))}</button>
+        <button type="button" class="btn" data-icon="copy" id="totp-copy">${esc(t("sec.copy_key"))}</button>
         <p style="margin-bottom:6px"><b>${esc(fmtNum(2))}.</b> ${esc(t("sec.step2"))}</p>
         ${codeField("totp-code", t("sec.code"))}
         <label class="field"><span>${esc(t("pw.current"))}</span><input type="password" id="totp-pw" autocomplete="current-password" maxlength="128"></label>

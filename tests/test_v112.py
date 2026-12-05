@@ -251,6 +251,9 @@ class SniTest(unittest.TestCase):
         split = b"\x16\x03\x01" + len(body[:100]).to_bytes(2, "big") + body[:100] + \
                 b"\x16\x03\x01" + len(body[100:]).to_bytes(2, "big") + body[100:]
         self.assertEqual(sniproxy.tls_sni(split), "www.youtube.com")
+        with mock.patch.object(sniproxy, "TLS_RECORDS_MAX", 1):
+            with self.assertRaises(sniproxy.IncompleteClientHello):
+                sniproxy.tls_sni(split)
 
     def test_http(self):
         self.assertEqual(sniproxy.name_of(b"GET / HTTP/1.1\r\nHost: Example.COM:8080\r\nX: y\r\n\r\n", 80), "example.com")

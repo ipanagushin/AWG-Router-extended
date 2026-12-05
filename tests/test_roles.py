@@ -877,6 +877,12 @@ class GroupAccountTest(unittest.TestCase):
              "to": True, "to_name": "Public exit", "to_scope": "pool",
              "source_load_pct": 92, "threshold_pct": 85},
         ])
+        st["upstreams"][1]["shared_groups"] = ["anna"]
+        with (mock.patch.object(state, "engine", engine),
+              mock.patch.object(state.store, "snapshot", return_value=st)):
+            delegated = [recent[0], {**recent[1], "to_scope": "shared"}]
+            self.assertEqual(state._balance_overview(st, "anna")["recent"], delegated)
+            self.assertEqual(state.balance_history(SimpleNamespace(account="anna"), "1", "0")["rows"], delegated)
 
     def test_group_client_traffic_does_not_disclose_other_groups_exit_ids(self):
         def seed(st):
@@ -946,7 +952,8 @@ class GroupAccountTest(unittest.TestCase):
 
     def test_only_explicit_group_routes_are_enabled(self):
         expected = {
-            "session": {"get_state", "logout", "totp_setup", "totp_enable", "totp_disable", "get_cps", "add_upstream",
+            "session": {"get_state", "logout", "change_password", "totp_setup", "totp_enable", "totp_disable",
+                        "get_cps", "add_upstream",
                         "balance_history", "exit_history", "exit_availability", "exit_availability_details",
                         "exit_availability_preview"},
             "create-client": {"add_user"},
@@ -1088,6 +1095,61 @@ class GroupTotpTest(unittest.TestCase):
         result, cookie = self.request(auth.login, {"username": "anna", "password": data["password"]})
         self.assertTrue(result["ok"])
         self.assertEqual(auth.session_account(cookie), "anna")
+
+    def test_group_changes_own_password_and_keeps_second_factor(self):
+        secret, session = self.enroll("anna")
+        self.now += totp.STEP
+        _, second_session = self.login("anna", totp.code_at(secret, self.now // totp.STEP))
+        _, other_session = self.login("boris")
+        system = auth.make_session()
+        before = self.store.snapshot()["panel_accounts"]
+        old = "anna-test-password"
+        new = "new-anna-password"
+        for current, password, code, key in (("incorrect", new, 403, "err.wrong_password"),
+                                             (old, old, 400, "err.pw_same"),
+                                             (old, "short", 400, "err.pw_length")):
+            with self.subTest(key=key), self.assertRaises(HTTPError) as err:
+                self.request(auth.change_password, {"current": current, "new": password}, session)
+            self.assertEqual((err.exception.code, err.exception.detail.key), (code, key))
+            self.assertEqual(self.store.snapshot()["panel_accounts"], before)
+
+        result, renewed = self.request(auth.change_password, {"current": old, "new": new, "username": "boris"}, session)
+        self.assertEqual(result, {"ok": True})
+        self.assertEqual(auth.session_account(renewed), "anna")
+        self.assertIsNone(auth.session_account(session))
+        self.assertIsNone(auth.session_account(second_session))
+        self.assertEqual(auth.session_account(other_session), "boris")
+        self.assertTrue(auth.check_session(system))
+        saved = Store(self.store.path).snapshot()["panel_accounts"]
+        self.assertEqual(saved["boris"], before["boris"])
+        self.assertEqual(saved["anna"]["totp"], before["anna"]["totp"])
+        with self.assertRaises(HTTPError) as err:
+            self.login("anna")
+        self.assertEqual(err.exception.detail.key, "err.wrong_password")
+        self.assertEqual(self.request(auth.login, {"username": "anna", "password": new}),
+                         ({"ok": False, "need_code": True}, None))
+        self.now += totp.STEP
+        result, cookie = self.request(auth.login, {"username": "anna", "password": new,
+                                                   "code": totp.code_at(secret, self.now // totp.STEP)})
+        self.assertTrue(result["ok"])
+        self.assertEqual(auth.session_account(cookie), "anna")
+
+    def test_group_password_change_cannot_overwrite_concurrent_reset(self):
+        _, cookie = self.login("anna")
+        original = auth._password_record
+        reset = original("password-after-reset")
+
+        def reset_while_hashing(password, **kwargs):
+            self.store.mutate(lambda st: st["panel_accounts"]["anna"].update(reset, generation="f" * 32))
+            return original(password, **kwargs)
+
+        with mock.patch.object(auth, "_password_record", side_effect=reset_while_hashing):
+            with self.assertRaises(HTTPError) as err:
+                self.request(auth.change_password, {"current": "anna-test-password", "new": "new-anna-password"}, cookie)
+        self.assertEqual(err.exception.code, 401)
+        saved = self.store.snapshot()["panel_accounts"]["anna"]
+        self.assertEqual(saved["hash"], reset["hash"])
+        self.assertIsNone(auth.session_account(cookie))
 
     def test_last_login_is_persisted_after_successful_password_and_totp(self):
         self.assertNotIn("last_login", self.store.peek(auth.account_summaries)[0])
@@ -1751,6 +1813,45 @@ class SharedPoolTest(unittest.TestCase):
         self.assertEqual([(row["status"], row["reason"]) for row in rows],
                          [("applied", "probe_unreachable"), ("failed", "probe_unreachable")])
         self.assertTrue(all(row["source_loss_pct"] is None for row in rows))
+
+    def test_awg_internet_failure_respects_private_exits_node_hold_and_config_changes(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        st["upstreams"] = [{"id": "exit", "name": "Exit", "num": 3, "owner": "anna",
+                            "verified": True, "fallback": "block"}]
+        e.health = {"exit": {"healthy": True, "handshake_healthy": True, "state": "up",
+                             "endpoint": "192.0.2.2:51820"}}
+        r = e.rt["exit"] = UpRT(3, "original", "target")
+        now = time.time()
+        good = {"at": now - 60, "_owner": "anna", "_endpoint": "192.0.2.2", "tls": [2, 2], "latency_ms": 35}
+        failures = tuple({**good, "at": now - delay, "tls": [0, 2], "latency_ms": None} for delay in (45, 25, 5))
+
+        with mock.patch("app.engine.tunnels.config.DRY_RUN", False), mock.patch("app.engine.tunnels.config.DATA_DIR", data):
+            r.group_probes = failures
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), 3)
+            self.assertTrue(e._group_exit_available(st, st["upstreams"][0], ()))
+            r.group_probes = (good,)
+            e._update_group_health(None, st)
+            e._internet_seen = None    # следующая проверка читает сохранённое знание после перезапуска
+            e.node_health = {"hold": True}
+            r.group_probes = failures
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), 3)
+            e.node_health = {"hold": False}
+            e._exit_quality_since = failures[0]["at"]
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), "block")
+            self.assertTrue(e.health["exit"]["handshake_healthy"])
+            self.assertFalse(e._group_exit_available(st, st["upstreams"][0], ()))
+            r.group_probes = (*failures[1:], {**good, "at": now})
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), 3)
+            r = e.rt["exit"] = UpRT(3, "new-config", "target")
+            r.group_probes = failures
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), 3)
 
     def test_quality_after_node_recovery_only_uses_new_samples(self):
         data = self.enterContext(tempfile.TemporaryDirectory())

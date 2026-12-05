@@ -1059,6 +1059,18 @@ class ContainerPortTest(unittest.TestCase):
         create = next(b for m, p, _, b in calls if p == "/containers/create")
         self.assertEqual(create["Image"], "sha256:old")
 
+    def test_running_installer_keeps_recovery_marker(self):
+        from app import selfupdate, system
+
+        marker = {"old": "amnezia-awg2-prev-20261205-120000"}
+        with mock.patch.object(system, "_port_mark_get", return_value=marker), \
+                mock.patch.object(system, "_port_mark") as clear, \
+                mock.patch.object(selfupdate, "installer_running", side_effect=[True, False]):
+            system._port_mark_done("amnezia-awg2")
+            clear.assert_not_called()
+            system._port_mark_done("amnezia-awg2")
+            clear.assert_called_once_with(None)
+
     def test_not_up_puts_old_back(self):
         import tarfile
         import io
@@ -1456,6 +1468,27 @@ class DirectFallbackTest(unittest.TestCase):
                 await p._direct_probe                 # фоновая проба шифрованного DNS
             return out
         return asyncio.run(go())
+
+    def test_dns_rule_without_fallback_ignores_cached_plain_answer(self):
+        import asyncio
+        import socket
+        from app import dnsproxy
+        from tests.test_v115 import a_reply, q_msg
+
+        p = self._proxy(["192.0.2.53"])
+        p._enc = mock.AsyncMock(side_effect=OSError("offline"))
+        p._udp = mock.AsyncMock(side_effect=lambda msg, server, mark: a_reply(msg, ["203.0.113.7"]))
+        query = q_msg("example.test")
+        question = dnsproxy.parse_query(query)
+
+        async def resolve():
+            return (await p._resolve(query, question, {}, fallback=True),
+                    await p._resolve(query, question, {}, fallback=False))
+
+        permitted, restricted = asyncio.run(resolve())
+        self.assertIn(socket.inet_aton("203.0.113.7"), permitted)
+        self.assertEqual(restricted[3] & 15, dnsproxy.RC_SERVFAIL)
+        p._udp.assert_awaited_once()
 
     def test_direct_asks_local_dns(self):
         import socket

@@ -137,7 +137,7 @@ function viewServer() {
   };
   return `
   <div class="savebar" id="s-bar" ${srvDirty() ? "" : "hidden"}><span id="s-bar-text">${esc(t("srv.save_hint"))}</span>
-    <span class="actions"><button class="btn sm" id="s-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></span></div>
+    <span class="actions"><button class="btn" id="s-reset">${esc(t("btn.discard"))}</button><button class="btn primary" id="s-save">${esc(t("btn.save"))}</button></span></div>
   <div class="grid2 pair">
     <section class="section">
       <div class="section-head"><h2>${esc(t("srv.title"))}</h2><button class="btn" id="s-restart">${esc(t("srv.restart"))}</button></div>
@@ -151,7 +151,7 @@ function viewServer() {
         <label class="field"><span>${esc(t("srv.extra_hosts"))}</span><input type="text" data-field="extra_hosts" id="s-extra" dir="ltr" placeholder="203.0.113.20, vpn2.example.com" value="${esc((SRV.extra_hosts || []).join(", "))}"><span class="hint">${esc(t("srv.extra_hosts_hint"))}</span></label>
         <div class="manage-row">
           <div><b>${esc(t("srv.ingress_title"))}</b><div class="small muted"><bdi>${esc(SRV.ingress?.ips.join(", ") || t("srv.ingress_all"))}</bdi></div></div>
-          <button class="btn sm" id="s-ingress">${esc(t("btn.edit"))}</button>
+          <button class="btn" id="s-ingress">${esc(t("btn.edit"))}</button>
         </div>
         ${
           S.hosts?.domain
@@ -290,7 +290,7 @@ function engineBanner() {
   const E = S.awg_engine || {},
     kind = engKind();
   if (!kind) return "";
-  const btn = (act, key) => `<button class="btn sm" data-eng="${act}">${esc(t(key))}</button>`;
+  const btn = (act, key) => `<button class="btn" data-eng="${act}">${esc(t(key))}</button>`;
   const text =
     kind === "disabled" && E.disabled && E.disabled.error
       ? t("eng.n_disabled_reboot")
@@ -372,7 +372,7 @@ function engInstallBlock(E, m) {
     ${engInstallHtml(E, m)}
     <span class="hint">${esc(t("eng.or_ssh"))}</span>
     <pre class="code" dir="ltr">${esc(KERNEL_CMD)}</pre>
-    <div><button class="btn sm" data-icon="copy" id="eng-copy">${esc(t("web.copy"))}</button></div></div>`;
+    <div><button class="btn" data-icon="copy" id="eng-copy">${esc(t("web.copy"))}</button></div></div>`;
 }
 
 /** Кнопка установки и журнал в разделе «Движок AmneziaWG». */
@@ -384,7 +384,7 @@ function engInstallHtml(E, m) {
   else if (job.state === "failed") h += `<p class="small bad">${esc(t("eng.inst_failed"))}</p>`;
   else if (job.state === "done" && ready) h += `<p class="small">${esc(t("eng.inst_done"))}</p>`;
   if (!ready && job.state !== "running")
-    h += `<div><button class="btn sm primary" data-eng="install">${esc(t(E.disabled ? "eng.btn_retry" : "eng.btn_install"))}</button></div>`;
+    h += `<div><button class="btn primary" data-eng="install">${esc(t(E.disabled ? "eng.btn_retry" : "eng.btn_install"))}</button></div>`;
   if (engJob && engJob.log && engJob.log.length)
     h += `<pre class="code" dir="ltr" id="eng-log" style="margin-top:8px;max-height:220px">${esc(engJob.log.join("\n"))}</pre>`;
   return h;

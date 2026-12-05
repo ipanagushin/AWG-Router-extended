@@ -273,13 +273,15 @@ function ruleOutChip(r) {
     .filter(Boolean);
   return `<span class="line bal-chip" title="${esc(t("rbal.mode_selected"))}"><span aria-hidden="true">⚖</span> ${names.join(" · ") || esc(t("out.deleted"))}</span>`;
 }
+const EXIT_SCOPE_ICONS = {
+  own: `<path d="m3 11 9-7 9 7M5 10v10h14V10M10 20v-6h4v6"/>`,
+  shared: `<path d="m8.6 10.5 6.8-4m-6.8 7 6.8 4"/><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/>`,
+  pool: `<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>`
+};
 function exitNameHtml(name, scope) {
   if (!scope) return `<bdi>${esc(name)}</bdi>`;
   const label = esc(t("out.scope_" + scope));
-  const shape =
-    scope === "own"
-      ? `<path d="m3 11 9-7 9 7M5 10v10h14V10M10 20v-6h4v6"/>`
-      : `<circle cx="12" cy="12" r="9"/><ellipse cx="12" cy="12" rx="4" ry="9"/><path d="M3 12h18"/>`;
+  const shape = EXIT_SCOPE_ICONS[scope] || EXIT_SCOPE_ICONS.pool;
   return `<span class="exit-name"><svg class="exit-scope ${scope}" viewBox="0 0 24 24" role="img" aria-label="${label}"
     fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><title>${label}</title>${shape}</svg><bdi>${esc(name)}</bdi></span>`;
 }
@@ -547,6 +549,8 @@ function showLogin() {
   S = pendingS = routingDraft = null;
   resetServerView();
   clientOnline = false;
+  clientSoon = false;
+  clientSort = CLIENT_SORT_DEFAULT;
   stateShown = ++stateSeq;
   Object.keys(probes).forEach((key) => {
     delete probes[key];
@@ -1084,17 +1088,17 @@ function banners() {
         : t("group_exit.deadline", { date: fmtDeadline(warning.deadline) });
       h += `<div class="banner ${warning.suspended ? "bad" : warning.early ? "" : "warn"} group-exit-banner">
         <div><b>${esc(t(title))}</b><div>${esc(detail)}</div></div>
-        ${tab === "exits" ? "" : `<button type="button" class="btn sm" data-goto="exits">${esc(t("tab.exits"))}</button>`}
+        ${tab === "exits" ? "" : `<button type="button" class="btn" data-goto="exits">${esc(t("tab.exits"))}</button>`}
       </div>`;
     }
     return h;
   }
   if (serverMissing() && tab !== "server")
-    h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn sm" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;
+    h += `<div class="banner info"><b>${esc(t("srv.missing"))}</b> <button class="btn" data-goto="server">${esc(t("srv.create_title"))}</button></div>`;
   if (S.engine.last_error)
     h += `<div class="banner bad"><b>${esc(t("banner.apply_error"))}</b> ${esc(tm(S.engine.last_error))}</div>`;
   h += engineBanner();
-  const goSys = `<button class="btn sm" data-goto="system">${esc(t("tab.system"))}</button>`;
+  const goSys = `<button class="btn" data-goto="system">${esc(t("tab.system"))}</button>`;
   // Сертификат и обновление подробно показаны первыми на вкладке «Система» — там полоса не нужна
   if (tab !== "system") {
     const tls = tlsProblem();

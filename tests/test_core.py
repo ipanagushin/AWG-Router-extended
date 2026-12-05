@@ -121,6 +121,18 @@ class ListsTest(unittest.TestCase):
         self.assertEqual(m.contains("t", "8.8.8.8"), "8.8.8.0/24")
         self.assertIsNone(m.contains("t", "8.8.9.1"))
 
+    def test_matcher_compact_ranges_and_removal(self):
+        for lid, value in (("range", "203.0.113.0/24"), ("boundary", "255.255.255.255/32")):
+            lists.save_cidrs(lid, lists.parse_cidrs(value))
+            self.addCleanup(lists.delete_cidrs, lid)
+        matcher = lists.Matcher()
+        self.assertEqual(matcher.contains("range", "203.0.113.255"), "203.0.113.0/24")
+        self.assertEqual(matcher.contains("boundary", "255.255.255.255"), "255.255.255.255/32")
+        self.assertEqual([a.itemsize for a in matcher._load("range")], [4, 4])
+        lists.delete_cidrs("range")
+        matcher.contains("boundary", "255.255.255.255")
+        self.assertNotIn("range", matcher._cache)
+
 
 class NftTest(unittest.TestCase):
     def ruleset(self):

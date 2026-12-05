@@ -38,6 +38,7 @@ COUNTRY_CODES = ["ru", "cn", "ir", "by", "kz", "ua", "uz", "am", "ge", "az", "kg
 
 LISTS_DIR = os.path.join(config.DATA_DIR, "lists")
 LINE_TOKEN = re.compile(r"^\s*([0-9.]+(?:/\d{1,2})?)")
+_cidrs_deleted = object()
 
 
 WIDE_MIN = 8        # в скачанных списках префиксы короче /8 не принимаются (испорченная строка, а не страна)
@@ -187,10 +188,12 @@ def load_cidrs(list_id: str) -> list[str]:
 
 
 def delete_cidrs(list_id: str) -> None:
+    global _cidrs_deleted
     try:
         os.remove(path_for(list_id))
     except FileNotFoundError:
         pass
+    _cidrs_deleted = object()
     domains.delete(list_id)
 
 
@@ -202,7 +205,7 @@ def fetch_domains(lst: dict) -> tuple[list[str], list[str]]:
     errors = []
     for url in urls:
         try:
-            got = domains.parse(_fetch(url))
+            got = domains.parse(_fetch(url, limit=DOMAINS_FETCH_MAX))
             if not got:
                 # пустой ответ 200 — тоже сбой: иначе домены этой ссылки молча пропадали до следующего обновления
                 raise RuntimeError("empty")
@@ -220,11 +223,16 @@ def fetch_domains(lst: dict) -> tuple[list[str], list[str]]:
 
 
 FETCH_MAX = 64 * 1024 * 1024
+DOMAINS_FETCH_MAX = 16 * 1024 * 1024
 FETCH_DEADLINE = 300        # секунд на всё скачивание: timeout у urlopen — на одно чтение, и сервер, что шлёт по
                             # байту раз в 29 секунд, держал бы обновление всех списков до перезапуска панели
-# Скачать через рабочий выход (url → (текст, framed)), если напрямую не вышло: задаёт app/panel.py. Нужно серверам в КНР и
+# Скачать через рабочий выход ((url, limit) → (текст, framed)), если напрямую не вышло: задаёт app/panel.py. Нужно серверам в КНР и
 # Иране, где raw.githubusercontent.com часто закрыт, — иначе списки стран пусты и их правила не действуют.
 alt_fetch = None
+
+
+class FetchTooLarge(RuntimeError):
+    """Ответ больше заданного предела скачивания."""
 
 
 def whole_lines(text: str, framed: bool) -> str:
@@ -236,17 +244,21 @@ def whole_lines(text: str, framed: bool) -> str:
     return text[:text.rfind("\n") + 1]
 
 
-def _fetch_direct(url: str, timeout: int = 30) -> tuple[str, bool]:
+def _fetch_direct(url: str, timeout: int = 30, *, limit: int | None = None) -> tuple[str, bool]:
     """→ (текст, framed — у ответа есть Content-Length или chunked)."""
+    limit = FETCH_MAX if limit is None else limit
     req = urllib.request.Request(url, headers={"User-Agent": "awg-router/1.0"})
     with urllib.request.urlopen(req, timeout=timeout) as r:
         if r.status != 200:
             raise RuntimeError(f"HTTP {r.status}")
-        data = _read_limited(r, FETCH_MAX + 1, time.monotonic() + FETCH_DEADLINE)
-        if len(data) > FETCH_MAX:                  # раньше молча обрезалось на середине строки
-            raise RuntimeError("larger than 64 MB")
         cl = (r.headers.get("Content-Length") or "").strip()
-        if cl.isascii() and cl.isdigit() and len(data) < int(cl):
+        size = int(cl) if cl.isascii() and cl.isdigit() else None
+        if size is not None and size > limit:
+            raise FetchTooLarge(f"larger than {limit // 2**20} MB")
+        data = _read_limited(r, limit + 1, time.monotonic() + FETCH_DEADLINE)
+        if len(data) > limit:
+            raise FetchTooLarge(f"larger than {limit // 2**20} MB")
+        if size is not None and len(data) < size:
             # read(n) при обрыве отдаёт, что успело прийти, без ошибки: обрезанный список заменил бы целый
             raise RuntimeError(f"cut short: {len(data)} of {cl} bytes")
         framed = bool(cl or r.headers.get("Transfer-Encoding"))
@@ -266,23 +278,25 @@ def _read_limited(r, limit: int, deadline: float) -> bytes:
     return bytes(buf)
 
 
-def _fetch(url: str, timeout: int = 30, lines: bool = True) -> str:
+def _fetch(url: str, timeout: int = 30, lines: bool = True, *, limit: int | None = None) -> str:
     """lines — ответ построчный (списки): недописанная последняя строка отбрасывается (whole_lines).
     JSON (RIPEstat) — без этого: обрыв в нём и так ошибка разбора."""
-    text, framed = _fetch_any(url, timeout)
+    text, framed = _fetch_any(url, timeout, FETCH_MAX if limit is None else limit)
     return whole_lines(text, framed) if lines else text
 
 
-def _fetch_any(url: str, timeout: int) -> tuple[str, bool]:
+def _fetch_any(url: str, timeout: int, limit: int) -> tuple[str, bool]:
     try:
-        return _fetch_direct(url, timeout)
+        return _fetch_direct(url, timeout, limit=limit)
     except urllib.error.HTTPError:
         raise                                       # сайт ответил (404 и т. п.): через выход ответ тот же
     except OSError as e:                            # не дошли: нет связи, сброс, подмена сертификата
         if alt_fetch is None or not url.startswith("https://"):
             raise
         try:
-            return alt_fetch(url)
+            return alt_fetch(url, limit)
+        except FetchTooLarge:
+            raise
         except Exception as e2:  # noqa: BLE001
             raise RuntimeError(f"{e}; via exit: {e2}") from None
 
@@ -416,22 +430,34 @@ class Matcher:
     """Быстрая проверка вхождения IP в набор списков (для «проверки маршрута»)."""
 
     def __init__(self):
-        self._cache: dict[str, tuple[float, list[int], list[int]]] = {}
+        self._cache: dict[str, tuple[int, array.array, array.array]] = {}
+        self._deleted = _cidrs_deleted
 
     def _load(self, list_id: str):
-        p = path_for(list_id)
+        if self._deleted is not _cidrs_deleted:
+            self._deleted = _cidrs_deleted
+            for key in tuple(self._cache):
+                if not os.path.exists(path_for(key)):
+                    self._cache.pop(key, None)
         try:
-            mtime = os.path.getmtime(p)
+            path = path_for(list_id)
+            cached = self._cache.get(list_id)
+            if cached and cached[0] == os.stat(path).st_mtime_ns:
+                return cached[1], cached[2]
+            with open(path) as f:
+                # Сохраняем время прочитанного файла: обновление списка заменяет его атомарно.
+                mtime = os.fstat(f.fileno()).st_mtime_ns
+                starts, ends = array.array("I"), array.array("I")
+                for line in f:
+                    if text := line.strip():
+                        network = ipaddress.IPv4Network(text)
+                        starts.append(int(network.network_address))
+                        ends.append(int(network.broadcast_address))
+        except FileNotFoundError:
+            self._cache.pop(list_id, None)
+            return [], []
         except OSError:
             return [], []
-        c = self._cache.get(list_id)
-        if c and c[0] == mtime:
-            return c[1], c[2]
-        starts, ends = [], []
-        for s in load_cidrs(list_id):
-            n = ipaddress.IPv4Network(s)
-            starts.append(int(n.network_address))
-            ends.append(int(n.broadcast_address))
         self._cache[list_id] = (mtime, starts, ends)
         return starts, ends
 

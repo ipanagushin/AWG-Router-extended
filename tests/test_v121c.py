@@ -152,7 +152,7 @@ class DnsOwnPolicyTest(unittest.TestCase):
         self.assertEqual(p.domain_route("10.8.1.2", "www.youtube.com.")[0]["mark"], nftgen.mark_for(num))
 
 
-# ------------------------------------------------------------------ DNS: nft add element в потоке
+# ------------------------------------------------------------------ DNS: запись набора в потоке
 class DnsFlushThreadTest(unittest.TestCase):
     def test_flush_does_not_block_loop(self):
         tmp = tempfile.mkdtemp()
@@ -164,47 +164,34 @@ class DnsFlushThreadTest(unittest.TestCase):
         p = dnsproxy.Proxy(conf)
         calls = []
 
-        def slow(cmd, **kw):          # nft ждёт блокировку таблицы, пока панель её пересобирает
+        def slow(table, name, items):
             time.sleep(0.5)
-            calls.append(cmd)
-            return subprocess.CompletedProcess(cmd, 0, "", "")
+            calls.append((table, name, items))
+            return True
 
         async def go():
-            p.pending = {"142.250.1.1": 1800}
-            with mock.patch.object(dnsproxy.subprocess, "run", side_effect=slow):
+            p.live = {"142.250.1.1": time.time() + 1800}
+            with mock.patch.object(p, "_nft_add", side_effect=slow):
                 t0 = time.monotonic()
-                fut = p.flush()
+                fut = asyncio.create_task(p.resync())
                 await asyncio.sleep(0.01)
                 lag = time.monotonic() - t0
                 await fut
             return lag
         lag = asyncio.run(go())
         self.assertLess(lag, 0.3)
-        self.assertEqual(calls[0][:6], ["nft", "add", "element", "ip", "awgr", "dom4"])
-        self.assertIn("142.250.1.1 timeout 1800s", calls[0][6])
+        self.assertEqual(calls[0][:2], ("awgr", "dom4"))
+        self.assertEqual(calls[0][2][0][0], "142.250.1.1")
 
-
-    def test_resync_without_delay(self):
-        """Таблица пересоздана — набор пуст, и соединения к сайтам из правил идут мимо обработчика: живые
-        адреса возвращаются сразу, а не через SET_FLUSH."""
-        tmp = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, tmp)
-        conf = os.path.join(tmp, "dns.json")
-        with open(conf, "w") as f:
-            json.dump({"listen": "127.0.0.1", "default": {"mark": 0, "tcp": False}, "routes": {},
-                       "dom": {"lists": {}, "policies": {}, "clients": {}, "set": ["awgr", "dom4"]}}, f)
-        p = dnsproxy.Proxy(conf)
-        calls = []
-
-        async def go():
-            p.live = {"142.250.1.1": time.time() + 1000}
-            with mock.patch.object(dnsproxy.subprocess, "run",
-                                   side_effect=lambda c, **k: calls.append(c) or subprocess.CompletedProcess(c, 0, "", "")):
-                p.resync()
-                await asyncio.sleep(min(0.1, dnsproxy.SET_FLUSH / 3))
-        asyncio.run(go())
-        self.assertEqual(len(calls), 1)
-        self.assertIn("142.250.1.1 timeout", calls[0][6])
+    def test_cli_fallback_renews_timeout_in_one_transaction(self):
+        with mock.patch.object(dnsproxy.nftset, "write", side_effect=OSError("netlink unavailable")), \
+                mock.patch.object(dnsproxy.subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as run:
+            self.assertTrue(dnsproxy.Proxy._nft_add("awgr_dom", "dom4", [("142.250.1.1", 1800)]))
+        self.assertEqual(run.call_args.args[0], ["nft", "-f", "-"])
+        commands = run.call_args.kwargs["input"].splitlines()
+        self.assertEqual(commands, ["add element ip awgr_dom dom4 { 142.250.1.1 timeout 1s }",
+                                    "delete element ip awgr_dom dom4 { 142.250.1.1 }",
+                                    "add element ip awgr_dom dom4 { 142.250.1.1 timeout 1800s }"])
 
 
 # ------------------------------------------------------------------ пульс прошлого sniproxy.py

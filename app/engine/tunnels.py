@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, balance, config, cps, limits, nftgen, socks, system, traffic
+from .. import awgconf, balance, config, cps, domains, limits, nftgen, socks, system, traffic
 from ..balance_journal import utc_stamp
 from ..i18n import Msg, msg_of
 from ..store import Store
@@ -23,6 +23,7 @@ from .diag import PROBE
 
 SOCK_DIR = "/var/run/amneziawg"
 GROUP_PROBE_EVERY = 30
+BEYOND_FAILS = 3
 GROUP_ICMP_MIN_INTERVAL = 60 * 60
 GROUP_ICMP_MAX_INTERVAL = 90 * 60
 PROBE_STALE = 5 * 60
@@ -377,11 +378,13 @@ class TunnelsMixin:
     def _links(self, t: system.Target) -> set[str] | None:
         if config.DRY_RUN:
             return None
-        p = t.ns(["ip", "-j", "link", "show"], check=False)
         try:
+            p = t.ns(["ip", "-j", "link", "show"], check=False, timeout=10)
+            if p.returncode:
+                return None
             return {x["ifname"] for x in json.loads(p.stdout or "[]")}
-        except ValueError:
-            return set()
+        except (ValueError, KeyError, TypeError, subprocess.TimeoutExpired):
+            return None
 
     def _sync_upstreams(self, t: system.Target, st: dict) -> None:
         wanted = {u["id"]: u for u in st["upstreams"] if u.get("enabled", True)}
@@ -460,7 +463,7 @@ class TunnelsMixin:
     def _pass_dumps(self, t: system.Target, st: dict) -> tuple[dict | None, dict | None]:
         """Состояние всех туннелей за проход одним вызовом каждого вида (а не по вызову на выход): `awg show
         all dump` — рукопожатия и трафик выходов AWG, `ip -j -s link show` — счётчики туннелей SOCKS5.
-        None — не вышло: тогда каждый выход спрашивается отдельно, как раньше."""
+        None — не вышло: выходы спрашиваются отдельно. При таймауте ip счётчики пропускаются на весь проход."""
         if config.DRY_RUN or not self.rt:
             return None, None
         kinds = set()
@@ -476,10 +479,13 @@ class TunnelsMixin:
             p = t.ns(["awg", "show", "all", "dump"], check=False, timeout=10)
             dumps = system.parse_all_dump(p.stdout) if p.stdout else None
         if socks_on:
-            p = t.ns(["ip", "-j", "-s", "link", "show"], check=False, timeout=10)
             try:
-                links = {x.get("ifname"): x.get("stats64") or {} for x in json.loads(p.stdout or "[]")}
-            except (ValueError, AttributeError):
+                p = t.ns(["ip", "-j", "-s", "link", "show"], check=False, timeout=10)
+                if p.returncode == 0:
+                    links = {x.get("ifname"): x.get("stats64") or {} for x in json.loads(p.stdout or "[]")}
+            except subprocess.TimeoutExpired:
+                links = {}
+            except (ValueError, AttributeError, TypeError):
                 links = None
         return dumps, links
 
@@ -524,7 +530,7 @@ class TunnelsMixin:
             hs = peer["handshake"] if peer else 0
             age = now - hs if hs else None
             healthy = age is not None and age < limit
-            prev = self.health.get(uid, {}).get("healthy")
+            prev = self.health.get(uid, {}).get("handshake_healthy")
             if prev is not None and prev != healthy:
                 self.event("info" if healthy else "warn",
                            Msg("ev.upstream_ok" if healthy else "ev.upstream_failed",
@@ -534,11 +540,45 @@ class TunnelsMixin:
             connecting = not healthy and not hs and now - r.started < CONNECTING_SECS
             self.health[uid] = {
                 "state": "up" if healthy else ("connecting" if connecting else "stale"),
-                "healthy": healthy, "handshake_age": age, "handshake_at": hs or None, "iface": r.iface,
+                "healthy": healthy, "handshake_healthy": healthy,
+                "handshake_age": age, "handshake_at": hs or None, "iface": r.iface,
                 "rx": peer["rx"] if peer else 0, "tx": peer["tx"] if peer else 0,
                 "endpoint": peer["endpoint"] if peer else None,
                 "since": r.started,
             }
+
+    def _awg_internet(self, uid: str, r: UpRT, samples: tuple, st: dict, hold: bool) -> bool:
+        """Учитывает отказы только после успешной проверки Интернета с этим конфигом."""
+        path = os.path.join(config.DATA_DIR, "exit-internet.json")
+        if self._internet_seen is None:
+            try:
+                with open(path) as f:
+                    saved = json.load(f)
+                self._internet_seen = saved if isinstance(saved, dict) else {}
+            except (OSError, ValueError):
+                self._internet_seen = {}
+        seen = self._internet_seen
+        known = seen.get(uid) == r.conf_hash
+        if hold or not samples:
+            return known
+
+        def replies(sample):
+            return any(pair and pair[0] for pair in (sample.get("tls"), *(sample.get("udp") or ())))
+
+        if replies(samples[-1]):
+            r.beyond_down = False
+            if not known:
+                valid_ids = {u["id"] for u in st["upstreams"]}
+                self._internet_seen = {k: v for k, v in seen.items() if k in valid_ids} | {uid: r.conf_hash}
+                try:
+                    domains.write_atomic(path, json.dumps(self._internet_seen))
+                except OSError as e:
+                    log.warning("exit internet state: %s", e)
+            return True
+        recent = samples[-BEYOND_FAILS:]
+        if known and len(recent) == BEYOND_FAILS and not any(map(replies, recent)):
+            r.beyond_down = True
+        return known
 
     def _update_group_health(self, t: system.Target, st: dict) -> None:
         options = st["routing"].get("balance") or {}
@@ -587,10 +627,23 @@ class TunnelsMixin:
                                "tls": [2, 2], "udp": None, "endpoint": None, **demo_probe},) * samples
                 probe = window[-1] if window else {}
                 fresh = bool(probe) and 0 <= wall - probe["at"] <= PROBE_STALE
+                trusted = tuple(s for s in window if s["at"] >= self._exit_quality_since) if fresh else ()
+                internet_known = True
+                if not config.DRY_RUN and health.get("handshake_healthy"):
+                    rounds = tuple(p for p in r.group_probes if p.get("_owner", owner) == owner
+                                   and p.get("_endpoint", endpoint) == endpoint
+                                   and p["at"] >= self._exit_quality_since and 0 <= wall - p["at"] <= PROBE_STALE)
+                    was_down = r.beyond_down
+                    internet_known = self._awg_internet(uid, r, rounds, st, hold)
+                    if was_down != r.beyond_down:
+                        self.event("warn" if r.beyond_down else "info",
+                                   Msg("ev.upstream_failed" if r.beyond_down else "ev.upstream_ok", name=u["name"], uid=uid))
+                    health.update(healthy=not r.beyond_down, path_down=r.beyond_down)
                 if fresh:
-                    trusted = tuple(s for s in window if s["at"] >= self._exit_quality_since)
                     if not hold and trusted:
                         r.group_quality = balance.group_quality(trusted, r.group_quality, latency, samples, loss_limit)
+                        if r.group_quality == "unreachable" and not internet_known:
+                            r.group_quality = "stable"    # транспорт работает, выход может вести во внутреннюю сеть
                     path_state = r.group_quality
                     issues = _probe_issues(probe, latency)
                     observations.append((probe["at"], uid, probe.get("_owner", u.get("owner")),
@@ -627,7 +680,7 @@ class TunnelsMixin:
                                     owner))
             if not health.get("healthy") and health.get("state") in ("error", "down", "stale"):
                 path_state = "transport_down"
-            transport = 3 if path_state == "transport_down" else 1 if health.get("healthy") else 0
+            transport = 3 if path_state == "transport_down" else 1 if health.get("handshake_healthy", health.get("healthy")) else 0
             if transport:
                 observations.append((wall, uid, u.get("owner"), (transport, 0, 0, 0)))
             if not hold and path_state != "checking" and (path_state == "transport_down" or
@@ -817,7 +870,7 @@ class TunnelsMixin:
 
     def _socks_health(self, t: system.Target, u: dict, r: UpRT, now: float, links: dict | None = None) -> None:
         """Выход SOCKS5 работает, если жив hev-socks5-tunnel и недавняя проверка прокси прошла.
-        Проверка идёт в фоне раз в минуту, чтобы не задерживать цикл."""
+        Первую ошибку после успешной проверки перепроверяем в фоне перед переключением на резерв."""
         uid = u["id"]
         if config.DRY_RUN:
             ok = r.num != 2 or bool(u.get("owner"))
@@ -830,15 +883,26 @@ class TunnelsMixin:
 
             ip = r.socks_ip if not config.DRY_RUN else None
 
-            def run(uid=uid, conf=conf, ip=ip):
+            def ask():
+                # Из сети сервера AWG, как hev: из сети панели прокси может быть виден иначе.
+                return socks.check_in(t, conf, ip) if ip else socks.check(conf)
+
+            def run():
+                result = None
                 try:
-                    # из сети сервера AWG, как hev: из сети панели прокси может быть виден иначе
-                    self._socks_res[uid] = socks.check_in(t, conf, ip) if ip else socks.check(conf)
+                    result = ask()
+                    if not result["ok"] and (res is None or res["ok"]):
+                        time.sleep(socks.CHECK_RETRY)
+                        result = ask()
                 finally:
-                    self._socks_busy.discard(uid)
-                    ok = bool((self._socks_res.get(uid) or {}).get("ok"))
-                    if ok != bool((self.health.get(uid) or {}).get("healthy")):
-                        self.trigger()      # состояние изменилось — пересчитать правила сразу
+                    with self.lock:
+                        self._socks_busy.discard(uid)
+                        current = self.rt.get(uid)
+                        if current is r and result is not None:
+                            self._socks_res[uid] = result
+                        ok = bool((self._socks_res.get(uid) or {}).get("ok"))
+                        if current is not None and (current is not r or ok != bool(self.health.get(uid, {}).get("healthy"))):
+                            self.trigger()
             threading.Thread(target=run, name=f"socks-{uid}", daemon=True).start()
         alive = r.proc is None or r.proc.poll() is None
         healthy = bool(alive and res and res["ok"] and now - res["at"] < socks.CHECK_FRESH)
@@ -849,14 +913,14 @@ class TunnelsMixin:
         rx = tx = 0
         if not config.DRY_RUN:
             try:
-                if links is not None and r.iface in links:      # из общего ответа прохода (_pass_dumps)
-                    st64 = links[r.iface]
+                if links is not None:                         # из общего ответа прохода (_pass_dumps)
+                    st64 = links.get(r.iface, {})
                 else:
                     p = t.ns(["ip", "-j", "-s", "link", "show", "dev", r.iface], check=False, timeout=10)
                     st64 = (json.loads(p.stdout or "[]") or [{}])[0].get("stats64") or {}
                 # TUN со стороны ядра: rx — пришло от прокси (к клиентам), tx — ушло в прокси
                 rx, tx = st64.get("rx", {}).get("bytes", 0), st64.get("tx", {}).get("bytes", 0)
-            except (ValueError, IndexError, AttributeError):
+            except (ValueError, IndexError, AttributeError, subprocess.TimeoutExpired):
                 pass
         state = "up" if healthy else ("connecting" if not res and now - r.started < CONNECTING_SECS else "stale")
         self.health[uid] = {"state": state, "healthy": healthy, "iface": r.iface, "since": r.started,

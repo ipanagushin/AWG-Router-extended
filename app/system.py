@@ -669,6 +669,9 @@ def _port_mark_done(name: str) -> None:
     а у своего контейнера папка сервера общая, и в неё лёг бы прежний список клиентов."""
     m = _RENAMED.fullmatch(str(_port_mark_get().get("old") or ""))
     if m and m.group(1) == name:
+        from . import selfupdate
+        if "-prev-" in m[0] and selfupdate.installer_running():
+            return
         _port_mark(None)
 
 

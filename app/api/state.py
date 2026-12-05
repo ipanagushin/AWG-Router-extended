@@ -207,7 +207,7 @@ def _group_journal_row(event: dict, account: str, owners: dict, exits: dict, ski
             row[side + "_scope"] = "own"
         elif own_client and u and uid not in skipped and Store.pool_allows(u, pk, account):
             row[side + "_name"] = u["name"]
-            row[side + "_scope"] = "own" if u.get("owner") == account else "pool"
+            row[side + "_scope"] = _exit_scope(u, account)
     if "from" in own_exits and event.get("source_load_pct") is not None:
         row.update(source_load_pct=event["source_load_pct"], threshold_pct=event.get("threshold_pct"))
     if "from" in own_exits and event.get("source_loss_pct") is not None:

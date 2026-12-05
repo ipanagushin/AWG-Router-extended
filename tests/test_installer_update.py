@@ -71,7 +71,8 @@ case "$1 ${2:-}" in
   "info "|"version --format") echo 29.5.0 ;;
   "compose version") echo 2.40.0 ;;
   "buildx version") echo "github.com/docker/buildx v0.17.0 123456" ;;
-  "ps --format"|"ps -a") : ;;
+  "ps --format"|"ps -a") printf '%s\n' "${TEST_AWG_NAMES:-}" ;;
+  "exec custom-awg") exit "${TEST_AWG_EXEC_RC:-0}" ;;
   "inspect -f") echo sha256:old ;;
   "image inspect") echo sha256:new ;;
   "build -t") exit "${BUILD_STATUS:-0}" ;;
@@ -113,6 +114,97 @@ esac''')
             self.assertIn(setting, self.env_file.read_text())
         self.assertEqual((self.installed / "data/state.json").read_text(), "retained panel state")
         self.assertEqual((self.installed / "awg-server/data/awg0.conf").read_text(), "retained VPN state")
+
+    def test_paused_awg_is_not_replaced_when_docker_exec_fails(self):
+        self.env_file.unlink()
+        self.stub("docker", '''
+echo "docker $*" >> "$INSTALLER_TEST_LOG"
+case "$1 ${2:-}" in
+  "info "|"version --format") echo 29.5.0 ;;
+  "compose version") echo 2.40.0 ;;
+  "buildx version") echo "github.com/docker/buildx v0.17.0 123456" ;;
+  "ps --format") echo amnezia-awg2 ;;
+  "exec amnezia-awg2") echo "container is paused" >&2; exit 1 ;;
+  *) exit 1 ;;
+esac''')
+        result, log = self.run_installer(AWGR_PORT="5831", AWGR_MODE="host",
+                                         AWGR_PANEL_URL="https://panel.example.test", AWGR_ENGINE="go")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Could not read the AmneziaWG config in amnezia-awg2", result.stdout + result.stderr)
+        self.assertEqual(log.count("docker exec amnezia-awg2"), 3)
+        self.assertNotRegex(log, r"docker (rename|stop|update|run|rm) ")
+        self.assertFalse(self.env_file.exists())
+
+    def test_update_and_reconfigure_preserve_custom_awg_settings(self):
+        options = "AWG_CONTAINER=custom-awg\nAWG_DIR=/srv/custom-awg\nAWG_IFACE=wg9\nEXIT_ENGINE=go\nACME_HTTP_PORT=8081\n"
+        self.env_file.write_text(ENV.replace("AWG_MODE=host", "AWG_MODE=container") + options)
+        names = "amnezia-awg2\ncustom-awg"
+        result, log = self.run_installer("--update", "--local", TEST_AWG_NAMES=names)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertNotRegex(log, r"docker (ps|exec|stop|rename|run) ")
+        self.log.unlink()
+        result, log = self.run_installer("--reconfigure", "--local", AWGR_MODE="container", TEST_AWG_NAMES=names)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("docker exec custom-awg sh -c", log)
+        self.assertIn("sh /srv/custom-awg wg9", log)
+        self.assertNotRegex(log, r"docker (stop|rename|run) ")
+        for line in options.splitlines():
+            self.assertIn(line + "\n", self.env_file.read_text())
+
+    def test_missing_custom_awg_config_does_not_replace_server(self):
+        original = ENV.replace("AWG_MODE=host", "AWG_MODE=container") + "AWG_CONTAINER=custom-awg\nAWG_DIR=/srv/custom-awg\n"
+        self.env_file.write_text(original)
+        result, log = self.run_installer("--reconfigure", "--local", AWGR_MODE="container",
+                                         TEST_AWG_NAMES="amnezia-awg2\ncustom-awg", TEST_AWG_EXEC_RC="3")
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("Container custom-awg has no AmneziaWG config matching /srv/custom-awg", result.stdout + result.stderr)
+        self.assertEqual(self.env_file.read_text(), original)
+        self.assertNotRegex(log, r"docker (stop|rename|run) ")
+
+    def test_managed_container_update_requires_recovery_marker(self):
+        begin = self.script.index("refresh_own_server() {")
+        end = self.script.index("\n}\n", begin) + 3
+        setup = """
+AWG_MODE=container INSTALL_AWG= AMN=amnezia-awg2 SRV_NAME=amnezia-awg2
+our_container() { return 0; }
+image_ref() { echo image; }
+pull_image() { return 0; }
+saved_port() { echo 47823; }
+step() { :; }
+warn() { echo "$*"; }
+mktemp() { return 1; }
+docker() {
+  case "$1" in
+    inspect) echo old ;;
+    image) echo new ;;
+    *) touch "$DIR/container-changed"; return 1 ;;
+  esac
+}
+"""
+        result = subprocess.run(["bash", "-uo", "pipefail", "-c", setup + self.script[begin:end] + "\nrefresh_own_server"],
+                                env={**os.environ, "DIR": str(self.installed), "SRV_DATA": str(self.installed)},
+                                capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("Could not record the container update", result.stdout)
+        self.assertFalse((self.installed / "container-changed").exists())
+
+    def test_apt_candidate_checks_the_complete_policy_output(self):
+        begin = self.script.index("apt_has() {")
+        end = self.script.index("\nver_ge()", begin)
+        script = self.script[begin:end] + """
+set -o pipefail
+apt-cache() {
+  case "$2" in
+    available) printf '  Candidate: 2.40.0\n' ;;
+    missing) printf '  Candidate: (none)\n' ;;
+    failure) printf '  Candidate: 2.40.0\n'; return 1 ;;
+  esac
+  printf '%0200000d\n' 0
+}
+apt_has available && ! apt_has missing && ! apt_has failure
+"""
+        result = subprocess.run(["bash", "-c", script], capture_output=True, text=True, timeout=5)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_fresh_install_uses_an_existing_awg_host_behind_nginx(self):
         self.env_file.unlink()

@@ -112,6 +112,10 @@ jobs:
         if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/domains_socks_e2e.py
 
+      - name: DNS filter survives routing reload in the kernel
+        if: always()
+        run: sudo env DRY_RUN=1 PANEL_PASSWORD=test-password "$(which python)" -m unittest tests.test_v121.NftQuicTest.test_domain_set_survives_ruleset_reload_in_kernel
+
       - name: Exit check against the real internet (probe.py)
         # настоящие 1.1.1.1 и 8.8.8.8: задержка до первого байта ответа, IP, UDP (QUIC). Интернет машины
         # GitHub — не наш код, поэтому выпуск не держит

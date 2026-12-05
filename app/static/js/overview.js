@@ -302,7 +302,7 @@ function speedOverview() {
   const scale = Math.max(1, ...ranked.flatMap((c) => c.traffic[field]));
   return `
   <section class="section speed-overview">
-    <div class="section-head"><h2>${esc(t("speed.title"))}</h2><button class="btn sm" data-goto="clients">${esc(t("tab.clients"))}</button></div>
+    <div class="section-head"><h2>${esc(t("speed.title"))}</h2><button class="btn" data-goto="clients">${esc(t("tab.clients"))}</button></div>
     <div class="panel speed-layout">
       <div class="panel-pad speed-panel">
         <div class="speed-head"><h3>${esc(t("speed.total"))}</h3>
@@ -394,7 +394,7 @@ function balanceActivityOverview() {
     .join("");
   return `<section class="section">
     <div class="section-head"><h2>${esc(t("gj.exit_activity"))}</h2>
-      <button class="btn sm" data-goto="exits">${esc(t("tab.exits"))}</button></div>
+      <button class="btn" data-goto="exits">${esc(t("tab.exits"))}</button></div>
     ${
       rows
         ? `<div class="panel"><table class="table responsive pool-table balance-exits">
@@ -413,7 +413,7 @@ function balanceJournalOverview() {
   return `<section class="section">
     <div class="section-head"><h2>${esc(t(group ? "gj.my_journal" : "gj.journal"))}</h2>
       <div class="actions balance-export">
-        <button type="button" id="balance-show-history" class="btn sm" data-icon="history">${esc(t("gj.history"))}</button>
+        <button type="button" id="balance-show-history" class="btn" data-icon="history">${esc(t("gj.history"))}</button>
         ${
           group
             ? ""
@@ -423,20 +423,20 @@ function balanceJournalOverview() {
         </select>
           ${["jsonl", "csv"]
             .map(
-              (kind) => `<a class="btn sm" data-balance-format="${kind}" download="balance-journal.${kind}"
+              (kind) => `<a class="btn" data-balance-format="${kind}" download="balance-journal.${kind}"
           href="api/balance-journal/${kind}/${balanceExportDays}" aria-label="${esc(t("gj.download", { format: kind.toUpperCase() }))}">${kind.toUpperCase()}</a>`
             )
             .join("")}`
         }
       </div>
     </div>
-    ${balanceJournalList(recent)}
+    <div class="panel panel-pad balance-journal">${balanceJournalList(recent)}</div>
   </section>`;
 }
 
 function balanceJournalList(rows) {
   const group = groupAdmin();
-  const date = dateFmt({ day: "numeric", month: "long" });
+  const date = dateFmt({ weekday: "short", day: "numeric", month: "long" });
   const clock = dateFmt({ hour: "2-digit", minute: "2-digit" });
   let day = "";
   const exit = (id, name, scope, position) =>
@@ -449,17 +449,17 @@ function balanceJournalList(rows) {
     return `<button class="balance-client" type="button" data-speed-client="${esc(e.client)}"><bdi>${esc(e.client_name || t("cl.unnamed"))}</bdi></button>`;
   };
   return rows.length
-    ? `<ol class="balance-journal-list">${rows
+    ? `<ol class="event-list">${rows
         .map((e) => {
           const stamp = new Date(e.at * 1000);
           const label = date.format(stamp);
-          const heading = day === label ? "" : `<li class="journal-day">${esc(label)}</li>`;
+          const heading = day === label ? "" : `<li class="event-day">${esc(label)}</li>`;
           day = label;
           return (
             heading +
-            `<li class="journal-entry" data-result="${esc(e.status)}">
-        <time class="journal-time" datetime="${stamp.toISOString()}">${esc(clock.format(stamp))}</time>
-        <div class="journal-client">${client(e)}</div>
+            `<li class="event-row journal-entry" data-result="${esc(e.status)}">
+        <div class="journal-identity"><div class="journal-client">${client(e)}</div>
+          <time class="event-time" datetime="${stamp.toISOString()}">${esc(clock.format(stamp))}</time></div>
         <div class="journal-change"><div class="journal-route">
           ${exit(e.from, e.from_name, e.from_scope, "from")}<span class="journal-arrow" aria-hidden="true">→</span>${exit(e.to, e.to_name, e.to_scope, "to")}</div>
         <div class="journal-reason">${esc(t("gj.reason_" + e.reason))}
@@ -474,7 +474,7 @@ function balanceJournalList(rows) {
                 )}</div>`
               : ""
           }</div></div>
-        <span class="journal-result"><i aria-hidden="true">${e.status === "applied" ? "✓" : "!"}</i> ${esc(t("gj." + e.status))}</span>
+        <span class="quality-chip journal-result">${esc(t("gj." + e.status))}</span>
       </li>`
           );
         })
@@ -496,15 +496,15 @@ function openOverviewHistory(endpoint, title, table, exit = null) {
     `${
       exit
         ? `<div class="seg quality-history-filter" role="group" aria-label="${esc(t("quality.pick_exit"))}">
-      <button type="button" aria-pressed="true" data-history-filter="all">${esc(t("quality.all_exits"))}</button>
-      <button type="button" aria-pressed="false" data-history-filter="selected" title="${esc(exit.name)}"><bdi>${esc(exit.name)}</bdi></button>
+      <button type="button" aria-pressed="true" data-history-filter="all"><bdi>${esc(t("quality.all_exits"))}</bdi></button>
+      <button type="button" aria-pressed="false" data-history-filter="selected" title="${esc(exit.name)}">${exitNameHtml(exit.name, exit.scope === "shared" ? "shared" : null)}</button>
     </div>`
         : ""
     }<div id="balance-history-rows" class="journal-history${endpoint === "exit-history" ? " quality-history-rows" : ""}"></div>`,
     `
     <span id="balance-history-status" class="small muted left" role="status"></span>
-    <button class="btn sm" id="balance-history-prev" disabled>${esc(t("gj.history_prev"))}</button>
-    <button class="btn sm" id="balance-history-next" disabled>${esc(t("gj.history_next"))}</button>`
+    <button class="btn" id="balance-history-prev" disabled>${esc(t("gj.history_prev"))}</button>
+    <button class="btn" id="balance-history-next" disabled>${esc(t("gj.history_next"))}</button>`
   );
   const output = $("#balance-history-rows"),
     status = $("#balance-history-status");
@@ -542,7 +542,7 @@ function openOverviewHistory(endpoint, title, table, exit = null) {
     } catch (e) {
       if (request !== sequence || !output.isConnected || !dialog.open || e instanceof AuthError) return;
       if (!snapshot) {
-        output.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn sm" type="button">${esc(t("btn.retry"))}</button>`;
+        output.innerHTML = `<p class="err">${esc(e.message)}</p><button class="btn" type="button">${esc(t("btn.retry"))}</button>`;
         $("button", output).onclick = () => load(target, true);
       } else {
         status.textContent = e.message;
@@ -685,13 +685,28 @@ function qualityTransport(transport, historical = false) {
   return qualityProbe(socks ? "SOCKS5" : "AWG", [tone, t(label)], details);
 }
 
+const QUALITY_ROUTE_ICONS = {
+  router: `<rect x="3" y="11" width="18" height="9" rx="2" />
+    <path d="M6 4v7M18 4v7M7 15.5h.01M10.5 15.5h.01M14 15.5h3" />`,
+  exit: `<rect x="3" y="4" width="18" height="6.5" rx="1.75" />
+    <rect x="3" y="13.5" width="18" height="6.5" rx="1.75" />
+    <path d="M7 7.25h.01M7 16.75h.01M12 7.25h5M12 16.75h5" />`,
+  resource: `<circle cx="12" cy="12" r="9" />
+    <path d="M3 12h18M12 3c5 5 5 13 0 18-5-5-5-13 0-18Z" />`
+};
+
 function qualityTopology(row, tls, udp) {
   const { service = "starting", status, hold } = S.node_health || {};
   const unconfirmed = ["idle", "quality.route_unconfirmed"];
-  const nodeWarning = service === "ok" && (hold || (status && !["ok", "checking"].includes(status)));
-  const router = nodeWarning
-    ? ["warn", "pool.attention"]
-    : [service === "down" ? "bad" : service === "ok" ? "ok" : "idle", "node_health.service_" + service];
+  const nodeWarning = hold || (status && !["ok", "checking"].includes(status));
+  const router =
+    service === "down"
+      ? ["bad", "pool.unavailable"]
+      : service !== "ok"
+        ? ["idle", "pool.checking"]
+        : nodeWarning
+          ? ["warn", "pool.attention"]
+          : ["ok", "pool.available"];
 
   let exit = row.status === "disabled" ? ["idle", "bal.off"] : unconfirmed;
   let resources = unconfirmed;
@@ -714,7 +729,10 @@ function qualityTopology(row, tls, udp) {
 
   const node = (kind, label, [tone, state], linkTone) => {
     const body = `
-      <i class="quality-node quality-node-${kind}" aria-hidden="true"></i>
+      <span class="quality-node" aria-hidden="true">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round"
+          stroke-linejoin="round" focusable="false">${QUALITY_ROUTE_ICONS[kind]}</svg>
+      </span>
       <span class="quality-route-name">${esc(t(label))}</span>
       <small class="quality-route-state">${esc(t(state))}</small>`;
     return `<li class="quality-route-point" data-tone="${tone}">
@@ -956,7 +974,7 @@ function qualityIntervalLog(body, entries, period, limit, retainOpen = true) {
     })
     .join(
       ""
-    )}</ol>${rows.length > limit ? `<button type="button" class="btn sm quality-interval-more">${esc(t("tab.more"))}</button>` : ""}`;
+    )}</ol>${rows.length > limit ? `<button type="button" class="btn quality-interval-more">${esc(t("tab.more"))}</button>` : ""}`;
   if (focused) {
     $$("details[data-interval-row]", body)
       .find((el) => el.dataset.intervalRow === focused)
@@ -1246,7 +1264,7 @@ function qualityCard({ row, tone }) {
     data-running="${!!row.probe_running}">
     <div class="quality-summary">
       <div class="quality-card-head">
-        <h3 class="quality-name"><bdi>${esc(row.name)}</bdi>${row.owner ? `<small><bdi>${esc(row.owner)}</bdi></small>` : ""}</h3>
+        <h3 class="quality-name">${exitNameHtml(row.name, row.scope === "shared" ? "shared" : null)}${row.owner ? `<small><bdi>${esc(row.owner)}</bdi></small>` : ""}</h3>
         <div class="quality-card-meta">${qualityStateHtml(row, tone)}${row.probe?.at ? sampleTimestamp(row.probe.at) : ""}</div>
       </div>
       <div class="quality-observation">
@@ -1261,11 +1279,11 @@ function qualityHistory(rows) {
   const dayFormat = dateFmt({ weekday: "short", day: "numeric", month: "long" });
   const clockFormat = dateFmt({ hour: "2-digit", minute: "2-digit" });
   let day = "";
-  return `<ol class="quality-events">${rows
+  return `<ol class="event-list quality-events">${rows
     .map((event) => {
       const eventDate = new Date(event.at * 1000);
       const eventDay = dayFormat.format(eventDate);
-      const dayHeading = day !== eventDay ? `<li class="quality-event-day">${esc(eventDay)}</li>` : "";
+      const dayHeading = day !== eventDay ? `<li class="event-day">${esc(eventDay)}</li>` : "";
       day = eventDay;
       const tone = qualityTone(event);
       const label =
@@ -1283,11 +1301,11 @@ function qualityHistory(rows) {
       const sampleTime = event.probe?.at;
       return (
         dayHeading +
-        `<li class="quality-event" data-tone="${tone}">
+        `<li class="event-row quality-event" data-tone="${tone}">
         <div class="quality-event-head">
-          <div class="quality-event-name"><bdi>${esc(event.name)}</bdi>
+          <div class="quality-event-name">${exitNameHtml(event.name, event.scope === "shared" ? "shared" : null)}
             ${event.owner ? `<small class="muted"><bdi>${esc(event.owner)}</bdi></small>` : ""}</div>
-          <time datetime="${eventDate.toISOString()}">${esc(clockFormat.format(eventDate))}</time>
+          <time class="event-time" datetime="${eventDate.toISOString()}">${esc(clockFormat.format(eventDate))}</time>
         </div>
         <div class="quality-event-context">
           <div class="quality-event-change">
@@ -1328,8 +1346,8 @@ function qualityRows() {
 function qualityChoice({ row, tone, key }) {
   return `<button class="quality-choice" type="button" id="quality-pick-${esc(key)}"
     data-quality-pick="${esc(key)}" data-tone="${tone}" aria-pressed="${key === selectedQualityExit}">
-      <span class="quality-choice-name"><bdi>${esc(row.name)}</bdi>
-        ${row.owner ? `<small><bdi>${esc(row.owner)}</bdi></small>` : row.scope === "shared" ? `<small>${esc(t("out.scope_shared"))}</small>` : ""}</span>
+      <span class="quality-choice-name">${exitNameHtml(row.name, row.scope === "shared" ? "shared" : null)}
+        ${row.owner ? `<small><bdi>${esc(row.owner)}</bdi></small>` : ""}</span>
       <span class="quality-choice-status">${esc(qualityStatus(row, tone))}</span>
     </button>`;
 }
@@ -1401,8 +1419,8 @@ function exitQualityOverview() {
   return `<section id="exit-quality" class="section quality-overview">
     <div class="section-head quality-section-head"><h2>${esc(t("quality.title"))}</h2>
       <div class="quality-section-actions">
-        ${rows.length > 2 ? `<button id="quality-search-open" class="btn sm" type="button" data-icon="search">${esc(t("quality.pick_exit"))}</button>` : ""}
-        <button id="exit-show-history" class="btn sm" type="button" data-icon="history">${esc(t("quality.history_button"))}</button>
+        ${rows.length > 2 ? `<button id="quality-search-open" class="btn" type="button" data-icon="search">${esc(t("quality.pick_exit"))}</button>` : ""}
+        <button id="exit-show-history" class="btn" type="button" data-icon="history">${esc(t("quality.history_button"))}</button>
       </div>
     </div>
     <div class="node-notice-slot" role="status">${nodeHealthNotice()}</div>
@@ -1546,7 +1564,7 @@ function viewOverview() {
     const label = !p ? "btn.check" : p === "…" ? null : p.ok ? "btn.refresh" : "btn.again";
     return (
       `<span class="probe-res">${probeHtml(k)}</span>` +
-      (label ? ` <button class="btn sm" data-icon="probe" data-probe="${esc(k)}">${esc(t(label))}</button>` : "")
+      (label ? ` <button class="btn" data-icon="probe" data-probe="${esc(k)}">${esc(t(label))}</button>` : "")
     );
   };
 
@@ -1649,7 +1667,7 @@ function countryButtons() {
   if (S.routing.rules.length || !S.country_presets) return "";
   const order = (COUNTRY_ORDER[LANG] || COUNTRY_ORDER.ru).filter((cc) => S.country_presets[cc]);
   return `<div class="cp-box"><p class="small muted">${esc(t("cp.hint"))}</p>
-    <div class="cp-btns">${order.map((cc) => `<button class="btn sm" data-cp="${cc}">${esc(t("cp.apply_" + cc))}</button>`).join("")}</div>
+    <div class="cp-btns">${order.map((cc) => `<button class="btn" data-cp="${cc}">${esc(t("cp.apply_" + cc))}</button>`).join("")}</div>
     ${S.settings.panel_dns ? "" : `<p class="small muted">${esc(t("cp.dns_note"))}</p>`}</div>`;
 }
 async function applyCountry(cc, b) {
