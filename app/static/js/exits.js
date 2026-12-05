@@ -113,25 +113,7 @@ function exitTrafficDetails(u, showSpeed = true) {
     ${showSpeed && u.enabled ? `<div><span>${esc(t("ex.speed"))}</span><b>${speedHtml(u, false)}</b></div>` : ""}`;
 }
 function viewExitPool() {
-  if (!groupAdmin()) return viewExits();
-  const owned = viewExits();
-  const shared = viewSharedExits();
-  return (S.upstreams.length ? owned + shared : shared + owned) + viewKeyExits(S.key_exits || []) + viewPool();
-}
-
-function viewSharedExits() {
-  const exits = S.shared_exits || [];
-  if (!exits.length) return "";
-  const rows = exits
-    .map(
-      (u) => `<li class="shared-exit-row"><div class="shared-exit-info">
-      <b><bdi>${esc(u.name)}</bdi></b>${u.automatic ? "" : `<small class="muted">${esc(t("sharing.manual_only"))}</small>`}</div>
-      <div class="shared-exit-status">${poolStatusHtml(poolDisplayStatus(u))}${u.latency_ms == null ? "" : `<small class="muted">${esc(t("probe.ms", { n: u.latency_ms }))}</small>`}</div></li>`
-    )
-    .join("");
-  return `<section class="section"><div class="section-head"><div><h2>${esc(t("sharing.received"))}</h2>
-    <p class="small muted">${esc(t("sharing.received_description"))}</p></div></div>
-    <ul class="shared-exit-list">${rows}</ul></section>`;
+  return viewExits() + (groupAdmin() ? viewKeyExits(S.key_exits || []) + viewPool() : "");
 }
 
 function viewKeyExits(exits) {
@@ -205,9 +187,11 @@ function viewExits() {
   const cards = S.upstreams
     .map((u) => {
       const h = u.health || {};
+      const delegated = group && u.scope === "shared";
       const accessMode = group ? "" : u.sharing?.mode;
       const sharingStatus = [
         accessMode ? esc(t("sharing.mode_" + accessMode)) : "",
+        delegated && u.automatic === false ? esc(t("sharing.manual_only")) : "",
         u.sharing?.pending ? `<span role="status">${esc(t("sharing.pending"))}</span>` : ""
       ].filter(Boolean);
       const issues = u.enabled ? h.probe_issues || [] : [];
@@ -250,7 +234,7 @@ function viewExits() {
       ${group ? "" : '<div class="exit-bar"></div>'}
       <div class="exit-main">
         <div class="exit-head">
-          <h3><bdi>${esc(u.name)}</bdi>${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
+          <h3><bdi>${esc(u.name)}</bdi>${delegated ? ` <span class="tag">${esc(t("out.scope_shared"))}</span>` : ""}${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
           <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled") + sep("phrase") + u.name)}"><span></span></label>
         </div>
         <div class="exit-health">
@@ -316,7 +300,7 @@ function viewExits() {
             ${u.sharing.groups.length ? `<span class="exit-share-count">${esc(fmtNum(u.sharing.groups.length))}</span>` : ""}</button>`
               : ""
           }
-          <button class="btn sm danger" data-icon="delete" data-del="${u.id}" aria-label="${esc(t("btn.delete"))}" title="${esc(t("btn.delete"))}"><span>${esc(t("btn.delete"))}</span></button>
+          ${delegated ? "" : `<button class="btn sm danger" data-icon="delete" data-del="${u.id}" aria-label="${esc(t("btn.delete"))}" title="${esc(t("btn.delete"))}"><span>${esc(t("btn.delete"))}</span></button>`}
           ${group ? "" : `<span class="probe-res" data-probe-res="up:${u.id}">${probeHtml("up:" + u.id)}</span>`}
         </div>
       </div>
@@ -345,11 +329,11 @@ function viewExits() {
   return `
   <section class="section">
     <div class="section-head">
-      <div><h2>${esc(t(group ? "quality.own_exits" : "ex.title"))}</h2>${group ? "" : `<p class="muted small">${esc(t("ex.subtitle"))}</p>`}</div>
+      <div><h2>${esc(t("ex.title"))}</h2>${group ? "" : `<p class="muted small">${esc(t("ex.subtitle"))}</p>`}</div>
       <button class="btn primary" id="add-up">${esc(t("ov.add_exit"))}</button>
     </div>
     ${off}${shapingNotice()}
-    ${cards ? (group ? `<div class="panel owned-exit-list">${cards}</div>` : cards) : group ? `<p class="small muted">${esc(t("sharing.no_owned"))}</p>` : `<div class="panel empty"><p>${esc(t("ex.empty"))}</p><p class="small">${esc(t("ex.empty_hint"))}</p></div>`}
+    ${cards ? (group ? `<div class="panel owned-exit-list">${cards}</div>` : cards) : group ? `<p class="small muted">${esc(t("sharing.no_managed"))}</p>` : `<div class="panel empty"><p>${esc(t("ex.empty"))}</p><p class="small">${esc(t("ex.empty_hint"))}</p></div>`}
     ${direct}
   </section>`;
 }
@@ -743,6 +727,7 @@ const looksSocks = (s) =>
 async function editUpstream(id) {
   const groupAdminEditing = groupAdmin();
   const u = id ? upstreamById(id) : null;
+  const delegated = groupAdminEditing && u?.scope === "shared";
   const groupCapacity = groupAdminEditing || !!u?.owner;
   const currentPreference = u?.group_preference || "normal";
   const capacityAttrs = groupCapacity ? "required" : `placeholder="${esc(t("cl.no_limit"))}"`;
@@ -781,6 +766,7 @@ async function editUpstream(id) {
   openModal(
     u ? t("ex.modal_title", { name: u.name }) : t("ex.new"),
     `
+    ${delegated ? `<p class="small muted">${esc(t("sharing.edit_hint"))}</p>` : ""}
     <div class="field"><span>${esc(t("ex.kind"))}</span>
       <div class="seg" id="u-kind"><button type="button" data-v="awg">AmneziaWG</button><button type="button" data-v="socks5">SOCKS5</button></div>
       ${u ? `<span class="hint">${esc(t("ex.kind_locked"))}</span>` : ""}</div>
@@ -831,7 +817,7 @@ async function editUpstream(id) {
     </div>
     <p class="small muted" style="margin:-6px 0 14px">${esc(t(groupCapacity ? "acc.capacity_hint" : "ex.rate_hint"))}</p>
     ${
-      u?.owner
+      u?.owner && !delegated
         ? `<div class="field exit-client-rate-source">
       ${
         u.primary
@@ -962,6 +948,7 @@ async function editUpstream(id) {
       );
     };
   draw();
+  const groupFields = { name: "#u-name", quota_gb: "#u-quota", rate_down: "#u-rd", rate_up: "#u-ru" };
   $("#u-save").onclick = async () => {
     if (badNumber(["u-quota", "u-rd", "u-ru"])) return;
     const body = {
@@ -970,6 +957,11 @@ async function editUpstream(id) {
       rate_down: $("#u-rd").value.trim() || null,
       rate_up: $("#u-ru").value.trim() || null
     };
+    if (u && groupAdminEditing)
+      for (const [key, selector] of Object.entries(groupFields)) {
+        const input = $(selector);
+        if (input.value.trim() === input.defaultValue.trim()) delete body[key];
+      }
     if (!groupAdminEditing) body.fallback = $("#u-fb").value;
     if (!groupAdminEditing && !u?.owner) body.quota_action = $("#u-qa").value;
     if ($("#u-rates-default")?.checked) body.primary = true;
@@ -984,7 +976,8 @@ async function editUpstream(id) {
             };
     const c = ta.value.trim();
     if (!u || c !== conf.trim()) body.config = c;
-    if (kind === "socks5") body.quic = $("#u-quic").checked;
+    if (kind === "socks5" && (!u || !groupAdminEditing || $("#u-quic").checked !== $("#u-quic").defaultChecked))
+      body.quic = $("#u-quic").checked;
     if (!groupAdminEditing && (routeTouched || !u)) {
       const picked = $$("#u-route [data-rl]")
         .filter((x) => x.checked)

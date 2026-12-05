@@ -290,7 +290,7 @@ function outChip(v, extra = "") {
   if (typeof v === "string" && v.startsWith("up:")) {
     const u = upstreamById(v.slice(3));
     if (!u) return `<span class="line block">${esc(t("out.deleted"))}</span>`;
-    return `<span class="line" style="--c:${lineVar(u)}" title="${esc(u.name)}">${exitNameHtml(u.name, groupAdmin() ? "own" : null)}${extra}</span>`;
+    return `<span class="line" style="--c:${lineVar(u)}" title="${esc(u.name)}">${exitNameHtml(u.name, u.scope)}${extra}</span>`;
   }
   return `<span class="line">${esc(v)}</span>`;
 }

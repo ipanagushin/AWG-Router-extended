@@ -188,8 +188,10 @@ def _account_permission(st: dict, account: str, scope: str | None, params: dict)
         return
     if scope == "client" and st.get("client_owners", {}).get(params.get("pk")) == account:
         return
-    if scope == "exit" and (Store.upstream(st, params.get("uid")) or {}).get("owner") == account:
-        return
+    if scope in ("exit", "manage-exit"):
+        u = Store.upstream(st, params.get("uid")) or {}
+        if u.get("owner") == account or scope == "manage-exit" and account in Store.full_exit_groups(u):
+            return
     bad("err.forbidden", 403)
 
 

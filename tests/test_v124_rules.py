@@ -431,7 +431,9 @@ class RuleBalanceTest(unittest.TestCase):
         """Вход: правило по адресам с двумя рабочими выходами, несколько клиентов. Ожидание: клиенты распределены по
         обоим выходам; в политике клиента — Sticky на его выход (открытые соединения не переезжают)."""
         st = self.put_rule()
-        self.e._balance(st)
+        # Распределение по двум выходам проверяется при равной нагрузке.
+        with mock.patch.object(self.e.balancer, "exit_rate", {}):
+            self.e._balance(st)
         plan = self.e.rbal_plan["r_bal"]
         pks = [c["public_key"] for c in self.e.clients if c.get("ip")]
         self.assertEqual(set(plan), set(pks))

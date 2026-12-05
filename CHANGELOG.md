@@ -4,6 +4,12 @@
 
 <a id="en"></a>
 
+## 2.1.1
+
+- Delegated exits now appear alongside owned exits. Recipients can manage the shared exit and view its availability history.
+
+[Full release notes and upgrade instructions](release-notes/v2.1.1.md#en)
+
 ## 2.1.0
 
 - Share an owned VPN exit with specific administrator groups. Their clients can use it in automatic routing or pin to it. The panel shows which clients and groups would be affected before access is revoked.
@@ -40,6 +46,12 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.1.1
+
+- Делегированные выходы теперь отображаются рядом с собственными. Получатели могут управлять общим выходом и смотреть историю доступности.
+
+[Полный список изменений и инструкция по обновлению](release-notes/v2.1.1.md#ru)
 
 ## 2.1.0
 

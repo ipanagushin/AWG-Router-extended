@@ -285,12 +285,19 @@ def add_upstream(req):
     return {"id": uid}
 
 
-@app.get("/api/upstreams/{uid}/config", scope="exit")
-def get_upstream_config(req, uid):
-    u = Store.upstream(store.snapshot(), uid)
+def _managed_exit(st: dict, uid: str, account: str | None) -> dict:
+    u = Store.upstream(st, uid)
     if not u:
         bad("err.not_found", 404)
-    return {"config": u["config"]}
+    if account and account not in Store.full_exit_groups(u):
+        bad("err.forbidden", 403)
+    return u
+
+
+@app.get("/api/upstreams/{uid}/config", scope="manage-exit")
+def get_upstream_config(req, uid):
+    account = auth.request_account(req)
+    return {"config": store.peek(lambda st: _managed_exit(st, uid, account)["config"])}
 
 
 def _exit_rates(body: dict) -> dict:
@@ -302,10 +309,10 @@ def _exit_rates(body: dict) -> dict:
     return out
 
 
-@app.put("/api/upstreams/{uid}", scope="exit")
+@app.put("/api/upstreams/{uid}", scope="manage-exit")
 def edit_upstream(req, uid):
     body = req.json()
-    owner = _group_request(req, body, editing=True)
+    account = _group_request(req, body, editing=True)
     quota = None
     if "quota_gb" in body:
         with field("quota_gb"):
@@ -315,10 +322,8 @@ def edit_upstream(req, uid):
         quic = checks.quic(body["quic"]) if "quic" in body else None
 
     def fn(st):
-        u = Store.upstream(st, uid)
-        if not u:
-            bad("err.not_found", 404)
-        if owner and owner != u.get("owner"):
+        u = _managed_exit(st, uid, account)
+        if account and account != u.get("owner") and "primary" in body:
             bad("err.forbidden", 403)
         _set_primary(st, u, body)
         _set_group_preference(u, body)

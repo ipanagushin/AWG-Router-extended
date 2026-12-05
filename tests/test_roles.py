@@ -45,7 +45,7 @@ class GroupAccountTest(unittest.TestCase):
         self.store.mutate(seed)
         for fn, scope in ((clients.user_config, "client"), (clients.put_client_dns, "client"),
                           (clients.client_speed_history, "client"), (state.put_settings, None),
-                          (exits.edit_upstream, "exit"), (state.get_state, "session"),
+                          (exits.edit_upstream, "manage-exit"), (state.get_state, "session"),
                           (exits.probe, None), (backup.get_backup, None)):
             self.assertEqual(auth.app.scopes.get(fn), scope)
         for scope, params in (("client", {"pk": "own"}), ("exit", {"uid": "u1"}), ("create-client", {})):
@@ -104,7 +104,7 @@ class GroupAccountTest(unittest.TestCase):
             auth.auth_mw(req)
             self.assertNotIn("accounts", state.get_state(req))
 
-    def test_owner_can_grant_exit_access_with_revision_without_delegating_management(self):
+    def test_owner_can_grant_exit_management_with_revision(self):
         auth.create_account("boris", "boris-test-password")
         auth.create_account("vera", "vera-test-password")
         self.store.mutate(lambda st: st.update(upstreams=[{"id": "u1", "owner": "anna", "name": "Exit",
@@ -124,6 +124,7 @@ class GroupAccountTest(unittest.TestCase):
             self.assertFalse(Store.can_add_client(self.store.snapshot(), "vera"))
             self.assertTrue(Store.pool_allows(first, "vera-peer", "vera"))
             self.assertNotIn("pool_access", first)
+            auth._account_permission(self.store.snapshot(), "boris", "manage-exit", {"uid": "u1"})
             with self.assertRaises(HTTPError) as err:
                 change("vera", True, None)
             self.assertEqual(err.exception.code, 409)
@@ -168,10 +169,18 @@ class GroupAccountTest(unittest.TestCase):
             owned, = state._state_view("anna")["upstreams"]
             self.assertNotIn("pool_access", owned)
             self.assertNotIn("mode", owned["sharing"])
-            delegated, = state._state_view("boris")["shared_exits"]
+            recipient = state._state_view("boris")
+            delegated, = recipient["upstreams"]
             self.assertEqual(delegated["id"], "u1")
-            self.assertNotIn("public", delegated)
-            self.assertNotIn("mode", delegated)
+            self.assertEqual(delegated["scope"], "shared")
+            self.assertEqual(delegated["kind"], "socks5")
+            self.assertIsNone(delegated["sharing"])
+            self.assertFalse(delegated["primary"])
+            self.assertNotIn("pool_access", delegated)
+            self.assertNotIn("config", delegated)
+            self.assertEqual(recipient["pool"], [])
+            self.assertEqual(recipient["exit_quality"][0]["scope"], "shared")
+            self.assertEqual(state._state_view("vera")["upstreams"], [])
             system, = state._state_view()["upstreams"]
             self.assertEqual(system["pool_access"]["scope"], "owner")
             self.assertEqual(system["sharing"]["mode"], "owner")
@@ -193,6 +202,54 @@ class GroupAccountTest(unittest.TestCase):
             st = self.store.snapshot()
             self.assertFalse(Store.pool_allows(st["upstreams"][0], "boris-key", "boris"))
             self.assertTrue(Store.pool_allows(st["upstreams"][0], "vera-key", "vera"))
+            self.assertEqual(state._state_view("boris")["upstreams"], [])
+
+    def test_delegated_admin_can_edit_and_toggle_but_cannot_manage_access_or_delete(self):
+        auth.create_account("boris", "boris-test-password")
+        config = "socks5://192.0.2.2:1080"
+        self.store.mutate(lambda st: st.update(upstreams=[
+            {"id": "u1", "num": 1, "name": "Private", "owner": "boris", "shared_groups": ["anna"],
+             "config": config, "verified": True, "rate_down": 100, "rate_up": 50},
+            {"id": "u2", "owner": "boris"},
+        ]))
+        req = self.request(auth.app.scopes[exits.edit_upstream], uid="u1")
+        auth.auth_mw(req)
+        eng = Engine(self.store)
+        with mock.patch.multiple(exits, engine=eng, store=self.store):
+            config_req = self.request(auth.app.scopes[exits.get_upstream_config], uid="u1")
+            auth.auth_mw(config_req)
+            self.assertEqual(exits.get_upstream_config(config_req, "u1"), {"config": config})
+            personal_or_system_fields = ({"primary": True}, {"shared_groups": []}, {"pool_access": None})
+            for body in personal_or_system_fields:
+                req.json = lambda: body
+                with self.subTest(body=body), self.assertRaises(HTTPError) as err:
+                    exits.edit_upstream(req, "u1")
+                self.assertEqual(err.exception.code, 403)
+            edited = {"name": "Updated", "config": "socks5://192.0.2.3:1080",
+                      "rate_down": 80, "quota_gb": 3, "group_preference": "preferred"}
+            req.json = lambda: edited
+            exits.edit_upstream(req, "u1")
+            req.json = lambda: {"enabled": False}
+            exits.edit_upstream(req, "u1")
+            saved = Store.upstream(self.store.snapshot(), "u1")
+            self.assertEqual((saved["name"], saved["config"], saved["rate_down"], saved["quota"],
+                              saved["group_preference"], saved["enabled"], saved["owner"], saved["shared_groups"]),
+                             ("Updated", edited["config"], 80, 3 * 1024 ** 3, "preferred", False, "boris", ["anna"]))
+            for handler in (exits.get_exit_delete_info, exits.del_upstream,
+                            exits.get_exit_sharing, exits.edit_exit_sharing):
+                with self.subTest(handler=handler.__name__), self.assertRaises(HTTPError) as err:
+                    auth.auth_mw(self.request(auth.app.scopes[handler], uid="u1"))
+                self.assertEqual(err.exception.code, 403)
+            for handler in (exits.get_upstream_config, exits.edit_upstream):
+                with self.assertRaises(HTTPError) as err:
+                    auth.auth_mw(self.request(auth.app.scopes[handler], uid="u2"))
+                self.assertEqual(err.exception.code, 403)
+
+            self.store.mutate(lambda st: Store.upstream(st, "u1").update(shared_groups=[]))
+            for handler, prepared_req in ((exits.get_upstream_config, config_req), (exits.edit_upstream, req)):
+                with self.assertRaises(HTTPError) as err:
+                    handler(prepared_req, "u1")
+                self.assertEqual(err.exception.code, 403)
 
     def test_only_system_admin_can_read_or_change_a_non_delegable_exit_mode(self):
         auth.create_account("boris", "boris-test-password")
@@ -718,7 +775,7 @@ class GroupAccountTest(unittest.TestCase):
                     state.balance_history(req, page, snapshot)
                 self.assertEqual(err.exception.code, 400)
 
-    def test_exit_quality_and_history_are_limited_to_owned_exits_for_group_admins(self):
+    def test_exit_quality_and_history_are_limited_to_owned_and_delegated_exits(self):
         st = self.store.snapshot()
         st["client_owners"] = {"peer": "anna", "other": "boris"}
         st["upstreams"] = [
@@ -726,17 +783,21 @@ class GroupAccountTest(unittest.TestCase):
             {"id": "hidden", "name": "Hidden", "owner": "boris",
              "pool_access": {"scope": "selected", "clients": ["other"]}},
             {"id": "own", "name": "Own exit", "owner": "anna"},
+            {"id": "delegated", "name": "Delegated exit", "owner": "boris", "shared_groups": ["anna"]},
         ]
         now = int(time.time())
         event = {"at": now, "exit": "public", "name": "Old public name", "owner": "boris",
                  "signal": "path", "status": "lossy", "previous": "stable", "probe": {"udp_loss_pct": 33}}
         e = Engine(self.store)
         e.exit_journal.append([event, {**event, "exit": "own"}, {**event, "exit": "hidden"},
-                               {**event, "exit": "own", "owner": "anna"}], now)
+                               {**event, "exit": "own", "owner": "anna"}, {**event, "exit": "delegated"},
+                               {**event, "exit": "delegated", "owner": "anna"}], now)
         e.exit_availability.record([(now, "own", "anna", (1, 1, 1, 2)),
-                                    (now, "own", "boris", (0, 0, 3, 0))], now)
-        self.assertEqual([u["id"] for u in state._quality_exits(st, "anna")], ["own"])
-        self.assertEqual([u["id"] for u in state._quality_exits(st, None)], ["public", "hidden", "own"])
+                                    (now, "own", "boris", (0, 0, 3, 0)),
+                                    (now, "delegated", "boris", (1, 1, 2, 0)),
+                                    (now, "delegated", "anna", (0, 0, 3, 0))], now)
+        self.assertEqual([u["id"] for u in state._quality_exits(st, "anna")], ["own", "delegated"])
+        self.assertEqual([u["id"] for u in state._quality_exits(st, None)], ["public", "hidden", "own", "delegated"])
         with (mock.patch.object(state, "engine", e), mock.patch.object(state.store, "snapshot", return_value=st),
               mock.patch.object(state.time, "time", return_value=now)):
             group = state.exit_history(SimpleNamespace(account="anna"), "1", "0")["rows"]
@@ -744,16 +805,19 @@ class GroupAccountTest(unittest.TestCase):
             user = SimpleNamespace(account="anna", headers={"X-AWGR-Exit": "public"})
             self.assertEqual(state.exit_history(user, "1", "0")["rows"], [])
             self.assertEqual(state.exit_availability(user, "own", "hour")["cells"][-1], [1, 1, 1, 2])
+            self.assertEqual(state.exit_availability(user, "delegated", "hour")["cells"][-1], [1, 1, 2, 0])
             self.assertEqual(state.exit_availability(SimpleNamespace(), "own", "hour")["cells"][-1], [1, 1, 3, 2])
             preview = state.exit_availability_preview(user)["exits"]
-            self.assertEqual(list(preview), ["own"])
+            self.assertEqual(list(preview), ["own", "delegated"])
             self.assertEqual(preview["own"][-1]["aggregated"], [0, 1, 0])
+            self.assertEqual(preview["delegated"][-1]["aggregated"], [0, 1, 0])
             self.assertEqual(state.exit_availability_preview(SimpleNamespace()), {})
             with self.assertRaises(HTTPError) as err:
                 state.exit_availability(user, "public", "hour")
             self.assertEqual(err.exception.code, 404)
             stamp = str(now // 150 * 150)
             self.assertEqual([r["state"] for r in state.exit_availability_details(user, "own", "hour", stamp)], [2])
+            self.assertEqual([r["state"] for r in state.exit_availability_details(user, "delegated", "hour", stamp)], [2])
             self.assertEqual({r["state"] for r in state.exit_availability_details(SimpleNamespace(), "own", "hour", stamp)},
                              {2, 3})
             with self.assertRaises(HTTPError) as err:
@@ -762,11 +826,11 @@ class GroupAccountTest(unittest.TestCase):
             with self.assertRaises(HTTPError) as err:
                 state.exit_availability_details(user, "own", "hour", str(int(stamp) + 1))
             self.assertEqual(err.exception.code, 400)
-        self.assertEqual([r["name"] for r in group], ["Own exit"])
+        self.assertEqual([(r["name"], r["scope"]) for r in group], [("Delegated exit", "shared"), ("Own exit", "own")])
         self.assertEqual(group[0]["probe"], {"udp_loss_pct": 33})
         self.assertNotIn("owner", group[0])
         self.assertNotIn("exit", group[0])
-        self.assertEqual(len(system), 4)
+        self.assertEqual(len(system), 6)
 
     def test_quality_history_uses_the_same_latency_threshold_for_both_roles(self):
         st = self.store.snapshot()
@@ -889,8 +953,8 @@ class GroupAccountTest(unittest.TestCase):
             "client": {"put_limits", "create_share", "renew_share", "delete_share", "put_client", "put_client_cps",
                        "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns",
                        "client_speed_history"},
-            "exit": {"get_upstream_config", "edit_upstream", "get_exit_delete_info", "del_upstream",
-                     "edit_exit_sharing", "get_exit_sharing"},
+            "manage-exit": {"get_upstream_config", "edit_upstream"},
+            "exit": {"get_exit_delete_info", "del_upstream", "edit_exit_sharing", "get_exit_sharing"},
         }
         actual = {}
         for handler, scope in auth.app.scopes.items():

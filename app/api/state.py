@@ -133,11 +133,14 @@ def _visible_group_exits(st: dict, account: str, *,
 def _quality_exits(st: dict, account: str | None) -> list[dict]:
     if account is None:
         return st["upstreams"]
-    return [u for u in st["upstreams"] if u.get("owner") == account]
+    return sorted((u for u in st["upstreams"] if account in Store.full_exit_groups(u)),
+                  key=lambda u: u.get("owner") != account)
 
 
 def _quality_scope(u: dict, account: str | None) -> str:
-    return "own" if u.get("owner") == account else "pool"
+    if account is not None:
+        return _exit_scope(u, account)
+    return "own" if u.get("owner") is None else "pool"
 
 
 def _quality_row(u: dict, account: str | None) -> dict:
@@ -240,7 +243,7 @@ def exit_history(req, page, snapshot):
         if account is None:
             return {k: v for k, v in event.items() if k != "audience"}
         u = visible.get(event.get("exit"))
-        if u is None or event.get("owner") != account:
+        if u is None or event.get("owner") != u.get("owner"):
             return None
         return {**{k: event.get(k) for k in ("at", "signal", "status", "previous", "probe")},
                 "name": u["name"], "scope": _quality_scope(u, account)}
@@ -248,31 +251,32 @@ def exit_history(req, page, snapshot):
     return _history_page(engine.exit_journal, page, snapshot, project)
 
 
-def _availability_account(req, uid, period):
+def _availability_owner(req, uid, period):
     if period not in AVAILABILITY_PERIODS:
         checks.bad("err.bad_value")
     account = auth.request_account(req)
-    if not any(u["id"] == uid for u in _quality_exits(store.snapshot(), account)):
+    u = Store.upstream(store.snapshot(), uid)
+    if u is None or account is not None and account not in Store.full_exit_groups(u):
         checks.bad("err.not_found", 404)
-    return account
+    return u["owner"] if account is not None else None
 
 
 @app.get("/api/exit-availability/{uid}/{period}", scope="session")
 def exit_availability(req, uid, period):
-    account = _availability_account(req, uid, period)
-    return engine.exit_availability.view(uid, account, period, time.time())
+    owner = _availability_owner(req, uid, period)
+    return engine.exit_availability.view(uid, owner, period, time.time())
 
 
 @app.get("/api/exit-availability/{uid}/{period}/{stamp}", scope="session")
 def exit_availability_details(req, uid, period, stamp):
-    account = _availability_account(req, uid, period)
+    owner = _availability_owner(req, uid, period)
     if not re.fullmatch(r"[0-9]{1,12}", stamp):
         checks.bad("err.bad_value")
     start, now = int(stamp), time.time()
     step = AVAILABILITY_PERIODS[period]
     if start % step or not now - AVAILABILITY_KEEP <= start <= now:
         checks.bad("err.bad_value")
-    return engine.exit_availability.interval_details(uid, account, start, step, now)
+    return engine.exit_availability.interval_details(uid, owner, start, step, now)
 
 
 @app.get("/api/exit-availability-preview", scope="session")
@@ -280,8 +284,14 @@ def exit_availability_preview(req):
     account = auth.request_account(req)
     if account is None:
         return {}
-    uids = [u["id"] for u in _quality_exits(store.snapshot(), account)]
-    return engine.exit_availability.last_hour(uids, account, time.time())
+    ids_by_owner: dict[str, list[str]] = {account: []}
+    for u in _quality_exits(store.snapshot(), account):
+        ids_by_owner.setdefault(u["owner"], []).append(u["id"])
+    now = time.time()
+    preview = engine.exit_availability.last_hour(ids_by_owner.pop(account), account, now)
+    for owner, uids in ids_by_owner.items():
+        preview["exits"].update(engine.exit_availability.last_hour(uids, owner, now)["exits"])
+    return preview
 
 
 def _history_page(journal, page, snapshot, project):
@@ -542,36 +552,32 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
     bot_name = telegram.bot.username()
     rows = _client_rows(st, account, Store.group_default_rates(st, primary), bot_name=bot_name, peak_keys=peak_keys)
     primary_ids = {u["id"] for u in primary.values()}
-    quality = [_quality_row(u, account) for u in _quality_exits(st, account)]
+    managed_exits = _quality_exits(st, account)
+    quality = [_quality_row(u, account) for u in managed_exits]
     group_options = st["routing"].get("balance") or {}
     exit_latency_threshold = group_options.get("group_latency", balance.GROUP_DEFAULTS["group_latency"])
     if account:
         active_by_exit = _active_exit_clients()
         available, pool_active = _visible_group_exits(st, account, active_by_exit=active_by_exit)
         accounting = engine.acct_state == "ok"
-        upstreams, shared_exits = [], []
+        upstreams = []
         skip = group_options.get("skip") or ()
-        for u in st["upstreams"]:
-            if u.get("owner") == account:
-                view = _upstream_view(st, u, set(), {})
-                view.update(refs=[], fallback="block", effective="block", quota_action="notify",
-                            primary=u["id"] in primary_ids, sharing=exit_sharing_view(u, engine, system=False),
-                            active_clients=len(active_by_exit.get(u["id"], ())) if accounting else None)
-                upstreams.append(view)
-            elif account in Store.full_exit_groups(u):
-                uid = u["id"]
-                health = engine.health.get(uid, {})
-                shared_exits.append({"id": uid, "name": u["name"], "status": _pool_exit_status(st, u, ()),
-                                     "automatic": uid not in skip,
-                                     "probe_warning": bool(health.get("probe_issues")),
-                                     "latency_ms": health.get("group_latency_ms") if u.get("enabled", True) else None})
+        for u in managed_exits:
+            uid = u["id"]
+            owned = u["owner"] == account
+            view = _upstream_view(st, u, set(), {})
+            view.update(refs=[], fallback="block", effective="block", quota_action="notify",
+                        scope="own" if owned else "shared", automatic=uid not in skip,
+                        primary=owned and uid in primary_ids,
+                        sharing=exit_sharing_view(u, engine, system=False) if owned else None,
+                        active_clients=len(active_by_exit.get(uid, ())) if accounting else None)
+            upstreams.append(view)
         return {"account": {"username": account, "role": "group"}, "demo": config.DRY_RUN,
                 "security": {"totp": bool(st.get("panel_accounts", {}).get(account, {}).get("totp")),
                              "session_hours": auth.SESSION_TTL // 3600},
                 "target": {"exists": t.exists} if t else None,
                 "engine": {"last_reconcile": engine.last_reconcile}, "phase": phase, "node_health": node,
                 "clients": rows, "client_total": len(engine.clients), "bot_invites": bool(bot_name), "upstreams": upstreams,
-                "shared_exits": shared_exits,
                 "group_traffic": {key: sum(row["traffic"].get(key, 0) for row in rows)
                                   for key in ("total_rx", "total_tx")},
                 "hosts": hosts, "pool": [u for u in available if u["scope"] == "pool"],
