@@ -17,7 +17,7 @@ import ipaddress
 import json
 import logging
 import os
-import signal
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
@@ -129,6 +129,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.strict_on = False                  # действует блок «правила по доменам не работают»
         self.dns: HelperRT | None = None        # dnsproxy.py — DNS панели для клиентов
         self.dns_state: dict | None = None      # для интерфейса: state, listen, error
+        self._dom_key: tuple[str, str, bool] | None = None
+        self._internet_seen: dict[str, str] | None = None
         self._dns_retry = 0.0
         self._socks_res: dict[str, dict] = {}   # uid → результат последней проверки прокси
         self._socks_busy: set[str] = set()
@@ -679,6 +681,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.sni_state = {"state": "error", "error": msg_of(e)}
                 sniff = None        # правила по доменам не действуют, по адресам — как обычно
             try:
+                self._sync_dom_table(t, st)
+            except (OSError, system.SysError, subprocess.SubprocessError):
+                self._dom_key = None
+                log.exception("dns filter table")
+            try:
                 self._sync_dns(t, st)
             except Exception as e:  # noqa: BLE001
                 log.exception("dnsproxy")
@@ -739,12 +746,6 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self.applied_hash = h
                 self.ruleset = text
                 self.last_apply = time.time()
-                # таблица пересоздана — набор адресов фильтра по DNS пуст: пусть DNS вернёт живые
-                if self.dom_filter_on(st) and self.dns and self.dns.proc.poll() is None:
-                    try:
-                        self.dns.proc.send_signal(signal.SIGUSR1)
-                    except OSError:
-                        pass
             if sharing_ready:
                 self.applied_exit_shares = shares
             self._finish_group_balance("applied")
@@ -801,6 +802,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 self._clear_shaping(t)
                 self._drop_hold(t)
                 t.ns(["nft", "delete", "table", "ip", config.NFT_TABLE], check=False)
+                t.ns(["nft", "delete", "table", "ip", nftgen.DOM_TABLE], check=False)
+                self._dom_key = None
                 t.ns(["nft", "delete", "table", "ip", nftgen.ACCT_TABLE], check=False)
                 t.ns(["nft", "delete", "table", "ip", nftgen.RACCT_TABLE], check=False)   # учёт по правилам (1.24.0)
                 if not keep_ipv4_only:

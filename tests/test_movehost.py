@@ -133,7 +133,7 @@ DOCKER = r"""#!/usr/bin/env bash
 echo "docker $*" >> "$DOCKER_LOG"
 case "$1" in
   ps)      [ "${2:-}" = -a ] && ls "$STATE/all" 2>/dev/null || ls "$STATE/run" 2>/dev/null ;;
-  exec)    [ -f "$STATE/conf-$2" ]; exit $? ;;
+  exec)    [ -f "$STATE/conf-$2" ] && exit 0; exit 3 ;;
   update|stop) exit 0 ;;
   start)   [ -f "$STATE/all/$2" ] && touch "$STATE/run/$2" ;;
   rename)  [ -f "$STATE/all/$2" ] || exit 1; mv "$STATE/all/$2" "$STATE/all/$3"; rm -f "$STATE/run/$2"

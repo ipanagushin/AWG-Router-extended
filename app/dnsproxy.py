@@ -26,7 +26,7 @@ TLS-соединения держатся открытыми (пул на пар
 Правило «блок» и выход, который сейчас не работает, — обычным путём клиента. Если задан набор
 nftables (dom.set), адреса A из ответа на такое имя добавляются в него на срок TTL, но не меньше
 SET_MIN: с ним панель перехватывает только соединения к этим адресам (режим «фильтр по DNS»).
-Набор пересоздаётся вместе с таблицей панели — по SIGUSR1 все живые адреса добавляются заново.
+Набор переживает пересборку маршрутов. Если его удалили, SIGUSR1 возвращает живые адреса.
 
 SIGHUP — перечитать настройки. Счётчики — в файл stats раз в 15 секунд (по свежести файла
 панель видит, что процесс не завис).
@@ -45,6 +45,12 @@ import struct
 import subprocess
 import sys
 import time
+
+if __package__:
+    from . import nftset
+else:
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))   # запуск через python -I
+    import nftset  # type: ignore[no-redef]  # noqa: E402
 
 SO_MARK = 36
 PORT = 53
@@ -78,7 +84,7 @@ KNOWN_NAMES = {"1.1.1.1": "cloudflare-dns.com", "1.0.0.1": "cloudflare-dns.com",
 
 SET_MIN = 1800              # с: адрес сайта из правила держится в наборе не меньше (устройства кэшируют дольше TTL)
 SET_MAX = 86400
-SET_FLUSH = 0.3             # с: адреса копятся и уходят в nftables одной командой
+SET_WAIT = 3               # с: сколько ответ DNS ждёт подтверждения записи в набор
 SET_LIVE_MAX = 200000       # живых адресов в памяти для повторного добавления; больше — старые забываются
 
 T_OPT, T_SOA, T_A, T_AAAA = 41, 6, 1, 28
@@ -361,8 +367,7 @@ class Proxy:
         self.dom_lists: dict[str, set[str]] = {}
         self._dom_files: dict[str, tuple] = {}       # путь → (признаки файла, разобранное): SIGHUP не разбирает заново
         self.live: dict[str, float] = {}             # адрес → до какого времени (time.time) он в наборе
-        self.pending: dict[str, int] = {}            # адрес → секунд, ещё не отправленные в nftables
-        self._flush_at = 0.0
+        self._set_lock = asyncio.Lock()
         self.load()
 
     def load(self) -> None:
@@ -418,60 +423,72 @@ class Proxy:
                 return rule[1], (), True
         return None
 
-    def remember(self, reply: bytes) -> None:
-        """Адреса из ответа на имя из правила — в набор nftables (режим «фильтр по DNS»)."""
-        if not self.dom.get("set"):
-            return
-        try:
-            ips = answer_v4(reply)
-        except (ValueError, struct.error, IndexError):
-            return
-        now = time.time()
-        for addr, ttl in ips:
-            secs = max(SET_MIN, min(int(ttl), SET_MAX))
-            if self.live.get(addr, 0) - now > secs - 60:
-                continue                             # уже в наборе почти на тот же срок
-            self.pending[addr] = secs
-            if len(self.live) >= SET_LIVE_MAX:
-                self.live.pop(next(iter(self.live)))
-            self.live[addr] = now + secs
-        if self.pending and not self._flush_at:
-            self._flush_at = now
-            asyncio.get_running_loop().call_later(SET_FLUSH, self.flush)
-
-    def resync(self) -> None:
-        """SIGUSR1: панель пересоздала свою таблицу (а с ней пустой набор) — добавить все живые адреса."""
-        now = time.time()
-        self.live = {a: t for a, t in self.live.items() if t > now + 5}
-        for a, t in self.live.items():
-            self.pending[a] = int(t - now)
-        # сразу, без SET_FLUSH: пока набор пуст, соединения к сайтам из правил идут мимо обработчика
-        if self.pending:
-            self.flush()
-
-    def flush(self):
-        """Накопленные адреса — в набор nftables. Команда идёт в отдельном потоке: nft ждёт блокировку
-        таблицы, пока панель её пересобирает (с большими списками — секунды), а цикл событий в это
-        время должен отвечать на запросы DNS. → future команды (тестам) или None."""
-        self._flush_at = 0.0
-        batch, self.pending = self.pending, {}
+    async def remember(self, reply: bytes) -> bool:
+        """Добавляет адреса в фильтр до отправки ответа клиенту."""
         target = self.dom.get("set")
-        if not batch or not target:
-            return None
-        self.stats["set_added"] = self.stats.get("set_added", 0) + len(batch)
-        return asyncio.get_running_loop().run_in_executor(None, self._nft_add, *target, list(batch.items()))
+        if not target:
+            return True
+        try:
+            addresses = {addr: max(SET_MIN, min(ttl, SET_MAX)) for addr, ttl in answer_v4(reply)}
+        except (ValueError, struct.error, IndexError):
+            return False
+        if not addresses:
+            return True
+        async with self._set_lock:
+            if target != self.dom.get("set"):
+                return False
+            now = time.time()
+            items = [(a, ttl) for a, ttl in addresses.items() if self.live.get(a, 0) - now <= ttl - 60]
+            return await self._write_set(target, now, items)
+
+    async def resync(self) -> None:
+        """Возвращает живые адреса после восстановления удалённого набора."""
+        async with self._set_lock:
+            target = self.dom.get("set")
+            now = time.time()
+            items = [(a, int(t - now)) for a, t in self.live.items() if t > now + 5]
+            self.live.clear()
+            if target:
+                await self._write_set(target, now, items)
+
+    async def _write_set(self, target: list, now: float, items: list) -> bool:
+        for i in range(0, len(items), 1000):
+            part = items[i:i + 1000]
+            if target != self.dom.get("set") or not await asyncio.to_thread(self._nft_add, *target, part):
+                return False
+            if target != self.dom.get("set"):
+                return False
+            for addr, ttl in part:
+                self.live[addr] = now + ttl
+            self.stats["set_added"] = self.stats.get("set_added", 0) + len(part)
+        while len(self.live) > SET_LIVE_MAX:
+            self.live.pop(next(iter(self.live)))
+        return True
 
     @staticmethod
-    def _nft_add(table: str, name: str, items: list) -> None:
-        for i in range(0, len(items), 2000):             # одна команда — не больше 2000 адресов
-            elems = ", ".join(f"{a} timeout {t}s" for a, t in items[i:i + 2000])
+    def _nft_add(table: str, name: str, items: list) -> bool:
+        error = ""
+        if hasattr(socket, "AF_NETLINK"):
             try:
-                r = subprocess.run(["nft", "add", "element", "ip", table, name, "{ " + elems + " }"],
-                                   capture_output=True, text=True, timeout=10)
-                if r.returncode:
-                    print(f"dnsproxy: nft: {r.stderr.strip()[:200]}", flush=True)
-            except (OSError, subprocess.SubprocessError) as e:
-                print(f"dnsproxy: nft: {e}", flush=True)
+                error = nftset.write(table, name, items, timeout=2)
+                if not error:
+                    return True
+            except OSError as e:
+                error = str(e)
+        prefix = f"element ip {table} {name}"
+        initial = ", ".join(f"{a} timeout 1s" for a, _ in items)
+        addresses = ", ".join(a for a, _ in items)
+        final = ", ".join(f"{a} timeout {t}s" for a, t in items)
+        script = f"add {prefix} {{ {initial} }}\ndelete {prefix} {{ {addresses} }}\nadd {prefix} {{ {final} }}\n"
+        try:
+            r = subprocess.run(["nft", "-f", "-"], input=script, capture_output=True, text=True, timeout=2)
+            if not r.returncode:
+                return True
+            error = r.stderr.strip()[:200] or error
+        except (OSError, subprocess.SubprocessError) as e:
+            error = error or str(e)
+        print(f"dnsproxy: nft: {error}", flush=True)
+        return False
 
     def route(self, ip: str) -> dict | None:
         """Путь запросов клиента: {"mark", "tcp"}; None — блок."""
@@ -512,12 +529,19 @@ class Proxy:
         # сайт должен идти через выход, и имя ушло бы мимо него открытым текстом
         reply = await self._resolve(query, q, route, servers, fallback=not (dom and dom[0] is None))
         if dom and dom[2] and q["qtype"] == T_A:
-            self.remember(reply)
+            try:
+                saved = await asyncio.wait_for(self.remember(reply), SET_WAIT)
+            except TimeoutError:
+                saved = False
+            if not saved:
+                self.stats["errors"] += 1
+                return error_reply(query, q, RC_SERVFAIL)
         return reply
 
     async def _resolve(self, query: bytes, q: dict, route: dict, servers: tuple = (), fallback: bool = True) -> bytes:
         mark, tcp = int(route.get("mark") or 0), bool(route.get("tcp"))
-        key = (mark, servers, q["name"], q["qtype"], q["qclass"])
+        # Ответ запасного DNS нельзя отдавать правилу, которому запасной DNS запрещён.
+        key = (mark, servers, q["name"], q["qtype"], q["qclass"], fallback)
         hit = self.cache.get(key)
         now = time.monotonic()
         if hit and hit[0] > now:
@@ -765,7 +789,7 @@ async def main(conf_path: str) -> None:
     server = await asyncio.start_server(proxy.handle_tcp, listen, port, reuse_address=True)
     stop = asyncio.Event()
     loop.add_signal_handler(signal.SIGHUP, proxy.load)
-    loop.add_signal_handler(signal.SIGUSR1, proxy.resync)
+    loop.add_signal_handler(signal.SIGUSR1, lambda: asyncio.create_task(proxy.resync()))
     loop.add_signal_handler(signal.SIGTERM, stop.set)
     loop.add_signal_handler(signal.SIGINT, stop.set)
     print(f"dnsproxy: {listen}:{port}", flush=True)

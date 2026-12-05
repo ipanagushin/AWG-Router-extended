@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/mai
 sudo bash install.sh
 ```
 
-برای نصب یک نسخهٔ مشخص، برچسب انتشار مانند `v2.1.1` را انتخاب کنید. [نصب با برچسب نسخه](README.md#install-a-specific-release) · [یادداشت‌های انتشار ۲٫۱٫۱ (انگلیسی)](release-notes/v2.1.1.md#en)
+برای نصب یک نسخهٔ مشخص، برچسب انتشار مانند `v2.2.0` را انتخاب کنید. [نصب با برچسب نسخه](README.md#install-a-specific-release) · [یادداشت‌های انتشار ۲٫۲٫۰ (انگلیسی)](release-notes/v2.2.0.md#en)
 
 برای اجرای آزمایشی، دستور `python3 -m app.demo --port 8080` را اجرا کنید و [نسخهٔ نمایشی](http://127.0.0.1:8080/) را باز کنید. حساب مدیر سیستم `admin` / `demo` است. با `demo-admin` / `demo-admin` می‌توانید خروجی واگذارشدهٔ Amsterdam را ببینید. حساب مالک آن `demo-partner` / `demo-partner` است. داده‌های نمایشی در `demo/showcase/` ذخیره می‌شوند و عملیات VPN شبیه‌سازی می‌شود.
 

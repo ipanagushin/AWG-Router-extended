@@ -86,6 +86,18 @@ class Fixture(unittest.TestCase):
 
 # ------------------------------------------------------------- №2 окно выхода
 class ExitWindowRulesTest(Fixture):
+    def test_editing_first_exit_leaves_balanced_rule_intact(self):
+        first, second = self.exit("First"), self.exit("Second")
+        shared, direct = self.lst("Shared"), self.lst("Direct")
+        out = "up:" + first
+        routing.put_routing(Req({"default": "direct", "rules": [
+            {"lists": [shared], "outbound": out, "balance": [first, second], "balance_fb": "block"},
+            {"lists": [direct], "outbound": out},
+        ]}))
+        before = panel.store.snapshot()["routing"]["rules"][0]
+        exits.edit_upstream(Req({"routing": {"domain_lists": [], "net_lists": []}}), first)
+        self.assertEqual(panel.store.snapshot()["routing"]["rules"], [before])
+
     def test_disabled_rules_comments_and_order_kept(self):
         uid = self.exit()
         a, b, c = self.lst("A"), self.lst("B", "198.51.100.0/24"), self.lst("C", "192.0.2.0/24")

@@ -976,12 +976,6 @@ def install_part(start: str, end: str) -> str:
     return "\n".join(lines[i:j + 1]) + "\n"
 
 
-def install_line(start: str) -> str:
-    """Однострочная функция из install.sh (`f() { …; }`)."""
-    with open(os.path.join(ROOT, "install.sh"), encoding="utf-8") as f:
-        return next(x for x in f if x.startswith(start))
-
-
 @unittest.skipUnless(shutil.which("bash"), "needs bash")
 class InstallerIfbTest(unittest.TestCase):
     """install.sh ставит linux-modules-extra, если в ядре нет модуля ifb (ограничение скорости)."""
@@ -1011,7 +1005,7 @@ class InstallerIfbTest(unittest.TestCase):
         self.code = ("ok() { echo \"OK $1\"; }\nwarn() { echo \"WARN $1\"; }\n"
                      f'APT_LOG="{self.tmp}/apt-out.log"\nAPT_UPDATED=0\n'
                      + install_part("apt_update() {", "}") + install_part("apt_install() {", "}")
-                     + install_line("apt_has() {")
+                     + install_part("apt_has() {", "}")
                      + ifb_script)
 
     def run_sh(self, **env):

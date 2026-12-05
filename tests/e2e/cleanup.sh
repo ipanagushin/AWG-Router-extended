@@ -27,6 +27,7 @@ for l in $(ip -o link show 2>/dev/null | awk -F': ' '{print $2}' | grep -E '^awg
   ip link del "$l" || true
 done
 nft delete table ip awgr 2>/dev/null || true
+nft delete table ip awgr_dom 2>/dev/null || true
 nft delete table ip awgr_acct 2>/dev/null || true
 nft delete table ip awgr_racct 2>/dev/null || true
 nft delete table ip6 awgr6 2>/dev/null || true

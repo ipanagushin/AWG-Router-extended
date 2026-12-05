@@ -752,7 +752,11 @@ async function editUpstream(id) {
   const buf = { awg: kind === "awg" ? conf : "", socks5: kind === "socks5" ? conf : "" };
   // что сейчас ведёт на этот выход в общих правилах
   const routed = new Set(
-    out ? S.routing.rules.filter((r) => r.outbound === out && r.enabled !== false).flatMap((r) => r.lists) : []
+    out
+      ? S.routing.rules
+          .filter((r) => r.outbound === out && r.enabled !== false && !r.balance?.length)
+          .flatMap((r) => r.lists)
+      : []
   );
   const dlists = S.lists.filter((l) => l.kind === "domains" && l.id !== (u && u.own_list));
   const nlists = S.lists.filter((l) => l.kind !== "domains");

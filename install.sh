@@ -750,7 +750,12 @@ apt_install() {
   apt_update || return 1
   DEBIAN_FRONTEND=noninteractive apt-get -o DPkg::Lock::Timeout=300 install -y -qq "$@" >>"$APT_LOG" 2>&1
 }
-apt_has() { LC_ALL=C apt-cache policy "$1" 2>/dev/null | grep -q 'Candidate: [0-9]'; }
+apt_has() {
+  # With pipefail, a pipe to grep -q can fail if apt-cache is still writing after the match.
+  local policy
+  policy="$(LC_ALL=C apt-cache policy "$1" 2>/dev/null)" || return 1
+  grep -qE '^[[:space:]]*Candidate: [0-9]' <<< "$policy"
+}
 ver_ge() { [ "$(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1)" = "$2" ]; }   # $1 >= $2
 osr() { ( . /etc/os-release 2>/dev/null; eval "echo \"\${$1:-}\"" ); }       # a field of /etc/os-release
 
@@ -863,12 +868,24 @@ fi
 AWG_MODE="$(envget AWG_MODE)"; ACCESS="$(envget PANEL_ACCESS)"
 AWG_INIT_PORT=""; INSTALL_AWG=""; AWG_PORT=""
 AMN=""; BROKEN=""
+CONFIGURED_AWG="$(envget AWG_CONTAINER)"
+CONFIGURED_DIR="$(envget AWG_DIR)"; CONFIGURED_DIR="${CONFIGURED_DIR:-/opt/amnezia/awg}"
+CONFIGURED_IFACE="$(envget AWG_IFACE)"
 
-find_amnezia() { [ "$HAVE_DOCKER" = 1 ] && docker ps --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' | sort -r | head -1; }
+find_amnezia() {
+  [ "$HAVE_DOCKER" = 1 ] || return 0
+  local names
+  names="$(docker ps "$@" --format '{{.Names}}' 2>/dev/null)" || return 1
+  if [ -n "$CONFIGURED_AWG" ]; then
+    grep -Fx -- "$CONFIGURED_AWG" <<< "$names" || true
+  else
+    awk '/^amnezia-awg2$/ { modern=$0 } /^amnezia-awg$/ { legacy=$0 } END { print modern != "" ? modern : legacy }' <<< "$names"
+  fi
+}
 # A move to the host cut off between the rename and the host config (move_server) leaves the server with its clients
 # stopped as $SRV_NAME-moved-<time>: with no container of the usual name and no server on the host, bring it back
 # before anything is decided — otherwise a new server would be offered and the clients' one would lie forgotten
-if [ "$PANEL_ONLY" = 0 ] && [ "$HAVE_DOCKER" = 1 ] && [ ! -f "${HOSTCONF:-/etc/amnezia/amneziawg/awg0.conf}" ] && ! docker inspect "${SRV_NAME:-amnezia-awg2}" >/dev/null 2>&1; then
+if [ "$PANEL_ONLY" = 0 ] && [ -z "$CONFIGURED_AWG" ] && [ "$HAVE_DOCKER" = 1 ] && [ ! -f "${HOSTCONF:-/etc/amnezia/amneziawg/awg0.conf}" ] && ! docker inspect "${SRV_NAME:-amnezia-awg2}" >/dev/null 2>&1; then
   MOVED="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E "^${SRV_NAME:-amnezia-awg2}-moved-[0-9]{8}-[0-9]{6}\$" | sort | tail -1)"
   if [ -n "$MOVED" ] && docker rename "$MOVED" "${SRV_NAME:-amnezia-awg2}" >/dev/null 2>&1; then
     docker update --restart always "${SRV_NAME:-amnezia-awg2}" >/dev/null 2>&1
@@ -876,30 +893,48 @@ if [ "$PANEL_ONLY" = 0 ] && [ "$HAVE_DOCKER" = 1 ] && [ ! -f "${HOSTCONF:-/etc/a
     ok "Container $MOVED (a move to the host that was cut off) is ${SRV_NAME:-amnezia-awg2} again and running"
   fi
 fi
-if [ "$PANEL_ONLY" = 0 ] || [ "$WITH_AWG" = 1 ]; then AMN="$(find_amnezia)"; fi
+if [ "$PANEL_ONLY" = 0 ] || [ "$WITH_AWG" = 1 ]; then
+  AMN="$(find_amnezia)" || die "Could not list Docker containers. Check Docker and run the same command again."
+fi
 if [ "$PANEL_ONLY" = 0 ] && [ -z "$AMN" ] && [ "$HAVE_DOCKER" = 1 ]; then   # the container exists but is stopped — start it
-  STOPPED="$(docker ps -a --format '{{.Names}}' 2>/dev/null | grep -E '^amnezia-awg2?$' | sort -r | head -1)"
+  STOPPED="$(find_amnezia -a)" || die "Could not list all Docker containers."
   if [ -n "$STOPPED" ]; then
     docker start "$STOPPED" >/dev/null 2>&1 && sleep 3
     AMN="$(find_amnezia)"
-    [ -n "$AMN" ] && ok "Container $AMN was stopped — started it"
+    [ -n "$AMN" ] || die "Container $STOPPED could not start. Check its state and run the same command again."
+    ok "Container $AMN was stopped — started it"
+  fi
+  if [ -n "$CONFIGURED_AWG" ] && [ -z "$AMN" ] && [ "${AWGR_MODE:-$AWG_MODE}" != host ]; then
+    die "Container $CONFIGURED_AWG from AWG_CONTAINER was not found. Check $ENV_FILE."
   fi
 fi
 # A container without a config is no server: its folder was deleted (the server installed by this script
 # keeps its config in $SRV_DATA, so removing $DIR removes it). It still holds the UDP port and the name, so
 # it is stopped and kept under another name, and a new server is offered below.
-if [ "$PANEL_ONLY" = 0 ] && [ -n "$AMN" ]; then
-  # 125-127: docker exec itself failed (the daemon or the container hiccuped) — that is not "no config": a new server
-  # with new keys would cut every client off. Ask again; still failing — stop and change nothing
+if { [ "$PANEL_ONLY" = 0 ] || [ "$WITH_AWG" = 1 ]; } && [ -n "$AMN" ]; then
+  # Only the probe inside the container returns 3 for a missing config. Docker itself can return 1
+  # while a container is paused or restarting, so retry other results and keep the existing server.
   for _try in 1 2 3; do
-    docker exec "$AMN" sh -c 'ls /opt/amnezia/awg/*.conf' >/dev/null 2>&1; _rc=$?
-    [ "$_rc" -lt 125 ] && break
+    docker exec "$AMN" sh -c '
+      if [ -n "$2" ]; then
+        [ -f "$1/$2.conf" ] && exit 0
+      else
+        for conf in "$1"/*.conf; do [ -f "$conf" ] && exit 0; done
+      fi
+      exit 3
+    ' sh "$CONFIGURED_DIR" "$CONFIGURED_IFACE" \
+      >/dev/null 2>&1; _rc=$?
+    { [ "$_rc" = 0 ] || [ "$_rc" = 3 ]; } && break
     sleep 2
   done
-  [ "$_rc" -ge 125 ] && die "Could not look into container $AMN (docker exec failed): nothing was changed, run the same command again"
-  if [ "$_rc" != 0 ]; then
+  if [ "$_rc" = 3 ]; then
+    if [ "$PANEL_ONLY" = 1 ] || [ -n "$CONFIGURED_AWG$CONFIGURED_IFACE" ] || [ "$CONFIGURED_DIR" != /opt/amnezia/awg ]; then
+      die "Container $AMN has no AmneziaWG config matching $CONFIGURED_DIR. Check $ENV_FILE."
+    fi
     BROKEN="$AMN"; AMN=""
     warn "Container $BROKEN has no AmneziaWG config in /opt/amnezia/awg (its folder was deleted?): there is no server to manage"
+  elif [ "$_rc" != 0 ]; then
+    die "Could not read the AmneziaWG config in $AMN. Check its state and run the same command again."
   fi
 fi
 retire_broken() { # stop the empty container and keep it under another name: frees the port and the name
@@ -1510,7 +1545,7 @@ fi
 # one is started again. The AmneziaVPN app's container (not ours) is never touched.
 refresh_own_server() {
   [ "$AWG_MODE" = container ] && [ -z "$INSTALL_AWG" ] && [ -n "$AMN" ] || return 0
-  our_container "$AMN" || return 0
+  [ "$AMN" = "$SRV_NAME" ] && our_container "$AMN" || return 0
   local ref old_img new_img prev port i allowed bindings
   ref="$(image_ref SERVER_IMAGE)"
   if ! pull_image "$ref" "$SRV_NAME" "$DIR/data/awg-pull.log"; then
@@ -1535,7 +1570,11 @@ refresh_own_server() {
   prev="$AMN-prev-$(date +%Y%m%d-%H%M%S)"
   # the same mark as a port change in the panel (system.recover_renamed): cut off between the stop and the rename,
   # the container is left stopped under its usual name with no restart policy, and the panel brings it back by the mark
-  (umask 077; printf '{"old": "%s"}\n' "$prev" >"$DIR/data/port-change.json")
+  local marker
+  marker="$(mktemp "$DIR/data/port-change.XXXXXX")" \
+    && printf '{"old": "%s"}\n' "$prev" >"$marker" \
+    && mv -fT "$marker" "$DIR/data/port-change.json" \
+    || { [ -z "$marker" ] || rm -f "$marker"; warn "Could not record the container update. The server keeps its old image."; return 0; }
   docker update --restart no "$AMN" >/dev/null 2>&1
   docker stop "$AMN" >/dev/null 2>&1
   if ! docker rename "$AMN" "$prev" >/dev/null 2>&1; then
@@ -1573,7 +1612,7 @@ move_server() { # $1 container → 0 moved, 1 nothing changed
   local c="$1" tmp pol old out
   tmp="$(mktemp -d)"; chmod 700 "$tmp"
   mover() { docker compose run --rm --no-deps -T -v "$tmp:/move:ro" awg-router python3 -m app.movehost "$@" 2>&1; }
-  if ! docker cp "$c:/opt/amnezia/awg/." "$tmp/" >/dev/null 2>&1; then
+  if ! docker cp "$c:${CONFIGURED_DIR:-/opt/amnezia/awg}/." "$tmp/" >/dev/null 2>&1; then
     rm -rf "$tmp"; warn "Could not copy the server files out of $c"; return 1
   fi
   if ! out="$(mover check /move)"; then rm -rf "$tmp"; warn "$out"; return 1; fi

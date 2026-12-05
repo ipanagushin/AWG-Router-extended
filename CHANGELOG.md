@@ -4,6 +4,19 @@
 
 <a id="en"></a>
 
+## 2.2.0
+
+- Sort clients by name, activity, default exit or monthly traffic. The desktop table and mobile menu show the active sort. The online filter can be toggled independently.
+- Group administrators can change their own password by confirming the current password.
+- Dashboard, client and exit views use compact controls, a shared delegation icon, responsive dialogs and consistent history layouts. The demo and README screenshots now show representative group and system administrator scenarios.
+- Editing an exit preserves load-balanced routing rules. A transient SOCKS5 failure is rechecked before failover, and interface polling timeouts no longer abort the health pass.
+- DNS cache entries respect each rule's fallback settings. Route diagnostics use less memory for IPv4 lists, and the domain handler limits download size and TLS inspection work.
+- The installer protects existing AWG containers during temporary Docker errors and detects APT package candidates reliably.
+- Domain addresses survive routing reloads, and DNS replies wait for the nftables set update. AWG exits use the existing TLS and QUIC probes to distinguish lost internet access from a working private tunnel.
+- Updates preserve custom AWG container, configuration path and interface settings. Reconfiguration checks the configured server before making changes.
+
+[Full release notes, upstream credits and upgrade instructions](release-notes/v2.2.0.md#en)
+
 ## 2.1.1
 
 - Delegated exits now appear alongside owned exits. Recipients can manage the shared exit and view its availability history.
@@ -46,6 +59,19 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.2.0
+
+- Клиентов можно сортировать по имени, активности, выходу по умолчанию или трафику за месяц. Выбранный порядок виден в таблице и мобильном меню. Фильтр «Только в сети» переключается независимо.
+- Администратор группы может изменить свой пароль, подтвердив текущий.
+- На обзоре, в клиентах и выходах обновлены размеры кнопок, значок делегирования, адаптивность окон и оформление журналов. Демо и скриншоты README показывают рабочие сценарии системного администратора и администратора группы.
+- Редактор выхода сохраняет правила с балансировкой. Ошибка SOCKS5 перепроверяется перед переключением, а таймаут опроса интерфейсов больше не прерывает проверку выходов.
+- Кеш DNS учитывает настройки резервного запроса для правил. Проверка маршрута расходует меньше памяти на списки IPv4. Добавлены ограничения на размер загружаемых доменных списков и обработку TLS.
+- Установщик сохраняет существующие контейнеры AWG при временном сбое Docker и надёжно определяет наличие пакетов в APT.
+- Адреса доменов сохраняются при пересборке маршрутов. DNS ждёт записи в nftables перед ответом. Выход AWG переходит на резерв при потере Интернета после ранее успешной проверки.
+- Обновление сохраняет имя контейнера AWG, путь к конфигурации и имя интерфейса. Перенастройка проверяет указанный сервер перед изменениями.
+
+[Полный список изменений, исходные коммиты и инструкция по обновлению](release-notes/v2.2.0.md#ru)
 
 ## 2.1.1
 

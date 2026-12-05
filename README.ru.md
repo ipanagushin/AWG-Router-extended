@@ -4,7 +4,7 @@
 
 AWG Router Extended помогает управлять одной установкой AmneziaWG, когда у нескольких администраторов есть свои VPN-клиенты и выходы. Форк поддерживает [ipanagushin](https://github.com/ipanagushin). Проект вырос из [AWG Router от r-slashslash](https://github.com/r-slashslash/AWG-Router) на базе оригинальной версии [1.24.0](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.24.0).
 
-[Релизы](https://github.com/ipanagushin/AWG-Router-extended/releases) · [Что нового в 2.1.1](release-notes/v2.1.1.md#ru) · [История изменений](CHANGELOG.md#ru) · [Задачи](https://github.com/ipanagushin/AWG-Router-extended/issues)
+[Релизы](https://github.com/ipanagushin/AWG-Router-extended/releases) · [Что нового в 2.2.0](release-notes/v2.2.0.md#ru) · [История изменений](CHANGELOG.md#ru) · [Задачи](https://github.com/ipanagushin/AWG-Router-extended/issues)
 
 ![Обзор группы с мониторингом выходов, шкалой доступности и скоростью клиентов](docs/screenshots/overview.png)
 
@@ -39,11 +39,11 @@ sudo bash install.sh
 
 ### Установка конкретной версии
 
-После публикации [v2.1.1](https://github.com/ipanagushin/AWG-Router-extended/releases/tag/v2.1.1) эта команда установит именно эту версию.
+После публикации [v2.2.0](https://github.com/ipanagushin/AWG-Router-extended/releases/tag/v2.2.0) эта команда установит именно эту версию.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.1.1/install.sh -o install.sh &&
-  sudo env AWGR_TAG=v2.1.1 bash install.sh
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.2.0/install.sh -o install.sh &&
+  sudo env AWGR_TAG=v2.2.0 bash install.sh
 ```
 
 Укажите один и тот же тег в ссылке и в `AWGR_TAG`. Установщик скачает архив этого выпуска и проверит его контрольную сумму и версию. Тег применяется к этому запуску. Дальше обновления идут по настроенному каналу.

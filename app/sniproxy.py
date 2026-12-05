@@ -67,6 +67,7 @@ QUIC_DONE_TTL = 60.0        # с: решение по соединению (ад
 QUIC_DONE_MAX = 16384
 PEEK_TIMEOUT = 3.0          # сколько ждём первых данных клиента (ClientHello / запрос HTTP)
 PEEK_MAX = 64 * 1024
+TLS_RECORDS_MAX = 64        # ограничение числа записей одного ClientHello при повторных чтениях
 CONNECT_TIMEOUT = 10.0
 BUF = 256 * 1024
 # splice без блокировки (ожидание готовности сокета остаётся за циклом событий); MOVE просит ядро
@@ -81,11 +82,15 @@ QUIC_ERR_LOG_EVERY = 60     # ошибка разбора QUIC в журнал �
 
 
 # --------------------------------------------------------------- разбор имени
+class IncompleteClientHello(ValueError):
+    """ClientHello остался неполным после допустимого числа записей TLS."""
+
+
 def tls_sni(data: bytes) -> str | None | bool:
     """Имя из TLS ClientHello. None — это не TLS или имени нет; False — данных пока мало."""
-    hs = b""
+    hs = bytearray()
     off = 0
-    while True:
+    for _ in range(TLS_RECORDS_MAX):
         if len(data) < off + 5:
             return False
         if data[off] != 0x16 or data[off + 1] != 0x03:
@@ -100,9 +105,10 @@ def tls_sni(data: bytes) -> str | None | bool:
                 return None
             need = 4 + int.from_bytes(hs[1:4], "big")
             if len(hs) >= need:
-                return _client_hello_sni(hs[4:need])
+                return _client_hello_sni(bytes(hs[4:need]))
             if need > PEEK_MAX:
                 return None
+    raise IncompleteClientHello
 
 
 def _client_hello_sni(b: bytes) -> str | None:
@@ -168,7 +174,7 @@ def match(name: str, doms: set[str]) -> bool:
     return any(".".join(labels[i:]) in doms for i in range(len(labels)))
 
 
-async def peek_name(sock: socket.socket, dport: int) -> tuple[bytes, str | None]:
+async def peek_name(sock: socket.socket, dport: int) -> tuple[bytes, str | None | bool]:
     """Начало соединения клиента, пока из него не прочитается имя сайта (или PEEK_TIMEOUT, или
     PEEK_MAX байт). -> (прочитанное: его надо отправить сайту, имя; None — имени нет: клиент молчит, это не TLS и
     не HTTP или в ClientHello нет SNI; False — ClientHello или запрос начался, но не дошёл целиком)."""
@@ -187,7 +193,10 @@ async def peek_name(sock: socket.socket, dport: int) -> tuple[bytes, str | None]
         if not chunk:
             break
         data += chunk
-        name = name_of(data, dport)
+        try:
+            name = name_of(data, dport)
+        except IncompleteClientHello:
+            return data, False
     if name is False and data:
         return data, False      # начало ClientHello или запроса HTTP есть, а имени так и нет (связь оборвалась)
     return data, name or None

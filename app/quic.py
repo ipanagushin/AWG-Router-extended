@@ -197,16 +197,15 @@ def varint(b: bytes, p: int) -> tuple[int, int]:
 
 def kind(datagram: bytes) -> str:
     """Что за датаграмма UDP: initial — длинный заголовок QUIC с Initial поддерживаемой версии;
-    quic — похожа на QUIC, но не она (другой тип или версия, короткий заголовок); other — не QUIC
+    quic — другой тип или версия QUIC либо короткий заголовок; other — не QUIC
     (DTLS, WireGuard, OpenVPN и т. п. на порту 443)."""
     if len(datagram) < 7:
         return "other"
     if datagram[0] & 0x80:
         version = struct.unpack("!I", datagram[1:5])[0]
-        if version in INITIAL_TYPE and (datagram[0] >> 4) & 3 == INITIAL_TYPE[version]:
-            # и со сброшенным битом «фиксированный»: клиент вправе его сбросить (RFC 9287), а DTLS, WireGuard и
-            # OpenVPN с длинным заголовком и версией QUIC не спутать
-            return "initial"
+        if version in INITIAL_TYPE:
+            # Поддерживаемая версия QUIC и длинный заголовок достаточны и со сброшенным фиксированным битом (RFC 9287).
+            return "initial" if (datagram[0] >> 4) & 3 == INITIAL_TYPE[version] else "quic"
     if not datagram[0] & 0x40:
         return "other"                       # без бита «фиксированный» — не QUIC (RFC 9000 §17.2)
     return "quic"                            # короткий заголовок (соединение уже идёт), другой тип или версия

@@ -637,7 +637,8 @@ class RoutesMixin:
     def dom_filter_on(self, st: dict) -> bool:
         """…и DNS на сервере работает: без него набор адресов пуст, и правила по доменам не
         действовали бы совсем — тогда перехват, как без фильтра."""
-        return self.dom_filter(st) and (self.dns_state or {}).get("state") == "on"
+        return (self.dom_filter(st) and bool(self._dom_key and self._dom_key[2])
+                and (self.dns_state or {}).get("state") == "on")
 
     def quic_wanted(self, sniff: int | None) -> bool:
         """Очередь QUIC в наборе правил: посредник работает и поднял её, а ядро её принимает."""

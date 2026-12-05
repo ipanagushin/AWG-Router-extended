@@ -49,7 +49,7 @@ notify.fallback_on = lambda: bool(store.peek(
     lambda st: ((st.get("settings") or {}).get("telegram") or {}).get("fallback", True)))
 
 
-def _fetch_via_exit(url: str) -> tuple[str, bool]:
+def _fetch_via_exit(url: str, limit: int = lists.FETCH_MAX) -> tuple[str, bool]:
     """Список, который не скачался напрямую, — через рабочие выходы по очереди (как Telegram): на серверах
     в КНР и Иране raw.githubusercontent.com часто закрыт. Имя сайта разбирается через тот же выход."""
     errors = []
@@ -62,8 +62,10 @@ def _fetch_via_exit(url: str) -> tuple[str, bool]:
         if route is None:
             continue
         try:
-            code, text, framed = notify.get_via(route, url, 30, lists.FETCH_MAX)
+            code, text, framed = notify.get_via(route, url, 30, limit)
         except OSError as e:
+            if str(e).startswith("larger than "):
+                raise lists.FetchTooLarge(str(e)) from None
             errors.append(str(e)[:120])
             continue
         if code == 200:

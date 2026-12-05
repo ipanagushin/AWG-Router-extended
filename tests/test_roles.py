@@ -1814,6 +1814,45 @@ class SharedPoolTest(unittest.TestCase):
                          [("applied", "probe_unreachable"), ("failed", "probe_unreachable")])
         self.assertTrue(all(row["source_loss_pct"] is None for row in rows))
 
+    def test_awg_internet_failure_respects_private_exits_node_hold_and_config_changes(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        st["upstreams"] = [{"id": "exit", "name": "Exit", "num": 3, "owner": "anna",
+                            "verified": True, "fallback": "block"}]
+        e.health = {"exit": {"healthy": True, "handshake_healthy": True, "state": "up",
+                             "endpoint": "192.0.2.2:51820"}}
+        r = e.rt["exit"] = UpRT(3, "original", "target")
+        now = time.time()
+        good = {"at": now - 60, "_owner": "anna", "_endpoint": "192.0.2.2", "tls": [2, 2], "latency_ms": 35}
+        failures = tuple({**good, "at": now - delay, "tls": [0, 2], "latency_ms": None} for delay in (45, 25, 5))
+
+        with mock.patch("app.engine.tunnels.config.DRY_RUN", False), mock.patch("app.engine.tunnels.config.DATA_DIR", data):
+            r.group_probes = failures
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), 3)
+            self.assertTrue(e._group_exit_available(st, st["upstreams"][0], ()))
+            r.group_probes = (good,)
+            e._update_group_health(None, st)
+            e._internet_seen = None    # следующая проверка читает сохранённое знание после перезапуска
+            e.node_health = {"hold": True}
+            r.group_probes = failures
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), 3)
+            e.node_health = {"hold": False}
+            e._exit_quality_since = failures[0]["at"]
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), "block")
+            self.assertTrue(e.health["exit"]["handshake_healthy"])
+            self.assertFalse(e._group_exit_available(st, st["upstreams"][0], ()))
+            r.group_probes = (*failures[1:], {**good, "at": now})
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), 3)
+            r = e.rt["exit"] = UpRT(3, "new-config", "target")
+            r.group_probes = failures
+            e._update_group_health(None, st)
+            self.assertEqual(e.resolve("up:exit", st), 3)
+
     def test_quality_after_node_recovery_only_uses_new_samples(self):
         data = self.enterContext(tempfile.TemporaryDirectory())
         e = Engine(Store(os.path.join(data, "state.json")))

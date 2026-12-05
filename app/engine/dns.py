@@ -95,7 +95,33 @@ class DnsMixin:
         # нет, dnsproxy.py считает клиентом общей политики и разбирал бы имена через её выходы
         return {"lists": {lid: domains.path_for(lid) for lid in lids}, "policies": pols,
                 "clients": dict(client_map),
-                "set": [config.NFT_TABLE, nftgen.DOM_SET] if with_set and pols else None}
+                "set": [nftgen.DOM_TABLE, nftgen.DOM_SET] if with_set and pols else None}
+
+    def _sync_dom_table(self, t: system.Target, st: dict) -> None:
+        want = self.dom_filter(st)
+        key = (t.key, t.iface, want)
+        old = self._dom_key
+        if config.DRY_RUN:
+            self._dom_key = key
+            return
+        if not want and old == key:
+            return
+        present = t.ns(["nft", "list", "chain", "ip", nftgen.DOM_TABLE, "c_dom"], check=False).returncode == 0
+        if not want:
+            if present:
+                t.ns(["nft", "delete", "table", "ip", nftgen.DOM_TABLE])
+            self._dom_key = key
+            return
+        if present and old == key:
+            return
+        self._dom_key = None
+        t.ns(["nft", "-f", "-"], input=nftgen.dom_ruleset(t.iface), timeout=10)
+        self._dom_key = key
+        if not present and self.dns and self.dns.proc.poll() is None:
+            try:
+                self.dns.proc.send_signal(signal.SIGUSR1)
+            except OSError:
+                pass
 
     def _stop_dns(self) -> None:
         d, self.dns = self.dns, None
@@ -136,7 +162,7 @@ class DnsMixin:
             self.dns_state = {"state": "on", "listen": listen, "encrypt": dns_encrypt(st["settings"])}
             return
         default, routes = self.dns_routes(st)
-        dom = self.dns_domains(st, self.dom_filter(st))
+        dom = self.dns_domains(st, self.dom_filter(st) and self._dom_key == (t.key, t.iface, True))
         enc = dns_encrypt(st["settings"])
         cfg = {"listen": listen, "port": DNS_PORT, "clients": net, "stats": DNS_STATS,
                "upstreams": client_dns(st["settings"]), "encrypt": enc,
