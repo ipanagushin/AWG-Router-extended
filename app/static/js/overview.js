@@ -360,7 +360,7 @@ let balanceExportDays = 7;
 
 function ownedExitUsage() {
   const usage = S.balance_activity?.owned_exit_clients;
-  if (!S.upstreams.length || !usage) return "";
+  if (!usage || !S.upstreams.some((u) => u.scope !== "shared")) return "";
   const count = (value) => (value == null ? "–" : esc(fmtNum(value)));
   const total = usage.own == null || usage.guests == null ? null : usage.own + usage.guests;
   return `<section class="section panel panel-pad exit-usage" aria-labelledby="exit-usage-title">
@@ -1329,7 +1329,7 @@ function qualityChoice({ row, tone, key }) {
   return `<button class="quality-choice" type="button" id="quality-pick-${esc(key)}"
     data-quality-pick="${esc(key)}" data-tone="${tone}" aria-pressed="${key === selectedQualityExit}">
       <span class="quality-choice-name"><bdi>${esc(row.name)}</bdi>
-        ${row.owner ? `<small><bdi>${esc(row.owner)}</bdi></small>` : ""}</span>
+        ${row.owner ? `<small><bdi>${esc(row.owner)}</bdi></small>` : row.scope === "shared" ? `<small>${esc(t("out.scope_shared"))}</small>` : ""}</span>
       <span class="quality-choice-status">${esc(qualityStatus(row, tone))}</span>
     </button>`;
 }

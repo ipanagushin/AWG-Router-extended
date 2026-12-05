@@ -113,8 +113,7 @@ function viewClients() {
 function clientRoute(c) {
   const wanted = c.fixed_exit ? "up:" + c.fixed_exit : c.policy.outbound !== "inherit" ? c.policy.outbound : c.default;
   const preferredId = wanted?.startsWith("up:") ? wanted.slice(3) : null;
-  const preferred =
-    preferredId && (upstreamById(preferredId) || (S.shared_exits || []).find((u) => u.id === preferredId));
+  const preferred = preferredId && upstreamById(preferredId);
   const upstream = upstreamByNum(c.effective);
   const blocked = c.enabled && !c.shared_exit && c.effective === "block";
   const reserve = c.fixed_exit_assigned && c.balanced;
@@ -729,8 +728,9 @@ function editClient(pk, section = null) {
   const fixed = c.fixed_exit || (c.fixed_exit_assigned ? "_" : "");
   const fixedFallback = c.fixed_fallback || (fixed ? "block" : "auto");
   const choices = new Set(c.fixed_choices || []);
-  const ownExits = S.upstreams.filter((u) => choices.has(u.id));
-  const grantedExits = (S.shared_exits || []).filter((u) => choices.has(u.id));
+  const exitChoices = S.upstreams.filter((u) => choices.has(u.id));
+  const ownExits = exitChoices.filter((u) => u.scope !== "shared");
+  const grantedExits = exitChoices.filter((u) => u.scope === "shared");
   const exitOptions = (list) =>
     list
       .map((u) => `<option value="${esc(u.id)}" ${u.id === fixed ? "selected" : ""}>${esc(u.name)}</option>`)

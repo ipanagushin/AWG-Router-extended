@@ -3277,6 +3277,9 @@ summary.quality-interval-row:hover {
   grid-template-columns: minmax(0, 1fr) auto;
   gap: 8px;
 }
+.own-exit .exit-head h3 {
+  flex-wrap: wrap;
+}
 .exit-health {
   display: grid;
   gap: 3px;
@@ -4232,18 +4235,6 @@ dialog:has(.journal-history) {
   gap: 12px;
   padding-block: 10px;
   border-block-end: 1px solid var(--rule);
-}
-.shared-exit-info,
-.shared-exit-status {
-  display: grid;
-  gap: 3px;
-}
-.shared-exit-info {
-  overflow-wrap: anywhere;
-}
-.shared-exit-status {
-  justify-items: end;
-  text-align: end;
 }
 .exit-share {
   display: grid;

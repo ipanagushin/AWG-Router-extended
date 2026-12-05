@@ -17,7 +17,7 @@ curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/mai
 sudo bash install.sh
 ```
 
-要安装指定版本，请在发布页面选择标签，例如 `v2.1.0`。[按标签安装](README.md#install-a-specific-release) · [2.1.0 发布说明（英语）](release-notes/v2.1.0.md#en)
+要安装指定版本，请在发布页面选择标签，例如 `v2.1.1`。[按标签安装](README.md#install-a-specific-release) · [2.1.1 发布说明（英语）](release-notes/v2.1.1.md#en)
 
 本地体验可运行 `python3 -m app.demo --port 8080`，然后打开 [演示](http://127.0.0.1:8080/)。系统管理员账号为 `admin` / `demo`，组管理员账号为 `demo-admin` / `demo-admin`。
 
