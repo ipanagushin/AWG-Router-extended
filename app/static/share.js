@@ -199,13 +199,13 @@ function render() {
             ? `
         <ol class="share-steps"><li>${esc(t("share.step1"))}</li><li>${esc(t("share.step2"))}</li></ol>
         <div class="client-connect">
-          <div class="connect-transfer">
+          <div class="connect-tools connect-transfer actions">
             <button type="button" class="btn primary" id="s-dl" data-icon="download">${esc(t("cl.download"))}</button>
             <button type="button" class="btn" id="s-link" data-icon="link">${esc(t("cl.copy_link"))}</button>
+            <button type="button" class="btn" id="s-copy" data-icon="copy">${esc(t("cl.copy_conf"))}</button>
           </div>
           <div class="connect-qr"><div class="qr-box">${qrImage(cfg.conf)}</div></div>
-          <button type="button" class="btn sm connect-copy" id="s-copy" data-icon="copy">${esc(t("cl.copy_conf"))}</button>
-          <details class="connect-config small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
+          <details class="connect-config small"><summary class="btn">${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
         </div>`
             : `<div class="notice">${esc(t("share.no_config"))}</div>`
         }

@@ -28,6 +28,17 @@ New to the code? Start with the [architecture overview](docs/ARCHITECTURE.md).
 - Third-party code goes into the images only by fingerprint: sources by a 40-character commit hash, base images
   by `@sha256`, and workflow actions by a commit SHA with a `# vN` comment.
 
+## Panel visual style
+
+- Start with the title and current state. Place the measurements and actions next in the order an administrator needs them. Use the existing surfaces, type and status colors so pages read as one panel.
+- Use `.btn` for actions and `.icon-btn` for icon-only controls. The exit card’s History button is the reference. The shared `--control-compact` token sets a 28 px minimum on desktop and 32 px at 640 px and below. Use the shared type, padding and 8 px gap. Let buttons fit their labels and wrap rows on a narrow screen. Use `.wide` when a form needs a full-width action.
+- Use the primary accent for the main action in a section or dialog. Use the neutral style for supporting actions and `.danger` for destructive actions. Keep an accessible text name on every icon-only button.
+- Mark delegated exits with the same share icon beside the name. Use `exitNameHtml` and keep the translated tooltip and accessible name. The status dot always indicates health.
+- Keep filter and dialog widths steady while selection, loading, results or pagination change. Reserve space for the scrollbar and constrain long names inside their segment. Use the existing short color transitions and focus styles, with reduced-motion support.
+- Match search fields, selects and segmented controls in toolbars to the action height. Give workspace dialogs the available screen height with their header, tabs and footer outside the scrolling body. Let short confirmations fit their content.
+- Use one panel for recent events and the same list rows in the full history. Use shared date headings, timestamps, dividers and status chips in event lists.
+- Check desktop and a 320 px viewport when changing a shared control. Include long labels and an RTL language when the layout depends on direction or text width.
+
 ## Tests
 
 ```bash

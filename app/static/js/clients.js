@@ -5,9 +5,7 @@
 function serverMissing() {
   return S.target && S.target.exists === false;
 }
-/* Вкладка «Клиенты» при опросе: если вокруг таблицы ничего не изменилось и порядок строк тот же, меняются
-   только изменившиеся строки, а не вся таблица (тысяча строк — четверть секунды на компьютере и секунды
-   на телефоне). clientParts — что нарисовал viewClients(): обвязка без строк и строки по ключам. */
+/* При опросе обновляем только изменившиеся строки и сохраняем поле поиска, даже если изменился порядок. */
 let clientParts = null,
   clientsShown = null;
 const ROWS_MARK = "\u0000rows\u0000";
@@ -15,19 +13,29 @@ function patchClients(html) {
   const now = clientParts,
     was = clientsShown;
   const table = $("#cl-rows");
-  if (!now || !was || !table || now.order !== was.order) return false;
+  if (!now || !was || !table || now.members !== was.members) return false;
   const banner = html.slice(0, html.length - now.html.length);
   if (banner + now.shell !== was.banner + was.shell) return false;
-  const rows = table.querySelectorAll("tr[data-pk]");
-  if (rows.length !== now.rows.length) return false;
   const tpl = document.createElement("tbody");
-  now.rows.forEach(([pk, h], i) => {
-    if (was.rows[i][1] === h) return;
-    tpl.innerHTML = h;
-    const tr = tpl.firstElementChild;
-    tr.onclick = clientRowClick;
-    rows[i].replaceWith(tr);
-  });
+  for (const [i, [, rows]] of now.groups.entries()) {
+    const body = table.tBodies[i];
+    const nodes = body.querySelectorAll("tr[data-pk]");
+    const previous = new Map(was.groups[i][1].map(([pk, h], j) => [pk, { h, node: nodes[j] }]));
+    let next = null;
+    for (let j = rows.length - 1; j >= 0; j--) {
+      const [pk, h] = rows[j];
+      const old = previous.get(pk);
+      let tr = old.node;
+      if (h !== old.h) {
+        tpl.innerHTML = h;
+        tr = tpl.firstElementChild;
+        tr.onclick = clientRowClick;
+        old.node.replaceWith(tr);
+      }
+      if (tr.nextElementSibling !== next) body.insertBefore(tr, next);
+      next = tr;
+    }
+  }
   now.banner = banner;
   clientsShown = now;
   if ($("#client-search")) filterClients();
@@ -42,7 +50,82 @@ function clientRowClick(e) {
 }
 
 const CLIENT_ONLINE_WINDOW = 180;
+const CLIENT_SORT_FIELDS = {
+  name: { label: "cl.col_name" },
+  activity: { label: "cl.col_activity" },
+  exit: { label: "cl.col_exit", shortLabel: "quality.route_exit" },
+  traffic: { label: "cl.col_month", shortLabel: "ex.traffic" }
+};
+const CLIENT_SORT_DEFAULT = { field: "name", direction: "asc" };
+const CLIENT_SORT_ARROW = "M5 4v12M2 13l3 3 3-3";
+const CLIENT_SORT_ICONS = {
+  none: "M6 8l4-4 4 4M6 12l4 4 4-4",
+  asc: `${CLIENT_SORT_ARROW}M11 5h3M11 10h5M11 15h7`,
+  desc: `${CLIENT_SORT_ARROW}M11 5h7M11 10h5M11 15h3`
+};
+const CLIENT_SORT_ICON = `<svg class="client-sort-icon" viewBox="0 0 20 20" fill="none" stroke="currentColor"
+  stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false">
+  <path d="${CLIENT_SORT_ICONS.none}"></path></svg>`;
+let clientSort = CLIENT_SORT_DEFAULT;
 let clientOnline = false;
+
+function compareClients(a, b, collator) {
+  if (a.value == null && b.value != null) return 1;
+  if (b.value == null && a.value != null) return -1;
+  const order = typeof a.value === "number" ? a.value - b.value : collator.compare(a.value, b.value);
+  return (clientSort.direction === "asc" ? order : -order) || collator.compare(a.name, b.name);
+}
+
+function clientSortHead(field, { label }) {
+  return `<th scope="col"${field === "traffic" ? ' class="client-traffic"' : ""}>
+    <button type="button" class="client-sort-head" id="client-sort-${field}" data-client-sort="${field}">
+      ${esc(t(label))}${CLIENT_SORT_ICON}
+    </button>
+  </th>`;
+}
+
+function clientSortDropdown() {
+  const choices = Object.entries(CLIENT_SORT_FIELDS).map(
+    ([field, { label }]) => `<li><button type="button" class="client-sort-option" aria-pressed="false"
+      data-client-sort="${field}">${esc(t(label))}${CLIENT_SORT_ICON}</button></li>`
+  );
+  return `<details class="client-sort" id="client-sort">
+    <summary class="btn" id="client-sort-button"><span id="client-sort-label"></span>${CLIENT_SORT_ICON}</summary>
+    <ul class="client-sort-options" aria-label="${esc(t("cl.sort"))}">${choices.join("")}</ul>
+  </details>`;
+}
+
+function updateClientSortControls() {
+  const trigger = $("#client-sort-button");
+  if (!trigger) return;
+  const { field, direction } = clientSort;
+  const { label, shortLabel } = CLIENT_SORT_FIELDS[field];
+  const directionLabel = t("cl.sort_" + direction);
+  $("#client-sort-label").textContent = t(shortLabel || label);
+  $("path", trigger).setAttribute("d", CLIENT_SORT_ICONS[direction]);
+  trigger.title = t("cl.sort_current", { field: t(label), direction: directionLabel });
+  trigger.setAttribute("aria-label", trigger.title);
+  $$("[data-client-sort]", $("#main")).forEach((button) => {
+    const key = button.dataset.clientSort;
+    const selected = key === field;
+    const name = t(CLIENT_SORT_FIELDS[key].label);
+    $("path", button).setAttribute("d", CLIENT_SORT_ICONS[selected ? direction : "none"]);
+    button.title = selected ? t("cl.sort_option", { field: name, direction: directionLabel }) : name;
+    const header = button.closest("th");
+    if (header) {
+      if (selected) header.setAttribute("aria-sort", direction === "asc" ? "ascending" : "descending");
+      else header.removeAttribute("aria-sort");
+    } else {
+      button.setAttribute("aria-pressed", selected);
+      button.setAttribute("aria-label", button.title);
+    }
+  });
+}
+
+document.addEventListener("click", (e) => {
+  const sort = $("#client-sort[open]");
+  if (sort && !sort.contains(e.target)) sort.open = false;
+});
 
 function viewClients() {
   const grouped = !groupAdmin();
@@ -51,24 +134,24 @@ function viewClients() {
   const nSoon = S.clients.filter(endingSoon).length;
   if (!nSoon) clientSoon = false;
   const soon = nSoon
-    ? `<button type="button" class="btn sm" id="client-soon" aria-pressed="false">⏳ ${esc(t("cl.soon", { n: nSoon }))}</button>`
+    ? `<button type="button" class="btn" id="client-soon" aria-pressed="false">⏳ ${esc(t("cl.soon", { n: nSoon }))}</button>`
     : "";
+  const { field } = clientSort;
   const filters =
     S.clients.length && !serverMissing()
       ? `
-    <div class="client-filters">
-      <button type="button" class="btn sm" id="client-online" aria-controls="cl-rows" aria-pressed="false"><span class="dot ok" aria-hidden="true"></span>${esc(t("cl.online_filter"))}</button>
-      ${soon}
-    </div>`
+      ${clientSortDropdown()}
+      <button type="button" class="btn" id="client-online" aria-controls="cl-rows" aria-pressed="false">
+        <span class="dot" aria-hidden="true"></span><span id="client-online-label"></span></button>
+      ${soon}`
       : "";
   clientParts = null;
   const head = `
-    <div class="section-head client-head">
-      <div class="client-heading"><h2>${esc(t("cl.title"))}</h2>${grouped ? `<p class="muted small">${esc(t("cl.subtitle"))}</p>` : ""}</div>
-      ${S.clients.length ? `<input type="search" id="client-search" aria-label="${esc(search)}" placeholder="${esc(search)}">` : ""}
+    <div class="section-head">
+      <div><h2>${esc(t("cl.title"))}</h2>${grouped ? `<p class="muted small">${esc(t("cl.subtitle"))}</p>` : ""}</div>
       <button class="btn primary" id="add-client" ${needsExit ? `title="${esc(t("err.own_exit_required"))}"` : ""} ${serverMissing() || !S.target || needsExit ? "disabled" : ""}>${esc(t("cl.add"))}</button>
-      ${filters}
-    </div>`;
+    </div>
+    ${S.clients.length ? `<div class="actions client-toolbar"><input type="search" id="client-search" aria-label="${esc(search)}" placeholder="${esc(search)}">${filters}</div>` : ""}`;
   if (serverMissing())
     return `<section class="section">${head}<div class="panel empty"><p>${esc(t("srv.missing"))}</p>${groupAdmin() ? "" : `<button class="btn primary" data-goto="server">${esc(t("srv.create_title"))}</button>`}</div></section>`;
   if (!S.clients.length)
@@ -82,9 +165,24 @@ function viewClients() {
     const online = expires > S.now;
     if (online) nextOfflineAt = Math.min(nextOfflineAt, expires);
     if (!byOwner.has(owner)) byOwner.set(owner, []);
-    byOwner.get(owner).push(clientRow(c, grouped ? owner || systemGroup : "", online));
+    const route = clientRoute(c);
+    const name = c.name || t("cl.unnamed");
+    const value = {
+      name,
+      activity: c.enabled ? c.live?.handshake || null : null,
+      exit: route.name || null,
+      traffic: monthBytes(c)
+    }[field];
+    const row = clientRow(c, grouped ? owner || systemGroup : "", online, route);
+    byOwner.get(owner).push({ name, value, row });
   }
-  const groups = [...byOwner].sort(([a], [b]) => a.localeCompare(b, LANG));
+  const owners = [...byOwner].sort(([a], [b]) => a.localeCompare(b, LANG));
+  const members = JSON.stringify(owners.map(([owner, entries]) => [owner, entries.map(({ row }) => row[0])]));
+  const collator = new Intl.Collator(LANG, { numeric: true, sensitivity: "base" });
+  const groups = owners.map(([owner, entries]) => [
+    owner,
+    entries.sort((a, b) => compareClients(a, b, collator)).map(({ row }) => row)
+  ]);
   const bodies = groups
     .map(
       ([owner, rows]) => `<tbody${grouped ? ` data-client-group="${esc(owner)}"` : ""}>${
@@ -101,13 +199,14 @@ function viewClients() {
   <section class="section">${head}
     <div class="panel"><table class="table responsive" id="cl-rows">
       <colgroup><col class="client-col-name"><col class="client-col-activity"><col><col class="client-col-traffic"></colgroup>
-      <thead><tr><th>${esc(t("cl.col_name"))}</th><th>${esc(t("cl.col_activity"))}</th><th>${esc(t("cl.col_exit"))}</th><th class="client-traffic">${esc(t("cl.col_month"))}</th></tr></thead>
+      <thead><tr>${Object.entries(CLIENT_SORT_FIELDS)
+        .map(([field, config]) => clientSortHead(field, config))
+        .join("")}</tr></thead>
       ${ROWS_MARK}
     </table><div class="empty" id="client-no-match" role="status" hidden>${esc(t("cl.no_match"))}</div></div>
   </section>`;
   const html = shell.replace(ROWS_MARK, () => bodies);
-  const order = JSON.stringify(groups.map(([owner, rows]) => [owner, rows.map(([pk]) => pk)]));
-  clientParts = { shell, rows: groups.flatMap(([, rows]) => rows), order, html, banner: "", nextOfflineAt };
+  clientParts = { shell, groups, members, html, banner: "", nextOfflineAt };
   return html;
 }
 function clientRoute(c) {
@@ -147,7 +246,7 @@ function clientRoute(c) {
   return { name, note, blocked, preferred, scope };
 }
 
-function clientRow(c, groupLabel, online) {
+function clientRow(c, groupLabel, online, route) {
   const group = groupAdmin();
   const live = c.live || {};
   const age = live.handshake ? S.now - live.handshake : null;
@@ -161,7 +260,6 @@ function clientRow(c, groupLabel, online) {
       (p.note ? `<span class="tag"><bdi>${esc(p.note)}</bdi></span>` : "") +
       (c.cps ? `<span class="tag" title="${esc(t("cl.cps"))}">${esc(cpsTag(c.cps))}</span>` : "") +
       limitTags(c);
-  const route = clientRoute(c);
   const query = [c.name, c.ip, p.note, groupLabel, route.name, route.preferred?.name].join(" ").toLowerCase();
   const autoOff = c.limits?.auto_off || "";
   const stopped =
@@ -240,11 +338,15 @@ function limitTags(c) {
 }
 function trafficCell(c) {
   const L = c.limits || {};
-  const used = L.period === "total" ? totalBytes(c) : monthBytes(c);
-  if (!L.quota) return esc(fmtBytes(monthBytes(c)));
+  const month = monthBytes(c);
+  if (!L.quota) return esc(fmtBytes(month));
+  const allTime = L.period === "total";
+  const used = allTime ? totalBytes(c) : month;
   const pct = Math.min(100, Math.round((used / L.quota) * 100));
-  return `${esc(t("share.of", { used: fmtBytes(used), limit: fmtBytes(L.quota) }))}
-    <div class="meter ${pct >= 90 ? "hot" : ""}" title="${esc(t(L.period === "total" ? "cl.quota_total" : "cl.quota_month"))}"><span style="width:${pct}%"></span></div>`;
+  const quota = esc(t("share.of", { used: fmtBytes(used), limit: fmtBytes(L.quota) }));
+  const label = esc(t(allTime ? "cl.quota_total" : "cl.quota_month"));
+  return `${allTime ? `${esc(fmtBytes(month))}<div class="small" title="${label}">${esc(t("footer.total"))} · ${quota}</div>` : quota}
+    <div class="meter ${pct >= 90 ? "hot" : ""}" title="${label}"><span style="width:${pct}%"></span></div>`;
 }
 /* трафик по выходам: месячные итоги, квоты выходов */
 function acctOn() {
@@ -339,7 +441,7 @@ function clientStatsHtml(c) {
     </dl>`
         : ""
     }
-    ${group ? "" : `<div class="actions"><button type="button" class="btn sm" id="c-balance-diagnostic">${esc(t("gj.diagnostic"))}</button></div>`}`;
+    ${group ? "" : `<div class="actions"><button type="button" class="btn" id="c-balance-diagnostic">${esc(t("gj.diagnostic"))}</button></div>`}`;
 }
 
 function bindClientSpeed(pk) {
@@ -407,16 +509,18 @@ function filterClients() {
   const q = ($("#client-search").value || "").toLowerCase().trim();
   const table = $("#cl-rows");
   if (!table) return;
-  $("#client-online").setAttribute("aria-pressed", clientOnline);
+  const onlineButton = $("#client-online");
+  onlineButton.setAttribute("aria-pressed", clientOnline);
+  $(".dot", onlineButton).classList.toggle("ok", clientOnline);
   $("#client-soon")?.setAttribute("aria-pressed", clientSoon);
   let any = false;
+  let onlineCount = 0;
   for (const group of table.tBodies) {
     let visible = 0;
     for (const row of $$("tr[data-q]", group)) {
-      row.hidden =
-        !row.dataset.q.includes(q) ||
-        (clientSoon && !row.dataset.soon) ||
-        (clientOnline && !row.hasAttribute("data-online"));
+      const online = row.hasAttribute("data-online");
+      if (online) onlineCount++;
+      row.hidden = !row.dataset.q.includes(q) || (clientSoon && !row.dataset.soon) || (clientOnline && !online);
       if (!row.hidden) visible++;
     }
     group.hidden = visible === 0;
@@ -427,6 +531,9 @@ function filterClients() {
     }
     any ||= visible > 0;
   }
+  const onlineLabel = $("#client-online-label");
+  const label = t("cl.online_filter", { n: onlineCount });
+  if (onlineLabel.textContent !== label) onlineLabel.textContent = label;
   table.hidden = !any;
   const empty = $("#client-no-match");
   empty.hidden = any;
@@ -458,7 +565,29 @@ bind.clients = () => {
       clientSoon = !clientSoon;
       filterClients();
     };
-  if ((clientOnline || clientSoon) && s) filterClients();
+  if (s) filterClients();
+  const sort = $("#client-sort");
+  if (sort) {
+    sort.addEventListener("keydown", (e) => {
+      if (e.key !== "Escape" || !sort.open) return;
+      e.stopPropagation();
+      sort.open = false;
+      $("#client-sort-button").focus();
+    });
+    sort.addEventListener("focusout", (e) => {
+      if (e.relatedTarget && !sort.contains(e.relatedTarget)) sort.open = false;
+    });
+  }
+  updateClientSortControls();
+  $$("[data-client-sort]", $("#main")).forEach((button) => {
+    button.onclick = () => {
+      const field = button.dataset.clientSort;
+      const direction = clientSort.field === field && clientSort.direction === "asc" ? "desc" : "asc";
+      clientSort = { field, direction };
+      render();
+      updateClientSortControls();
+    };
+  });
   const add = $("#add-client");
   if (add) add.onclick = addClient;
   $$("[data-goto]").forEach((b) => (b.onclick = () => goTab(b.dataset.goto)));
@@ -786,7 +915,7 @@ function editClient(pk, section = null) {
         <select id="c-out">${outOptions(draft.outbound, { inherit: t("out.inherit_now", { exit: exitName(S.routing.default) }) })}</select>
         <span class="hint">${esc(t("cl.default_exit_hint"))}</span>
       </label>
-      ${canMoveExit ? `<div class="actions field"><button type="button" class="btn sm" id="c-move-exit">${esc(t("cl.move_exit"))}</button></div>` : ""}
+      ${canMoveExit ? `<div class="actions field"><button type="button" class="btn" id="c-move-exit">${esc(t("cl.move_exit"))}</button></div>` : ""}
       <div class="field"><span>${esc(t("cl.rules"))}</span>
         <div class="seg" id="c-mode"><button type="button" data-v="inherit">${esc(t("cl.rules_global"))}</button><button type="button" data-v="custom">${esc(t("cl.rules_own"))}</button></div>
       </div>
@@ -815,11 +944,10 @@ function editClient(pk, section = null) {
       <p class="small muted" style="margin:-6px 0 14px">${esc(t(c.default_rates ? "acc.rate_hint" : "cl.rate_hint"))}</p>
       <div class="manage-row">
         <div><b>${esc(t(heldByGroup ? "group_exit.client_paused" : c.enabled ? "cl.disable" : "cl.enable"))}</b><div class="small muted">${esc(t(heldByGroup ? "group_exit.keep_off_hint" : c.enabled ? "cl.disable_hint" : "cl.enable_hint"))}</div></div>
-        <button class="btn sm" id="c-toggle">${esc(t(heldByGroup ? "group_exit.keep_off" : c.enabled ? "cl.disable_btn" : "cl.enable_btn"))}</button>
+        <button class="btn" id="c-toggle">${esc(t(heldByGroup ? "group_exit.keep_off" : c.enabled ? "cl.disable_btn" : "cl.enable_btn"))}</button>
       </div>
     </div>
-  `, // «Удалить клиента» — внизу окна слева, как «Удалить правило» в окне правила (владелец, 2026-11-20); на узком
-    // телефоне подпись переносится внутри кнопки, кнопки остаются в одной строке
+  `, // «Удалить клиента» находится у начала строки, как «Удалить правило». На узком экране подпись короче.
     `<button class="btn danger left" id="c-delete" data-icon="delete" aria-label="${esc(t("cl.delete"))}">
       <span class="client-delete-full">${esc(t("cl.delete"))}</span><span class="client-delete-short">${esc(t("btn.delete"))}</span>
     </button><button class="btn" data-close>${esc(t("btn.close"))}</button><button class="btn primary" id="c-save">${esc(t("btn.save"))}</button>`
@@ -899,7 +1027,7 @@ function editClient(pk, section = null) {
       custom.hidden = false;
       custom.innerHTML =
         cpsFields("cc", start) +
-        `<div class="actions" style="margin:-4px 0 14px"><button class="btn sm primary" id="c-cps-apply">${esc(t("cl.cps_apply"))}</button></div>`;
+        `<div class="actions" style="margin:-4px 0 14px"><button class="btn primary" id="c-cps-apply">${esc(t("cl.cps_apply"))}</button></div>`;
       bindCpsSizes("cc");
       $("#c-cps-apply").onclick = () => {
         const values = {};
@@ -949,14 +1077,16 @@ function editClient(pk, section = null) {
       box.innerHTML = `
         ${cfg.warn_host ? `<div class="notice warn">${esc(t("cl.warn_host"))}</div>` : ""}
         <div class="client-connect">
-          <div class="connect-transfer">
-            <button type="button" class="btn primary" id="c-dl" data-icon="download">${esc(t("cl.download"))}</button>
-            <button type="button" class="btn" id="c-link" data-icon="link">${esc(t("cl.copy_link"))}</button>
+          <div class="connect-tools">
+            <p class="connect-hint small muted">${esc(t("cl.qr_hint"))}</p>
+            <div class="connect-transfer actions">
+              <button type="button" class="btn primary" id="c-dl" data-icon="download">${esc(t("cl.download"))}</button>
+              <button type="button" class="btn" id="c-link" data-icon="link">${esc(t("cl.copy_link"))}</button>
+              <button type="button" class="btn" id="c-copy" data-icon="copy">${esc(t("cl.copy_conf"))}</button>
+            </div>
           </div>
           <div class="connect-qr"><div class="qr-box">${qrImage(cfg.conf)}</div></div>
-          <p class="connect-hint small muted">${esc(t("cl.qr_hint"))}</p>
-          <button type="button" class="btn sm connect-copy" id="c-copy" data-icon="copy">${esc(t("cl.copy_conf"))}</button>
-          <details class="connect-config small"><summary>${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
+          <details class="connect-config small"><summary class="btn">${esc(t("cl.show_conf"))}</summary><pre class="code" dir="ltr">${esc(cfg.conf)}</pre></details>
         </div>`;
       $("#c-dl").onclick = () => download(cfg.filename, cfg.conf);
       $("#c-link").onclick = () => copyText(cfg.link);
@@ -1067,7 +1197,7 @@ function editClient(pk, section = null) {
       box.innerHTML =
         ruleRowsHtml(draft.rules, "c") +
         elseLine +
-        `<button class="btn sm" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
+        `<button class="btn" type="button" id="c-rule-add" style="margin-top:8px">${esc(t("rw.add"))}</button>`;
       bindRuleRows(
         box,
         draft.rules,
@@ -1206,12 +1336,12 @@ function clientLinks(c, web, invites) {
   const row = (title, hint, url, id) => `<div class="manage-row">
       <div style="min-width:0"><b>${esc(title)}</b><div class="small muted">${esc(hint)}</div>
         ${url ? `<div class="mono small share-url" dir="ltr">${esc(url)}</div>` : ""}</div>
-      ${url ? `<div class="actions" style="flex:none"><button class="btn sm" data-icon="link" id="${id}">${esc(t("btn.copy"))}</button></div>` : ""}
+      ${url ? `<div class="actions" style="flex:none"><button class="btn" data-icon="link" id="${id}">${esc(t("btn.copy"))}</button></div>` : ""}
     </div>`;
   return `<div class="client-links">
     ${web ? row(t("cl.share"), t("cl.share_hint"), c.share_url, "c-share-copy") : ""}
     ${invites ? row(t("cl.bot_invite"), t("cl.bot_hint"), c.bot_url, "c-bot-copy") : ""}
-    <div class="actions"><button class="btn sm" id="c-links-renew">${esc(
+    <div class="actions"><button class="btn" id="c-links-renew">${esc(
       t(
         c.share_url
           ? web && invites

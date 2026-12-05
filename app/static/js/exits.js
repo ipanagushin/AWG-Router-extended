@@ -151,7 +151,7 @@ function exitHourStrip(uid) {
 function exitHourPanel(u) {
   return `<div class="exit-hour">
     <div class="exit-hour-strip" data-exit-hour="${esc(u.id)}">${exitHourStrip(u.id)}</div>
-    <button type="button" class="btn sm exit-hour-history" data-exit-preview="${esc(u.id)}"
+    <button type="button" class="btn exit-hour-history" data-exit-preview="${esc(u.id)}"
       aria-label="${esc(t("quality.timeline_open_exit", { exit: u.name }))}">
       ${esc(t("quality.exit_summary_history"))}
     </button>
@@ -234,7 +234,7 @@ function viewExits() {
       ${group ? "" : '<div class="exit-bar"></div>'}
       <div class="exit-main">
         <div class="exit-head">
-          <h3><bdi>${esc(u.name)}</bdi>${delegated ? ` <span class="tag">${esc(t("out.scope_shared"))}</span>` : ""}${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
+          <h3>${exitNameHtml(u.name, delegated ? "shared" : null)}${!group && u.owner ? ` <span class="tag"><bdi>${esc(u.owner)}</bdi></span>` : ""}${!group && ver ? ` <span class="tag">${esc(ver)}</span>` : ""}</h3>
           <label class="switch" title="${esc(t(u.enabled ? "ex.turn_off" : "ex.turn_on"))}"><input type="checkbox" data-toggle="${u.id}" ${u.enabled ? "checked" : ""} aria-label="${esc(t("ex.enabled") + sep("phrase") + u.name)}"><span></span></label>
         </div>
         <div class="exit-health">
@@ -290,17 +290,16 @@ function viewExits() {
         }
         ${u.refs.length ? `<div class="small muted">${esc(t("ex.used_by", { refs: tm(u.refs) }))}</div>` : ""}
         <div class="actions exit-actions">
-          ${group ? "" : `<button class="btn sm" data-icon="probe" data-probe="up:${u.id}"><span>${esc(t("btn.check"))}</span></button>`}
-          <button class="btn sm" data-icon="edit" data-edit="${u.id}"><span>${esc(t("btn.edit"))}</span></button>
+          ${group ? "" : `<button class="btn" data-icon="probe" data-probe="up:${u.id}"><span>${esc(t("btn.check"))}</span></button>`}
+          <button class="btn" data-icon="edit" data-edit="${u.id}"><span>${esc(t("btn.edit"))}</span></button>
           ${
             u.sharing
-              ? `<button class="btn sm" data-share-exit="${u.id}" aria-label="${esc(t("sharing.manage"))}">
-            <span class="exit-share-label">${esc(t("sharing.manage"))}</span>
-            ${group ? `<span class="exit-share-label-short">${esc(t("sharing.manage_short"))}</span>` : ""}
+              ? `<button class="btn" data-share-exit="${u.id}" aria-label="${esc(t("sharing.title", { name: u.name }))}">
+            <span>${esc(t("sharing.manage"))}</span>
             ${u.sharing.groups.length ? `<span class="exit-share-count">${esc(fmtNum(u.sharing.groups.length))}</span>` : ""}</button>`
               : ""
           }
-          ${delegated ? "" : `<button class="btn sm danger" data-icon="delete" data-del="${u.id}" aria-label="${esc(t("btn.delete"))}" title="${esc(t("btn.delete"))}"><span>${esc(t("btn.delete"))}</span></button>`}
+          ${delegated ? "" : `<button class="btn danger" data-icon="delete" data-del="${u.id}" aria-label="${esc(t("btn.delete"))}" title="${esc(t("btn.delete"))}"><span>${esc(t("btn.delete"))}</span></button>`}
           ${group ? "" : `<span class="probe-res" data-probe-res="up:${u.id}">${probeHtml("up:" + u.id)}</span>`}
         </div>
       </div>
@@ -436,7 +435,7 @@ async function openExitSharing(u) {
       ? `<section class="exit-share-mode">
       <div><span class="small muted">${esc(t("sharing.mode_label"))}</span><strong>${esc(t("sharing.mode_" + mode))}</strong></div>
       <p class="small muted">${esc(t(modeHint))}</p>
-      ${mode === "selected" ? `<button type="button" class="btn sm" data-share-edit>${esc(t("btn.edit"))}</button>` : ""}
+      ${mode === "selected" ? `<button type="button" class="btn" data-share-edit>${esc(t("btn.edit"))}</button>` : ""}
     </section>`
       : "";
     const grantSection = canGrant
@@ -458,7 +457,7 @@ async function openExitSharing(u) {
               .map(
                 (group, i) => `<li class="exit-share-member">
           <div class="exit-share-row"><bdi dir="ltr" id="exit-share-recipient-${i}">${esc(group)}</bdi>
-          ${group === confirmed ? "" : `<button type="button" class="btn sm" data-revoke-group="${esc(group)}" aria-describedby="exit-share-recipient-${i}" ${ready ? "" : "disabled"}>${esc(t("sharing.revoke"))}</button>`}
+          ${group === confirmed ? "" : `<button type="button" class="btn" data-revoke-group="${esc(group)}" aria-describedby="exit-share-recipient-${i}" ${ready ? "" : "disabled"}>${esc(t("sharing.revoke"))}</button>`}
           </div>${group === confirmed ? shareRevokePanel(group, mode, sharing.impacts[group]) : ""}
         </li>`
               )
@@ -573,8 +572,8 @@ function shareRevokePanel(group, mode, impact) {
   return `<section class="exit-share-confirm" aria-labelledby="exit-share-confirm-title">
     <h3 id="exit-share-confirm-title">${esc(t("sharing.confirm_title", { group }))}</h3>
     <ul>${details.map((detail) => `<li>${esc(detail)}</li>`).join("")}</ul>
-    <div class="actions"><button type="button" class="btn sm" data-share-cancel>${esc(t("btn.cancel"))}</button>
-      <button type="button" class="btn sm danger" data-share-confirm>${esc(t("sharing.revoke"))}</button></div></section>`;
+    <div class="actions"><button type="button" class="btn" data-share-cancel>${esc(t("btn.cancel"))}</button>
+      <button type="button" class="btn danger" data-share-confirm>${esc(t("sharing.revoke"))}</button></div></section>`;
 }
 
 /** удаление выхода: если он где-то используется — выбрать, что встанет на его место */

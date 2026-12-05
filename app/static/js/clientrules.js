@@ -23,7 +23,7 @@ function clientRulesHtml() {
       <div class="cr-head">
         <div class="cr-who"><b><bdi>${esc(c.name || c.ip)}</bdi></b> <span class="muted small" dir="ltr">${esc(c.ip || "")}</span>
           <div class="small muted"><span>${esc(t("rt.month"))}</span> ${arrows(tr)}</div></div>
-        <div class="cr-acts"><button class="btn sm" type="button" data-cr-add>${esc(t("rw.add"))}</button><button class="btn sm" type="button" data-cr-reset>${esc(t("cr.reset"))}</button></div>
+        <div class="cr-acts"><button class="btn" type="button" data-cr-add>${esc(t("rw.add"))}</button><button class="btn" type="button" data-cr-reset>${esc(t("cr.reset"))}</button></div>
       </div>
       <div class="cr-rules">${ruleRowsHtml(c.policy.rules || [], "c", c.public_key)}</div>
       <div class="default-row" style="margin-top:8px">

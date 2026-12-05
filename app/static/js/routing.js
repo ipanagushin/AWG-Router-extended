@@ -437,7 +437,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
     box.dataset.key = `${form.kind}:${form.id || ""}`;
     box.innerHTML = `<div class="rw-form-title">${esc(l ? t("ls.edit", { name: listName(l.id) }) : t("ls.new." + form.kind))}</div>
       ${listFormHtml(form.kind, l)}
-      <div class="actions"><button type="button" class="btn sm primary" id="lf-save">${esc(t(l ? "btn.save" : "rw.add_list_btn"))}</button><button type="button" class="btn sm" id="lf-cancel">${esc(t("btn.cancel"))}</button></div>`;
+      <div class="actions"><button type="button" class="btn primary" id="lf-save">${esc(t(l ? "btn.save" : "rw.add_list_btn"))}</button><button type="button" class="btn" id="lf-cancel">${esc(t("btn.cancel"))}</button></div>`;
     const ta = $("#l-src", box),
       save = $("#lf-save", box);
     if (l && (form.kind === "manual" || form.kind === "domains")) {
@@ -626,7 +626,7 @@ function viewRouting() {
   // (en, zh) они уезжали вправо (владелец, 2026-11-20)
   return `
   <div class="savebar" id="savebar" hidden><span>${esc(t("rt.unsaved"))}</span>
-    <span class="actions"><button class="btn sm" id="g-reset">${esc(t("btn.discard"))}</button><button class="btn sm primary" id="g-save">${esc(t("rt.save"))}</button></span></div>
+    <span class="actions"><button class="btn" id="g-reset">${esc(t("btn.discard"))}</button><button class="btn primary" id="g-save">${esc(t("rt.save"))}</button></span></div>
   <section class="section">
     <div class="section-head"><div><h2>${esc(t("rt.title"))}</h2><p class="muted small">${esc(t("rt.subtitle"))}</p></div></div>
     <div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button>${routingCountryButtons()}</div>
@@ -646,7 +646,7 @@ function viewRouting() {
     <div class="panel panel-pad bal-box" id="g-bal-exits">
       <h3>${esc(t("pool.title"))}</h3><p class="small muted">${esc(t("pool.hint"))}</p>
       ${balBox(rd)}
-      <button type="button" class="btn sm" id="g-quality-settings">${esc(t("pool.settings"))}</button>
+      <button type="button" class="btn" id="g-quality-settings">${esc(t("pool.settings"))}</button>
     </div>
     ${
       S.lists.some((l) => l.kind === "domains") || rd.strict
@@ -657,7 +657,7 @@ function viewRouting() {
     }
     <div class="ls-hours" style="margin-top:14px"><label for="ls-hours">${esc(t("sy.hours"))}</label>
       <input type="number" id="ls-hours" min="1" max="720" step="1" data-field="list_update_hours" value="${S.settings.list_update_hours}">
-      <button type="button" class="btn sm primary" id="ls-hours-save" hidden>${esc(t("btn.save"))}</button></div>
+      <button type="button" class="btn primary" id="ls-hours-save" hidden>${esc(t("btn.save"))}</button></div>
   </section>
   ${clientRulesHtml()}
   <section class="section">

@@ -20,7 +20,7 @@ function balanceQualitySettings() {
       <label class="check"><input type="checkbox" name="node_guard" ${options.node_guard !== false ? "checked" : ""}>
         <span>${esc(t("pool.node_guard"))}</span></label>
       <p class="hint">${esc(t("pool.node_guard_hint"))}</p>
-      <div class="actions"><button type="submit" class="btn sm primary">${esc(t("btn.save"))}</button></div>
+      <div class="actions"><button type="submit" class="btn primary">${esc(t("btn.save"))}</button></div>
     </form>
   </section>`;
 }
@@ -68,12 +68,12 @@ function viewSystem() {
       ${pub && fallback && !T.port80 ? `<p class="err small" style="margin-bottom:0">${esc(t(T.source === "custom" ? "tls.src_custom" : "sy.tls_error"))}: ${esc(tm(T.error))}</p>` : ""}
       ${pub && T.port80 && T.source === "letsencrypt" && !W ? `<p class="warn-text small" style="margin-bottom:0">${esc(t("sy.tls_port80", { server: webLabel(T.port80) }))}</p>` : ""}
       <div class="actions" style="margin-top:12px">
-        ${pub ? `<button class="btn sm" id="tls-setup">${esc(t("sy.tls_setup"))}</button>` : ""}
-        ${pub && T.port80 && T.source === "letsencrypt" && !W ? `<button class="btn sm primary" id="tls-web">${esc(t("sy.tls_port80_btn"))}</button>` : ""}
-        ${pub && T.source === "letsencrypt" && !T.port80 ? `<button class="btn sm" id="tls-renew">${esc(t("sy.tls_renew"))}</button>` : ""}
-        ${pub && W ? `<button class="btn sm" data-icon="delete" id="tls-web-rm">${esc(t("sy.tls_web_remove"))}</button>` : ""}
-        <button class="btn sm" id="upd-check">${esc(t("sy.check_updates"))}</button>
-        ${standalone() ? "" : `<button type="button" class="btn sm" id="app-phone">${esc(t("app.btn"))}</button>`}
+        ${pub ? `<button class="btn" id="tls-setup">${esc(t("sy.tls_setup"))}</button>` : ""}
+        ${pub && T.port80 && T.source === "letsencrypt" && !W ? `<button class="btn primary" id="tls-web">${esc(t("sy.tls_port80_btn"))}</button>` : ""}
+        ${pub && T.source === "letsencrypt" && !T.port80 ? `<button class="btn" id="tls-renew">${esc(t("sy.tls_renew"))}</button>` : ""}
+        ${pub && W ? `<button class="btn" data-icon="delete" id="tls-web-rm">${esc(t("sy.tls_web_remove"))}</button>` : ""}
+        <button class="btn" id="upd-check">${esc(t("sy.check_updates"))}</button>
+        ${standalone() ? "" : `<button type="button" class="btn" id="app-phone">${esc(t("app.btn"))}</button>`}
       </div>
     </div>
   </section>
@@ -93,7 +93,7 @@ function viewSystem() {
         <div class="field"><span>${esc(t("sy.on_stop"))}</span>
           <div class="seg" id="s-stop"><button type="button" data-v="keep">${esc(t("sy.keep"))}</button><button type="button" data-v="restore">${esc(t("sy.restore"))}</button></div>
           <span class="hint">${esc(t("sy.on_stop_hint"))}</span></div>
-        <div class="actions"><button class="btn sm primary" id="s-save">${esc(t("btn.save"))}</button></div>
+        <div class="actions"><button class="btn primary" id="s-save">${esc(t("btn.save"))}</button></div>
       </div>
     </section>
   </div>
@@ -111,13 +111,13 @@ function viewSystem() {
           <div><span>${esc(t("sy.last_check"))}</span><b>${esc(fmtTime(S.engine.last_reconcile))}</b></div>
           <div><span>${esc(t("sy.applied"))}</span><b>${esc(fmtTime(S.engine.last_apply))}</b></div>
         </div>
-        <div class="actions" style="margin-top:14px"><button class="btn sm" id="reapply">${esc(t("sy.reapply"))}</button></div>
+        <div class="actions" style="margin-top:14px"><button class="btn" id="reapply">${esc(t("sy.reapply"))}</button></div>
       </div>
     </section>
     ${viewBackup()}
   </div>
   <section class="section">
-    <div class="section-head"><div><h2>${esc(t("sy.now"))}</h2><p class="muted small">${esc(t("sy.now_sub"))}</p></div><button class="btn sm" id="load-debug">${esc(t("sy.show"))}</button></div>
+    <div class="section-head"><div><h2>${esc(t("sy.now"))}</h2><p class="muted small">${esc(t("sy.now_sub"))}</p></div><button class="btn" id="load-debug">${esc(t("sy.show"))}</button></div>
     <div id="debug"></div>
   </section>`;
 }
@@ -540,13 +540,13 @@ function updateNotice() {
     return `<div class="notice warn" style="margin:14px 0 0">
       <p style="margin:0 0 8px">${esc(t("sy.update_failed", { version: u.to || v.latest }))}</p>
       ${log.length ? `<details><summary>${esc(t("sy.update_log"))}</summary><pre class="code" dir="ltr">${esc(log.join("\n"))}</pre></details>` : ""}
-      <div class="actions" style="margin-top:10px"><button class="btn sm primary" data-update>${esc(t("sy.update_retry"))}</button>
+      <div class="actions" style="margin-top:10px"><button class="btn primary" data-update>${esc(t("sy.update_retry"))}</button>
         <span class="small muted">${th("sy.update_cli", { cmd: `<bdi class="mono">awg-router update</bdi>` })}</span></div></div>`;
   }
   if (!v.available) return "";
   return `<div class="notice" style="margin:14px 0 0">
     <p style="margin:0 0 10px">${th("sy.update_available", { version: `<b>${esc(v.latest)}</b>` })} ${news}</p>
-    <div class="actions"><button class="btn sm primary" data-update>${esc(t("sy.update_btn"))}</button>
+    <div class="actions"><button class="btn primary" data-update>${esc(t("sy.update_btn"))}</button>
       <span class="small muted">${th("sy.update_cli", { cmd: `<bdi class="mono">awg-router update</bdi>` })}</span></div></div>`;
 }
 function bindUpdate() {

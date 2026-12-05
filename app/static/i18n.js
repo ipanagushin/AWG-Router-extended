@@ -2666,7 +2666,12 @@ Object.assign(I18N.fa, {
 /* ========== трафик, срок и лимит, личные ссылки, пароль, резервная копия, версия */
 Object.assign(I18N.ru, {
   "cl.col_month": "Трафик за месяц",
-  "cl.online_filter": "Показать только в сети",
+  "cl.sort": "Сортировка",
+  "cl.sort_asc": "по возрастанию",
+  "cl.sort_desc": "по убыванию",
+  "cl.sort_option": "{field}, {direction}",
+  "cl.sort_current": "Сортировка: {field}, {direction}",
+  "cl.online_filter": "Только в сети: {n}",
   "cl.no_online": "Сейчас нет клиентов в сети.",
   "cl.tag_expired": "срок истёк",
   "cl.tag_quota": "лимит исчерпан",
@@ -2802,6 +2807,8 @@ Object.assign(I18N.ru, {
   "sy.version": "Версия панели",
   "sy.update_available": "Доступна новая версия {version}.",
   "pw.title": "Пароль панели",
+  "pw.account_title": "Пароль аккаунта",
+  "pw.account_rules": "Не короче 10 символов. После смены пароля другие сеансы этого аккаунта завершатся.",
   "pw.hint": "Забыли пароль? Выполните на сервере: {cmd}",
   "pw.change": "Сменить пароль",
   "pw.current": "Текущий пароль",
@@ -2860,7 +2867,12 @@ Object.assign(I18N.ru, {
 
 Object.assign(I18N.en, {
   "cl.col_month": "Traffic this month",
-  "cl.online_filter": "Show online only",
+  "cl.sort": "Sort",
+  "cl.sort_asc": "ascending",
+  "cl.sort_desc": "descending",
+  "cl.sort_option": "{field}, {direction}",
+  "cl.sort_current": "Sort: {field}, {direction}",
+  "cl.online_filter": "Online only: {n}",
   "cl.no_online": "No clients are online right now.",
   "cl.tag_expired": "expired",
   "cl.tag_quota": "limit reached",
@@ -2997,6 +3009,8 @@ Object.assign(I18N.en, {
   "sy.version": "Panel version",
   "sy.update_available": "Version {version} is available.",
   "pw.title": "Panel password",
+  "pw.account_title": "Account password",
+  "pw.account_rules": "Use at least 10 characters. Changing your password ends other sessions for this account.",
   "pw.hint": "Forgot it? Run {cmd} on the server.",
   "pw.change": "Change password",
   "pw.current": "Current password",
@@ -3055,7 +3069,12 @@ Object.assign(I18N.en, {
 
 Object.assign(I18N.zh, {
   "cl.col_month": "本月流量",
-  "cl.online_filter": "仅显示在线客户端",
+  "cl.sort": "排序",
+  "cl.sort_asc": "升序",
+  "cl.sort_desc": "降序",
+  "cl.sort_option": "{field}，{direction}",
+  "cl.sort_current": "排序：{field}，{direction}",
+  "cl.online_filter": "仅在线：{n}",
   "cl.no_online": "当前没有在线客户端。",
   "cl.tag_expired": "已过期",
   "cl.tag_quota": "已达限额",
@@ -3188,6 +3207,8 @@ Object.assign(I18N.zh, {
   "sy.version": "面板版本",
   "sy.update_available": "新版本 {version} 可用。",
   "pw.title": "面板密码",
+  "pw.account_title": "账号密码",
+  "pw.account_rules": "至少 10 个字符。更改密码后，此账号的其他会话将结束。",
   "pw.hint": "忘记密码？在服务器上运行：{cmd}",
   "pw.change": "更改密码",
   "pw.current": "当前密码",
@@ -3237,7 +3258,12 @@ Object.assign(I18N.zh, {
 
 Object.assign(I18N.fa, {
   "cl.col_month": "ترافیک این ماه",
-  "cl.online_filter": "فقط آنلاین‌ها را نشان بده",
+  "cl.sort": "مرتب‌سازی",
+  "cl.sort_asc": "صعودی",
+  "cl.sort_desc": "نزولی",
+  "cl.sort_option": "{field}، {direction}",
+  "cl.sort_current": "مرتب‌سازی: {field}، {direction}",
+  "cl.online_filter": "فقط آنلاین‌ها: {n}",
   "cl.no_online": "در حال حاضر هیچ کلاینتی آنلاین نیست.",
   "cl.tag_expired": "منقضی شده",
   "cl.tag_quota": "سقف تمام شد",
@@ -3373,6 +3399,8 @@ Object.assign(I18N.fa, {
   "sy.version": "نسخهٔ پنل",
   "sy.update_available": "نسخهٔ تازهٔ {version} آماده است.",
   "pw.title": "رمز پنل",
+  "pw.account_title": "رمز حساب کاربری",
+  "pw.account_rules": "دست‌کم ۱۰ نویسه. پس از تغییر رمز، نشست‌های دیگر این حساب پایان می‌یابند.",
   "pw.hint": "رمز را فراموش کردید؟ روی سرور {cmd} را اجرا کنید.",
   "pw.change": "تغییر رمز",
   "pw.current": "رمز فعلی",
@@ -6716,8 +6744,7 @@ function sep(kind) {
   return SEP[kind][LANG] ?? (kind === "refs" ? "; " : ", ");
 }
 Object.assign(I18N.ru, {
-  "sharing.manage": "Делегирование",
-  "sharing.manage_short": "Доступ",
+  "sharing.manage": "Доступ",
   "sharing.pending": "Маршруты обновляются",
   "sharing.delete_impact": "Доступ к выходу потеряют администраторы ({n}).",
   "sharing.title": "Доступ к выходу «{name}»",
@@ -6729,7 +6756,7 @@ Object.assign(I18N.ru, {
   "sharing.revoke_confirm": "Отозвать доступ у администратора {group}? Проверьте закрепления и доступные замены.",
   "sharing.received": "Предоставленные выходы",
   "sharing.fixed_revoked": "Доступ к закреплённому выходу отозван",
-  "out.scope_shared": "Делегированный выход",
+  "out.scope_shared": "Делегированный",
   "err.exit_share_group": "Не удалось делегировать доступ этому администратору.",
   "err.exit_share_unavailable": "Для этого выхода делегирование недоступно.",
   "err.exit_share_selected": "Чтобы делегировать доступ, измените режим «Только выбранные клиенты».",
@@ -6778,8 +6805,7 @@ Object.assign(I18N.ru, {
 });
 
 Object.assign(I18N.en, {
-  "sharing.manage": "Delegation",
-  "sharing.manage_short": "Access",
+  "sharing.manage": "Access",
   "sharing.pending": "Updating routes",
   "sharing.delete_impact": "Deleting this exit affects administrators with access ({n}).",
   "sharing.title": "Access to {name}",
@@ -6791,7 +6817,7 @@ Object.assign(I18N.en, {
   "sharing.revoke_confirm": "Revoke full access for {group}? Check pinned clients and available alternatives.",
   "sharing.received": "Granted exits",
   "sharing.fixed_revoked": "Access to the pinned exit was revoked",
-  "out.scope_shared": "Delegated exit",
+  "out.scope_shared": "Delegated",
   "err.exit_share_group": "Could not delegate access to this administrator.",
   "err.exit_share_unavailable": "Delegation is unavailable for this exit.",
   "err.exit_share_selected": "Change the Selected clients only setting to delegate access.",
@@ -6840,8 +6866,7 @@ Object.assign(I18N.en, {
 });
 
 Object.assign(I18N.zh, {
-  "sharing.manage": "委托访问",
-  "sharing.manage_short": "访问权限",
+  "sharing.manage": "访问权限",
   "sharing.pending": "正在更新路由",
   "sharing.delete_impact": "删除此出口会影响获授权的管理员（{n}）。",
   "sharing.title": "访问 {name}",
@@ -6852,7 +6877,7 @@ Object.assign(I18N.zh, {
   "sharing.revoke_confirm": "撤销 {group} 的完整权限？请检查固定客户端和备用出口。",
   "sharing.received": "已授权出口",
   "sharing.fixed_revoked": "固定出口的权限已撤销",
-  "out.scope_shared": "已获授权的出口",
+  "out.scope_shared": "已获授权",
   "err.exit_share_group": "无法向此管理员委托访问权限。",
   "err.exit_share_unavailable": "此出口无法委托访问权限。",
   "err.exit_share_selected": "要委托访问，请更改「仅选定客户端」设置。",
@@ -6900,8 +6925,7 @@ Object.assign(I18N.zh, {
 });
 
 Object.assign(I18N.fa, {
-  "sharing.manage": "واگذاری دسترسی",
-  "sharing.manage_short": "دسترسی",
+  "sharing.manage": "دسترسی",
   "sharing.pending": "در حال به‌روزرسانی مسیرها",
   "sharing.delete_impact": "حذف خروجی بر مدیران دارای دسترسی اثر می‌گذارد ({n}).",
   "sharing.title": "دسترسی به {name}",
@@ -6913,7 +6937,7 @@ Object.assign(I18N.fa, {
   "sharing.revoke_confirm": "دسترسی کامل {group} لغو شود؟ کلاینت‌های ثابت و مسیرهای جایگزین را بررسی کنید.",
   "sharing.received": "خروجی‌های واگذارشده",
   "sharing.fixed_revoked": "دسترسی به خروجی ثابت لغو شد",
-  "out.scope_shared": "خروجی واگذارشده",
+  "out.scope_shared": "واگذارشده",
   "err.exit_share_group": "واگذاری دسترسی به این مدیر ممکن نبود.",
   "err.exit_share_unavailable": "واگذاری دسترسی به این خروجی ممکن نیست.",
   "err.exit_share_selected": "برای واگذاری دسترسی، تنظیم فقط کلاینت‌های انتخابی را تغییر دهید.",

@@ -1179,8 +1179,8 @@ class ErrorFieldTest(unittest.TestCase):
         for fld in ("config", "name", "port", "address", "client_dns", "token", "chat_id", "params.${k}", "awg_domain", "exit"):
             self.assertIn(f'data-field="{fld}"', js)
         # и свой DNS правила: общие и клиента (1.22.0), окно правила (1.23.0), окно сертификата (1.24.0, токен Cloudflare)
-        self.assertEqual(js.count("markField(e, "), 10)
-        self.assertIn("markField(e, form)", js)  # одна форма для создания администратора и смены пароля
+        self.assertEqual(js.count("markField(e, "), 11)
+        self.assertEqual(js.count("markField(e, form)"), 2)  # формы создания администратора и смены пароля
         self.assertIn("pendingS = data", js)
 
 

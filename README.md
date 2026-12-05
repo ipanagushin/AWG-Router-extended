@@ -12,16 +12,21 @@ AWG Router Extended is a self-hosted AmneziaWG panel for running one VPN install
 
 - The system administrator manages the installation, group administrators and shared exit policies. Group administrators manage their own VPN clients and exits.
 - Clients prefer their group's exits and can use compatible exits from the shared pool. A pinned exit can fall back to automatic balancing or block traffic according to the client's setting.
-- Owners can delegate an exit to specific administrators. Recipients can manage it from their exit list, including enabling or disabling it and viewing or editing its connection configuration. System administrators can move automatically routed clients to another eligible exit. IP and domain rules can follow the client's automatic exit.
+- Owners can delegate an exit to specific administrators. Recipients see it alongside their own exits with a delegation icon. They can enable or disable it and edit its connection settings. System administrators can move automatically routed clients to another eligible exit. IP and domain rules can follow the client's automatic exit.
 - The dashboard shows VPN node health and exit availability history, including transport, ICMP, TLS and QUIC checks.
 - Groups can see how many of their own and other clients are active on their exits. The group journal contains events relevant to that group. The system administrator can inspect and export balancing history, including reasons for switches.
-- Client profiles have readable file names. Client statistics show hourly and daily speed peaks, traffic and the exits used. The list has a quick filter for clients currently online.
+- Client profiles have readable file names. Client statistics show hourly and daily speed peaks and traffic by exit. The list starts in name order and can be sorted by name, activity, exit or monthly traffic. A quick filter shows clients currently online.
 - Groups without a usable own exit enter a grace period. The system administrator can make exceptions. Automatic recovery respects the clients' manual state and individual limits.
-- The panel has mobile bottom navigation and a compact header. The interface supports English, Russian, Chinese and Persian. Release notes are published in English and Russian.
+- Group administrators can change their password in **Security** by confirming their current password.
+- The panel has mobile bottom navigation, compact controls and a sorting menu for the client list. The interface supports English, Russian, Chinese and Persian. Release notes are published in English and Russian.
 
-| Client statistics | Mobile panel |
+| Client list sorted by monthly traffic | System administrator's balancing journal |
 | --- | --- |
-| ![Hourly and daily speed peaks, plus traffic by exit](docs/screenshots/client-stats.png) | ![Mobile group panel with bottom navigation](docs/screenshots/mobile.png) |
+| ![Clients sorted by monthly traffic with search, filters and route indicators](docs/screenshots/clients.png) | ![Balancing decisions with routes, reasons and outcomes](docs/screenshots/balance-journal.png) |
+
+| Client statistics | Exit management on mobile |
+| --- | --- |
+| ![Speed peaks and traffic for each exit used by a client](docs/screenshots/client-stats.png) | ![Mobile exit cards with an editable delegated exit](docs/screenshots/mobile.png) |
 
 ## Install
 
@@ -73,7 +78,9 @@ A normal update replaces the panel container and keeps its settings, VPN clients
 python3 -m app.demo --port 8080
 ```
 
-Open [the local demo](http://127.0.0.1:8080/). Use `admin` / `demo` for the system administrator or `demo-admin` / `demo-admin` for a group administrator. Demo data is stored separately and commands affecting the VPN are simulated. On Windows, run the command in WSL.
+Open [the local demo](http://127.0.0.1:8080/). The screenshots show the built-in scenario with simulated traffic, exit checks and balancing events. Sign in as `demo-admin` / `demo-admin` to see the delegated Amsterdam exit. Use `demo-partner` / `demo-partner` for its owner or `admin` / `demo` to see all groups and shared routing rules.
+
+The demo listens on localhost, stores its data in `demo/showcase/` and simulates VPN commands. Pass `--data-dir` with an empty directory to start with a fresh copy. On Windows, run the command in WSL.
 
 ## Project history
 
