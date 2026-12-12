@@ -718,7 +718,9 @@ class ReviewFixesTest(unittest.TestCase):
         t.is_up = lambda: False
         with mock.patch.object(config, "DRY_RUN", False), mock.patch.object(e, "event"), \
                 mock.patch.object(engine.system, "discover", return_value=t), \
-                mock.patch.object(e, "_watch_resources"), mock.patch.object(e, "_watch_engine") as we:
+                mock.patch.object(e, "telegram_vpn_ready", True), mock.patch("app.api.telegram.scheduler.boot") as boot, \
+                mock.patch.object(e, "_watch_resources"), mock.patch.object(e, "_sync_v6"), \
+                mock.patch.object(e, "_watch_engine") as we:
             e._srv_down, e._srv_tries, e._srv_next = None, 0, 0.0
             try:
                 self.assertTrue(e._watch_server(t))              # перезапуск — True
@@ -726,9 +728,11 @@ class ReviewFixesTest(unittest.TestCase):
                 e._srv_down, e._srv_tries, e._srv_next = None, 0, 0.0
                 e.applied_hash = "old"
                 e.reconcile()
+                self.assertFalse(e.telegram_vpn_ready)
             finally:
                 e._srv_down, e._srv_tries, e._srv_next = None, 0, 0.0
         we.assert_not_called()                                   # дальше проход не пошёл
+        boot.assert_not_called()
         self.assertIsNone(e.applied_hash)
         self.assertEqual(t.restart.call_count, 2)
 

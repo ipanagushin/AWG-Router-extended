@@ -9,14 +9,15 @@ import time
 
 from . import api, config
 from .api.backup import backup_loop
-from .api.telegram import bot
+from .api.telegram import bot, group_notifications, scheduler
 from .panel import app, engine, panel_url, tls, updates, write_status
 
 log = logging.getLogger("awgr")
 assert api.ROUTES                      # импорт пакета api регистрирует все адреса в panel.app
 
 
-def run():
+def run(*, demo_telegram: bool = False):
+    started = time.time()
     try:
         os.remove(os.path.join(config.DATA_DIR, "status.json"))
     except OSError:
@@ -25,6 +26,13 @@ def run():
     if not config.DRY_RUN:
         updates.start(engine.stop_ev)
         threading.Thread(target=backup_loop, name="backup", daemon=True).start()
+    if not config.DRY_RUN or demo_telegram:
+        try:
+            scheduler.boot(started)
+        except OSError:
+            log.exception("Telegram startup notices")
+        scheduler.start()
+        group_notifications.start()
     bot.start()
     if tls.enabled:
         # адрес для сертификата: из настроек или определённый автоматически

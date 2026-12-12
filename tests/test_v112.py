@@ -646,13 +646,13 @@ class BotMenuTest(unittest.TestCase):
         mid = self.menu_id()
         self.press("sh:" + self.pk, uid=2)
         e = self.tg.edited()
-        self.assertEqual(e["message_id"], mid)
+        self.assertEqual(int(e["message_id"]), mid)
         self.assertIn("/s/", e["text"])                                  # личная ссылка — в карточке
         uid = panel.store.snapshot()["upstreams"][0]["id"] if panel.store.snapshot()["upstreams"] else None
         if uid:
             self.press("pr:" + uid, uid=3)
             e = self.tg.edited()
-            self.assertEqual(e["message_id"], mid)
+            self.assertEqual(int(e["message_id"]), mid)
             self.assertIn("🔍", e["text"])
 
     def test_files_then_menu_below(self):
@@ -660,11 +660,13 @@ class BotMenuTest(unittest.TestCase):
         self.run_updates(msg("/start"))
         old = self.menu_id()
         self.press("cfg:" + self.pk, uid=2)
+        self.assertNotIn("sendDocument", self.tg.methods())
+        self.press("cf:" + self.pk, uid=3)
         m = self.tg.methods()
-        self.assertLess(m.index("sendDocument"), len(m) - 1 - m[::-1].index("sendMessage"))  # карточка — после файла
+        self.assertLess(m.index("sendDocument"), len(m) - 1 - m[::-1].index("sendMessage"))
         self.assertNotEqual(self.menu_id(), old)
         self.assertIn(old, [p["message_id"] for x, p in self.tg.calls if x == "deleteMessage"])
-        self.assertIn("QR", self.tg.last("sendMessage")["text"])
+        self.assertIn("selected format", self.tg.last("sendMessage")["text"])
 
     def test_add_question_removed(self):
         from tests.test_v19 import msg
@@ -674,7 +676,8 @@ class BotMenuTest(unittest.TestCase):
         self.run_updates(msg("Menu friend", uid=3, reply_to_message={"message_id": ask_id}))
         self.assertIn(ask_id, [p["message_id"] for x, p in self.tg.calls if x == "deleteMessage"])
         self.assertTrue(any(c["name"] == "Menu friend" for c in panel.engine.clients))
-        self.assertIn("Menu friend", self.tg.last("sendMessage")["text"])   # карточка нового клиента внизу
+        self.assertIn("Menu friend", self.tg.last("sendMessage")["text"])
+        self.assertNotIn("sendDocument", self.tg.methods())
 
 
 if __name__ == "__main__":

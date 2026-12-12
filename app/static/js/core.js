@@ -195,11 +195,18 @@ function markField(err, root = document) {
 
 /* ================================================================ состояние */
 let S = null;
+const GROUP_NOTIFICATIONS_TAB = "account/notifications";
 let tab = (location.hash || "#overview").slice(1);
 let scrollToLists = tab === "lists"; // закладка на старую вкладку «Списки» (до 1.12.1)
 if (tab === "lists") {
   tab = "routing";
   history.replaceState(null, "", "#routing");
+}
+function topTab() {
+  return tab === GROUP_NOTIFICATIONS_TAB ? "account" : tab;
+}
+function groupNotificationsOpen() {
+  return tab === GROUP_NOTIFICATIONS_TAB && groupAdmin();
 }
 let routingDraft = null;
 const probes = {};
@@ -547,6 +554,7 @@ function showLogin() {
   closeModal2();
   closeModal();
   S = pendingS = routingDraft = null;
+  resetTelegramViews();
   resetServerView();
   clientOnline = false;
   clientSoon = false;
@@ -678,6 +686,7 @@ async function refresh(auto = false) {
   const seq = ++stateSeq;
   const previousAccounts = auto && tab === "accounts" ? S?.accounts : null;
   const previousExitWarning = S?.group_exit_warning;
+  const previousGroupTelegram = S?.group_telegram;
   let same = false;
   try {
     // фоновый опрос шлёт отпечаток прошлого ответа: ничего не изменилось — сервер отвечает коротко, и
@@ -773,22 +782,28 @@ async function refresh(auto = false) {
   }
   listsBusy = busy;
   // при фоновом опросе не трогаем вкладки с формами и результатами проверок
-  const securityWarningChanged =
-    tab === "security" && groupAdmin() && JSON.stringify(previousExitWarning) !== JSON.stringify(S.group_exit_warning);
-  if (auto && !securityWarningChanged && !["overview", "clients", "exits", "accounts"].includes(tab)) return;
+  const accountChanged =
+    topTab() === "account" &&
+    groupAdmin() &&
+    (JSON.stringify(previousExitWarning) !== JSON.stringify(S.group_exit_warning) ||
+      (groupNotificationsOpen() && JSON.stringify(previousGroupTelegram) !== JSON.stringify(S.group_telegram)));
+  if (auto && tab === "system") $("#tg-campaigns")?.refreshCampaigns?.();
+  if (auto && !accountChanged && !["overview", "clients", "exits", "accounts"].includes(tab)) return;
   if (auto && anyModal()) return;
   if (auto && tab === "accounts" && JSON.stringify(previousAccounts) === JSON.stringify(S.accounts)) return;
   // не перерисовываем, пока человек работает с полем ввода
   const a = document.activeElement;
   if (
     auto &&
+    !accountChanged &&
     a &&
     $("#main").contains(a) &&
     ["INPUT", "SELECT", "TEXTAREA"].includes(a.tagName) &&
     Date.now() - lastTyping < 15000
   )
     return;
-  const focusId = auto && ["accounts", "overview", "clients"].includes(tab) && $("#main").contains(a) ? a.id : "";
+  const focusId =
+    auto && ["account", "accounts", "overview", "clients"].includes(topTab()) && $("#main").contains(a) ? a.id : "";
   const t0 = performance.now();
   render();
   if (focusId) document.getElementById(focusId)?.focus({ preventScroll: true });
@@ -958,7 +973,7 @@ function renderStatus() {
   const uc = $("#upd-chip");
   if (uc) uc.onclick = () => goTab("system");
   $("#tabs [data-tab=system]").classList.toggle("has-news", !!v.available && !updatingTo);
-  $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === topTab()));
 }
 
 /** Шапка: [вид, надпись, подсказка]; вид ok — зелёный, busy — жёлтый (переходное), bad — красный.
@@ -1004,27 +1019,22 @@ function render(force = false) {
     ["routing", viewRouting],
     ["server", viewServer],
     ["system", viewSystem],
-    ["security", viewSecurity]
+    ["account", viewGroupAccount]
   ]);
-  if (tab === "pool") {
-    tab = "exits";
-    history.replaceState(null, "", "#exits");
-  }
-  if (!views.has(tab)) tab = "overview";
+  const requested = tab;
+  if (tab === "pool") tab = "exits";
+  if (tab === "security") tab = "account";
+  if (tab === "notifications") tab = GROUP_NOTIFICATIONS_TAB;
+  if (!views.has(topTab())) tab = "overview";
   if (groupAdmin()) {
     for (const name of views.keys())
-      if (!["overview", "clients", "exits", "security"].includes(name)) views.delete(name);
-    if (!views.has(tab)) {
-      tab = "clients";
-      history.replaceState(null, "", "#clients");
-    }
+      if (!["overview", "clients", "exits", "account"].includes(name)) views.delete(name);
+    if (!views.has(topTab())) tab = "clients";
   } else {
-    views.delete("security");
-    if (tab === "security") {
-      tab = "system";
-      history.replaceState(null, "", "#system");
-    }
+    if (topTab() === "account") tab = "system";
+    views.delete("account");
   }
+  if (tab !== requested) history.replaceState(null, "", "#" + tab);
   tabsBar.classList.toggle("tabs-system", !groupAdmin());
   if (groupAdmin()) toggleExtraTabs(false);
   $$("#tabs button[data-tab]").forEach((b) => {
@@ -1034,7 +1044,7 @@ function render(force = false) {
   const keepSearch = sEl ? sEl.value : null;
   // поиск печатают, пока идёт опрос: перерисовка не должна уводить курсор из поля
   const keepCaret = sEl && document.activeElement === sEl ? [sEl.selectionStart, sEl.selectionEnd] : null;
-  const html = banners() + views.get(tab)();
+  const html = banners() + views.get(topTab())();
   const main = $("#main");
   const top = main.dataset.tab === tab ? window.scrollY : null;
   if (!force && tab === "clients" && patchClients(html)) {
@@ -1049,7 +1059,7 @@ function render(force = false) {
   main.dataset.tab = tab;
   if (speedChart) $("#client-speed-chart").replaceWith(speedChart);
   watchRules($("#main"));
-  const bindTab = new Map(Object.entries(bind)).get(tab);
+  const bindTab = new Map(Object.entries(bind)).get(topTab());
   if (bindTab) bindTab();
   $$(".banner [data-goto]").forEach((b) => (b.onclick = () => goTab(b.dataset.goto)));
   $$("[data-eng]").forEach((b) => (b.onclick = () => engAction(b.dataset.eng, b)));
@@ -1066,7 +1076,7 @@ function render(force = false) {
       }
     }
   }
-  $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === tab));
+  $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === topTab()));
   if (top !== null && top !== window.scrollY) window.scrollTo({ top, behavior: "instant" });
 }
 

@@ -958,7 +958,10 @@ class DemoTarget(Target):
             age = [40, 300, 15, 4000, 86400 * 3, 0, 25, 9][i % 8]
             up, down = 40_000 * (i + 1), 300_000 * (i + 1)
             if self.accounting_rates is not None:
-                links = self.accounting_rates.get(p.allowed_ips.split("/")[0], ())
+                links = self.accounting_rates.get(p.allowed_ips.split("/")[0])
+                if links is None:
+                    lines.append(f"{p.public_key}\t{p.psk or '(none)'}\t(none)\t{p.allowed_ips}\t0\t0\t0\t0")
+                    continue
                 up, down = (sum(r[j] for r in links) for j in (1, 2))
                 age = 25 if up or down else 3600
             hs = int(now - age) if age else 0

@@ -4,6 +4,15 @@
 
 <a id="en"></a>
 
+## 2.3.0
+
+- Group administrators can connect Telegram from **Account → Notifications** and manage their group's clients, exits and delegation in the bot. A Telegram account linked to both roles can switch between system and group menus.
+- Group notifications cover client access, exit health, balancing, sign-ins and monthly traffic. The system administrator can set group-wide policies independently of personal subscriptions.
+- System administrators can preview and send text or image broadcasts now or on a schedule. An automatic Telegram route uses the shared exit pool. Startup broadcasts wait five minutes and require VPN readiness.
+- Backups preserve Telegram links and broadcast schedules, including images and the time zone. Restored broadcasts are paused.
+
+[Full release notes and upgrade instructions](release-notes/v2.3.0.md#en)
+
 ## 2.2.0
 
 - Sort clients by name, activity, default exit or monthly traffic. The desktop table and mobile menu show the active sort. The online filter can be toggled independently.
@@ -59,6 +68,15 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.3.0
+
+- Администраторы групп подключают Telegram в разделе **Аккаунт → Уведомления** и управляют своими клиентами, выходами и делегированием в боте. Если один Telegram привязан к обеим ролям, между меню можно переключаться.
+- Групповые уведомления охватывают доступ клиентов, состояние выходов, балансировку, входы и итоги месяца. Системный администратор управляет правилами для групп отдельно от своих подписок.
+- Системный администратор может посмотреть предпросмотр и отправить текст или картинку сразу либо по расписанию. Режим **Авто** использует общий пул выходов. Рассылки после запуска ждут пять минут и готовности VPN.
+- Бэкап сохраняет привязки Telegram, расписания, картинки и часовой пояс. Восстановленные рассылки ставятся на паузу.
+
+[Полный список изменений и инструкция по обновлению](release-notes/v2.3.0.md#ru)
 
 ## 2.2.0
 

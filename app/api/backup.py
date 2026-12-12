@@ -18,6 +18,7 @@ from ..checks import bad
 from ..i18n import Msg, msg_of, to_json
 from ..panel import (app, engine, notifier, store)
 from ..store import DEFAULT_STATE, Store, new_id
+from ..tgschedule import backup_schedule, clean_schedule
 from ..version import VERSION
 from . import auth
 
@@ -46,9 +47,14 @@ def get_backup_encrypted(req):
 
 
 def make_backup() -> dict:
+    from . import telegram
+
     srv = None
     with engine.lock:
         st = store.snapshot(texts=True)      # тексты ручных списков — в самой копии, как до 1.21.0
+        links = telegram.bot.client_links(st)
+        if links or "telegram_client_links" in st or "telegram_groups" in st:
+            st["telegram_bindings"] = _telegram_bindings(st, links)
         t = engine.target
         if t and t.exists:
             conf = os.path.basename(t.conf_path)
@@ -56,6 +62,10 @@ def make_backup() -> dict:
                      if (text := t.read_file(f"{t.dir}/{name}")) is not None}
             srv = {"kind": t.kind, "conf": conf, "files": files}
     rates = Store.group_default_rates(st)
+    st.pop("telegram_groups", None)
+    st.pop("telegram_client_links", None)
+    if "telegram_schedule" in st:
+        st["telegram_schedule"] = backup_schedule(st)
     shared = {name for u in st["upstreams"] for name in u.get("shared_groups", ())}
     accounts = st.pop("panel_accounts", {})
     warnings = {name: outage["warn_at"] for name, outage in st.pop("group_exit_outages", {}).items()
@@ -102,6 +112,65 @@ def make_backup() -> dict:
             "version": 1, "panel_version": VERSION, "created": time.time(),
             "host": engine.srv.public_host(st), "state": st, "traffic": engine.traffic.export(),
             "server": srv}
+
+
+def _telegram_bindings(st, links):
+    from .. import tggroups
+
+    bot = tggroups.bot_id(notify.cfg_of(st))
+    groups = {}
+    for name, group in st.get("telegram_groups", {}).items():
+        account = st.get("panel_accounts", {}).get(name)
+        if not account:
+            continue
+        link = group.get("link") or {}
+        entry = {"events": group.get("events", {})}
+        if bot and link.get("bot") == bot and link.get("generation") == account["generation"]:
+            entry["chat"], entry["lang"] = link["chat"], link.get("lang", "en")
+        groups[name] = entry
+    clients = {chat: {key: link.get(key) for key in ("pk", "tok", "lang", "t")}
+               for chat, link in links.items() if bot and link.get("bot", bot) == bot
+               and st.get("shares", {}).get(link.get("tok"), {}).get("pk") == link.get("pk")}
+    return {"bot": bot, "groups": groups, "clients": clients}
+
+
+def _clean_telegram_bindings(raw, st):
+    from .. import tggroups
+
+    if not isinstance(raw, dict) or any(not isinstance(raw.get(key), dict) for key in ("groups", "clients")):
+        bad(Msg("err.backup_field", field="telegram_bindings"))
+    cfg = notify.cfg_of(st)
+    bot = tggroups.bot_id(cfg)
+    match = bool(bot and raw.get("bot") == bot)
+
+    def private_chat(value):
+        return isinstance(value, str) and re.fullmatch(r"[1-9][0-9]{0,18}", value) is not None
+
+    def language(value):
+        return value if isinstance(value, str) and value in notify.LANGS else "en"
+
+    groups, clients, seen = {}, {}, set()
+    for name, entry in raw["groups"].items():
+        if name not in st.get("groups", {}) or not isinstance(entry, dict):
+            continue
+        prefs = entry.get("events") or {}
+        group = {"events": {k: v for k, v in prefs.items() if k in tggroups.PREFERENCES and type(v) is bool}
+                 if isinstance(prefs, dict) else {}}
+        chat = entry.get("chat")
+        if match and private_chat(chat) and chat not in seen:
+            group["link"] = {"chat": chat, "bot": bot, "lang": language(entry.get("lang"))}
+            seen.add(chat)
+        groups[name] = group
+    for chat, link in raw["clients"].items():
+        if not match or not private_chat(chat) or not isinstance(link, dict):
+            continue
+        tok = link.get("tok")
+        pk = st["shares"].get(tok, {}).get("pk") if isinstance(tok, str) else None
+        if pk and pk == link.get("pk"):
+            stamp = link.get("t")
+            clients[chat] = {"pk": pk, "tok": tok, "lang": language(link.get("lang")),
+                             "bot": bot, "t": stamp if type(stamp) in (int, float) and 0 <= stamp <= 1e12 else 0}
+    return {"groups": groups, "clients": clients}
 
 
 def send_backup(c: dict) -> None:
@@ -194,6 +263,9 @@ def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) 
             if name in accounts and rates:
                 accounts[name]["last_rates"] = rates
     owners = st.get("client_owners", {})
+    old_bot = notify.cfg_of(st)["token"].partition(":")[0]
+    old_groups, old_links = st.get("telegram_groups"), st.get("telegram_client_links")
+    old_schedule = backup_schedule(st) if "telegram_schedule" in st else None
     exits = {u["id"]: u for u in st.get("upstreams", [])}
     st.clear()
     st.update(new)
@@ -205,6 +277,27 @@ def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) 
         restore_groups(st, accounts, exits, groups)
     if accounts:
         st["panel_accounts"] = accounts
+    current_bot = notify.cfg_of(st)["token"].partition(":")[0]
+    if "telegram_schedule" not in st and old_schedule and old_bot == current_bot:
+        st["telegram_schedule"] = clean_schedule(old_schedule)
+    if (bindings := st.pop("telegram_bindings", None)) is not None:
+        st["telegram_client_links"] = {chat: link.copy() for chat, link in bindings["clients"].items()}
+        st["telegram_groups"] = groups = {}
+        for name, group in bindings["groups"].items():
+            groups[name] = {"events": group["events"].copy()}
+            if link := group.get("link"):
+                account = accounts[name]
+                groups[name]["link"] = {**link, "generation": account["generation"], "id": secrets.token_hex(12)}
+                if not account.get("hash"):
+                    groups[name]["link"]["pending_setup"] = True
+    elif old_bot == current_bot:
+        if old_groups is not None:
+            st["telegram_groups"] = old_groups
+        if old_links is not None:
+            st["telegram_client_links"] = {chat: link for chat, link in old_links.items()
+                                          if (st.get("shares", {}).get(link.get("tok")) or {}).get("pk") == link.get("pk")}
+    elif old_bot or old_links is not None:
+        st["telegram_client_links"] = {}
     for name, at in st.pop("revoked_exit_warnings", {}).items():
         if name not in live_warnings or live_warnings[name]["warn_at"] > at:
             live_warnings[name] = {"warn_at": at, "reason": "revoked"}
@@ -556,6 +649,10 @@ def clean_backup_state(new: dict) -> dict:
             fail("settings.telegram")
         out["telegram"] = at("settings.telegram", lambda: checks.telegram(st, notify.defaults(), tg, backup=True),
                              sub=("via",))
+    if "telegram_bindings" in new:
+        st["telegram_bindings"] = _clean_telegram_bindings(new["telegram_bindings"], st)
+    if "telegram_schedule" in new:
+        st["telegram_schedule"] = clean_schedule(new["telegram_schedule"])
     Store.drop_auto_comments_once(st, new)    # копия до 1.21.0: правила из окна выхода с его именем
     Store.client_bot_once(st, new)            # копия до 1.22.0: бот только для уведомлений — без приглашений
     Store.bot_switch_once(st, new)            # копия до 1.23.0: бот без уведомлений, но с управлением — включён
@@ -658,5 +755,8 @@ def restore_backup(req):
         engine.event("info", Msg("ev.restored"))
     engine.applied_hash = None
     engine.trigger()
+    from . import telegram
+
+    telegram.bot.wake.set()
     threading.Thread(target=lambda: engine.refresh_lists(False), daemon=True).start()
     return {"ok": True, "restarted": restarted}

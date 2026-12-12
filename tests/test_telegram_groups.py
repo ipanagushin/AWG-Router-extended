@@ -1,0 +1,511 @@
+import tempfile
+import threading
+import unittest
+from datetime import datetime, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+from app import checks, notify, tgbot, tgcontrol, tggroups, tgschedule
+from app.engine.tunnels import TunnelsMixin
+from app.i18n import Msg
+from app.store import Store
+from app.traffic import Traffic
+from app.web import HTTPError
+
+
+class TelegramGroupsTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = str(Path(tmp.name) / "state.json")
+        self.store = Store(self.path)
+
+        def setup(st):
+            st["settings"]["telegram"] = notify.defaults() | {"enabled": True, "token": "123:token"}
+            st["panel_accounts"] = {name: {"enabled": True, "generation": name} for name in ("alpha", "beta")}
+            st["client_owners"] = {"client-a": "alpha", "client-b": "beta"}
+        self.store.mutate(setup)
+
+    def invite(self, account):
+        url = tggroups.invite(self.store, account, account, "test_bot", "123")
+        return parse_qs(urlsplit(url).query)["start"][0]
+
+    def link(self, account, chat):
+        token = self.invite(account)
+        self.assertTrue(tggroups.consume(self.store, token, chat, "123:token", "en"))
+        return token
+
+    def test_links_are_single_use_per_bot_and_active_account(self):
+        token = self.link("alpha", "100")
+        self.assertFalse(tggroups.consume(self.store, token, "999", "123:token", "en"))
+        conflict = self.invite("beta")
+        self.assertFalse(tggroups.consume(self.store, conflict, "100", "123:token", "en"))
+        expired = self.invite("beta")
+        self.assertFalse(tggroups.consume(self.store, conflict, "200", "123:token", "en"))
+        self.assertFalse(tggroups.consume(self.store, expired, "200", "124:token", "en"))
+        self.store.mutate(lambda st: st["telegram_groups"]["beta"]["invite"].update(until=0))
+        self.assertFalse(tggroups.consume(self.store, expired, "200", "123:token", "en"))
+        stale = self.invite("beta")
+        self.store.mutate(lambda st: st["panel_accounts"]["beta"].update(enabled=False))
+        self.assertFalse(tggroups.consume(self.store, stale, "200", "123:token", "en"))
+        st = Store(self.path).snapshot()
+        cfg = notify.cfg_of(st)
+        self.assertEqual(tggroups.binding(st, "alpha", cfg), "100")
+        self.assertIsNone(tggroups.binding(st, "alpha", cfg | {"token": "124:token"}))
+        tggroups.unlink(self.store, "alpha", "alpha")
+        self.assertIsNone(tggroups.binding(self.store.snapshot(), "alpha", cfg))
+
+    def test_group_settings_and_system_client_switches(self):
+        self.link("alpha", "100")
+        tggroups.set_preferences(self.store, "alpha", "alpha", {"client_quota_warn": False})
+        st = self.store.snapshot()
+        cfg = notify.cfg_of(st)
+        self.assertFalse(tggroups.client_allowed(st, "client-a", "client_quota_warn", cfg))
+        self.assertTrue(tggroups.client_allowed(st, "client-b", "client_quota_warn", cfg))
+        self.assertFalse(tggroups.view(st, "alpha", "test_bot")["events"]["balance"]["on"])
+
+        for key in ("clients", "group_events"):
+            override = False if key == "clients" else cfg["group_events"] | {"clients": False}
+            with self.subTest(key=key):
+                self.store.mutate(lambda s: s["settings"]["telegram"].update(cfg | {key: override}))
+                state = self.store.snapshot()
+                self.assertFalse(tggroups.client_allowed(state, "client-b", "client_quota_warn", notify.cfg_of(state)))
+                self.assertTrue(tggroups.view(state, "alpha", "test_bot")["events"]["client_quota_warn"]["locked"])
+                with self.assertRaises(HTTPError):
+                    tggroups.set_preferences(self.store, "alpha", "alpha", {"client_quota_warn": True})
+
+    def test_group_preferences_reject_unlinked_and_partially_locked_updates(self):
+        with self.assertRaises(HTTPError):
+            tggroups.set_preferences(self.store, "alpha", "alpha", {"login": False})
+        self.link("alpha", "100")
+        for values in ({"login": "false"}, {"unknown": True}, ["login"]):
+            with self.subTest(values=values), self.assertRaises(HTTPError):
+                tggroups.set_preferences(self.store, "alpha", "alpha", values)
+        with self.assertRaises(HTTPError):
+            tggroups.set_preferences(self.store, "alpha", "alpha", {"login": False, "monthly": True})
+        view = tggroups.view(self.store.snapshot(), "alpha", "test_bot")
+        self.assertEqual(view["events"]["login"], {"on": True, "locked": False})
+        self.assertEqual(view["events"]["monthly"], {"on": False, "locked": True})
+
+    def test_silencing_personal_notifications_keeps_group_delivery_without_system_chat(self):
+        self.link("alpha", "100")
+        self.assertFalse(notify.cfg_of(self.store.snapshot())["events"]["clients"])
+        enable_none = dict.fromkeys(notify.KINDS, False)
+        self.store.mutate(lambda st: st["settings"]["telegram"]["events"].update(enable_none))
+        st = self.store.snapshot()
+        cfg = notify.cfg_of(st)
+        self.assertEqual(cfg["events"], enable_none)
+        self.assertFalse(cfg["chat_id"])
+        self.assertTrue(tggroups.client_allowed(st, "client-a", "client_quota_warn", cfg))
+        engine = SimpleNamespace(stop_ev=threading.Event(), clients=[{"public_key": "client-a"}])
+        service = tggroups.GroupNotifications(self.store, engine, SimpleNamespace(host_fn=lambda _: "test"))
+        service.client_event("ev.client_quota_warn", {"pk": "client-a", "name": "Alice", "gb": 10})
+        with patch.object(notify, "send") as send:
+            service.deliver(service.events.get_nowait())
+            self.assertEqual(send.call_args.args[1], "100")
+        scheduler = self.scheduler()
+        scheduler.boot(1000)
+        self.assertEqual({job["kind"] for job in scheduler.view(1000)["startup"]}, {"admins", "clients"})
+
+    def test_legacy_category_switches_are_preserved_on_first_save_and_restore(self):
+        legacy = {"enabled": True, "token": "12345:" + "a" * 35, "chat_id": "42",
+                  "events": {"clients": False, "exit": False, "login": False, "monthly": True}}
+        self.store.mutate(lambda st: st["settings"].__setitem__("telegram", legacy))
+        cfg = notify.cfg_of(self.store.snapshot())
+        self.assertEqual(cfg["group_events"], {"clients": False, "exit": False, "balance": True,
+                                                "login": False, "monthly": True, "server": True})
+        restored = checks.telegram({}, notify.defaults(), legacy, backup=True)
+        self.assertEqual(notify.cfg_of({"settings": {"telegram": restored}})["group_events"], cfg["group_events"])
+        updated = checks.telegram({}, cfg, {"events": {"clients": True}})
+        self.assertTrue(updated["events"]["clients"])
+        self.assertEqual(updated["group_events"], cfg["group_events"])
+
+    def test_client_admin_delivery_rechecks_ownership(self):
+        self.link("alpha", "100")
+        self.link("beta", "200")
+        engine = SimpleNamespace(stop_ev=threading.Event(), clients=[{"public_key": "client-a"}])
+        service = tggroups.GroupNotifications(self.store, engine, SimpleNamespace(host_fn=lambda _: "test"))
+        params = {"pk": "client-a", "name": "Alice", "gb": 10}
+        service.client_event("ev.client_quota_warn", params)
+        event = service.events.get_nowait()
+        self.assertEqual(event[3], "alpha")
+        with patch.object(notify, "send") as send:
+            service.deliver(event)
+            self.assertEqual(send.call_args.args[1], "100")
+            self.store.mutate(lambda st: st["client_owners"].update({"client-a": "beta"}))
+            service.deliver(event)
+            self.assertEqual(send.call_count, 1)
+
+    def test_monthly_rollover_reports_only_traffic_of_recipients_clients(self):
+        self.link("alpha", "100")
+        self.link("beta", "200")
+        self.store.mutate(lambda st: st["settings"]["telegram"]["group_events"].update(monthly=True))
+        self.assertFalse(tggroups.view(self.store.snapshot(), "alpha", "test_bot")["events"]["monthly"]["on"])
+        tggroups.set_preferences(self.store, "alpha", "alpha", {"monthly": True})
+        self.store.mutate(lambda st: st.update(upstreams=[
+            {"id": "own", "name": "My exit", "owner": "alpha"},
+            {"id": "shared", "name": "Delegated exit", "owner": "beta", "shared_groups": ["alpha"]},
+            {"id": "hidden", "name": "Private exit", "owner": "beta"},
+        ]))
+        traffic = Traffic(self.path + ".traffic")
+        month = "2026-11"
+        gb = 1024**3
+        traffic.data = {
+            "client-a": {"months": {month: [gb, 10 * gb]},
+                         "by_out": {month: {"own": [0, 3 * gb], "shared": [0, 4 * gb], "hidden": [0, 2 * gb]}}},
+            "client-b": {"months": {month: [gb, 90 * gb]}, "by_out": {month: {"shared": [0, 87 * gb]}}},
+        }
+        traffic.reported = "2026-10"
+        engine = SimpleNamespace(traffic=traffic, notifier=None, stop_ev=threading.Event())
+        engine.telegram_groups = service = tggroups.GroupNotifications(self.store, engine, None)
+        with patch("app.engine.tunnels.month_key", return_value="2026-12"):
+            TunnelsMixin._monthly_report(engine, self.store.snapshot())
+            TunnelsMixin._monthly_report(engine, self.store.snapshot())
+        event = service.events.get_nowait()
+        self.assertEqual(traffic.reported, month)
+        self.assertTrue(service.events.empty())
+        with patch.object(notify, "send") as send:
+            service.deliver(event)
+            _, chat, report, _ = send.call_args.args
+            self.assertEqual(chat, "100")
+            self.assertIn("Total: ↓ 10 GB ↑ 1 GB", report)
+            self.assertIn("My exit · ↓ 3 GB", report)
+            self.assertIn("Delegated exit · ↓ 4 GB", report)
+            self.assertIn("Other routes · ↓ 2 GB", report)
+            self.assertNotIn("Private exit", report)
+            self.assertNotIn("87 GB", report)
+            self.store.mutate(lambda st: st["upstreams"][1].update(shared_groups=[]))
+            service.deliver(event)
+            self.assertNotIn("Delegated exit", send.call_args.args[2])
+            self.store.mutate(lambda st: st["settings"]["telegram"]["group_events"].update(monthly=False))
+            service.deliver(event)
+            self.assertEqual(send.call_count, 2)
+
+    def test_monthly_client_list_sorts_and_paginates_without_losing_period(self):
+        rows = [("A" * 42 + str(n) + "=", f"Client {n}", (0, n * tgbot.GB)) for n in range(10)]
+        menu = tgcontrol.GroupMenu("alpha", SimpleNamespace(month_clients=lambda _: rows))
+        with (patch.object(menu, "_show") as show, patch.object(tgcontrol, "month_key", return_value="2027-01")):
+            menu.show_month_clients({"lang": "en"}, None, "prev", 0)
+            text, markup = show.call_args.args[1:3]
+            self.assertIn("December 2026", text)
+            self.assertIn("↓ 9 GB", text)
+            self.assertNotIn("Client 0", text)
+            callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+            self.assertIn("mc:prev:1", callbacks)
+            self.assertTrue(all(len(("g:" + cb).encode()) <= 64 for cb in callbacks))
+            menu.show_month_clients({"lang": "en"}, None, "prev", 99)
+            text, markup = show.call_args.args[1:3]
+            self.assertIn("Client 0", text)
+            callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
+            self.assertIn("md:prev:1:" + rows[0][0], callbacks)
+
+    def test_exit_quota_notification_targets_owner_and_delegated_admins(self):
+        self.link("alpha", "100")
+        self.link("beta", "200")
+        self.store.mutate(lambda st: st["settings"]["telegram"].update(control=True))
+        self.store.mutate(lambda st: st.update(upstreams=[
+            {"id": "exit", "name": "Managed exit", "owner": "alpha", "shared_groups": ["beta"]},
+        ]))
+        engine = SimpleNamespace(stop_ev=threading.Event())
+        service = tggroups.GroupNotifications(self.store, engine, None)
+        emitter = SimpleNamespace(event=lambda *args, **kwargs: None, group_exit_quota_fn=service.exit_quota_event)
+        notify.Notifier.engine_event(emitter, Msg("ev.upstream_quota_warn", uid="exit", name="Managed exit", gb=100))
+        owner, delegate = service.events.get_nowait(), service.events.get_nowait()
+        self.assertEqual((owner[3], delegate[3]), ("alpha", "beta"))
+        self.store.mutate(lambda st: st["upstreams"][0].update(shared_groups=[]))
+        with patch.object(notify, "send") as send:
+            service.deliver(owner)
+            service.deliver(delegate)
+            self.assertEqual(send.call_count, 1)
+            self.assertEqual(send.call_args.args[1], "100")
+            self.assertIn("90%", send.call_args.args[2])
+            self.assertEqual(send.call_args.args[4]["inline_keyboard"][0][0]["callback_data"],
+                             f"g:n:e:{owner[4][:10]}:exit")
+
+    def scheduler(self, ready=True):
+        engine = SimpleNamespace(stop_ev=threading.Event(), telegram_vpn_ready=ready)
+        return tgschedule.Scheduler(self.store, engine, lambda st, cfg: {
+            "300": tgschedule.Target("300", "en", st.get("client_binding", "initial")),
+        })
+
+    def test_repeated_boot_keeps_one_pair_and_respects_readiness_and_cancel(self):
+        self.link("alpha", "100")
+        service = self.scheduler(ready=False)
+        service.boot(1000)
+        service.boot(1180)
+        self.assertEqual([job["due"] for job in service.view(1300)["startup"]], [1480, 1480])
+        self.assertNotIn("waiting", service.view(1300)["startup"][0])
+        self.assertEqual(service.view(1500)["startup"][0]["waiting"], "vpn")
+        service.cancel("startup", "clients")
+        with patch.object(notify, "send") as send:
+            self.assertFalse(service.tick(1500))
+            service.engine.telegram_vpn_ready = True
+            self.assertTrue(service.tick(1501))
+            self.assertTrue(service.tick(1501))
+            self.assertTrue(service.tick(1501))
+            self.assertFalse(service.tick(1501))
+            self.assertEqual([call.args[1] for call in send.call_args_list], ["100"])
+        self.assertEqual([job["status"] for job in service.view(1501)["startup"]], ["done", "cancelled"])
+
+    def test_catchup_uses_last_slot_and_resumes_partial_delivery(self):
+        self.link("alpha", "100")
+        self.link("beta", "200")
+        start = datetime(2026, 1, 5, 10, tzinfo=timezone.utc).timestamp()
+        service = self.scheduler()
+        service.create({"text": "Reminder", "anchor": "2026-01-05T10:00", "mode": "interval",
+                        "every": 2, "unit": "weeks", "accounts": None}, start - 60)
+        late = start + 35 * 86400
+        with patch.object(notify, "send") as send:
+            self.assertTrue(service.tick(late))
+            self.assertTrue(service.tick(late))
+            self.store = Store(self.path)
+            restarted = self.scheduler()
+            self.assertTrue(restarted.tick(late))
+            self.assertTrue(restarted.tick(late))
+            self.assertFalse(restarted.tick(late))
+            self.assertEqual([call.args[1] for call in send.call_args_list], ["100", "200"])
+        result = restarted.view(late)["campaigns"][0]
+        self.assertEqual(result["last"]["due"], start + 28 * 86400)
+        self.assertEqual(result["next"], start + 42 * 86400)
+
+    def test_monthly_calendar_keeps_original_day_after_short_month(self):
+        schedule = tgschedule._schedule("2026-01-31T10:00", "monthly", None, None)
+        feb = datetime(2026, 2, 28, 10, tzinfo=timezone.utc).timestamp()
+        march = datetime(2026, 3, 31, 10, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(tgschedule.slots(schedule, timezone.utc, feb, 0), ((1, feb), march))
+
+    def test_immediate_photo_uses_existing_queue_and_explains_retry(self):
+        self.link("alpha", "100")
+        self.link("beta", "200")
+        self.store.mutate(lambda st: st["settings"]["telegram"].update(via="auto"))
+        start = datetime(2026, 12, 12, 13, tzinfo=timezone.utc).timestamp()
+        service = self.scheduler()
+        photo = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKioAAAAASUVORK5CYII="
+        cid = service.create({"mode": "now", "text": "Notice", "photo": photo, "accounts": ["beta"]}, now=start)
+        self.assertNotIn(cid, tgschedule.backup_schedule(self.store.snapshot())["campaigns"])
+        self.assertEqual(service.view(start)["campaigns"][0]["next"], start)
+        self.assertTrue(service.tick(start))
+        with patch.object(notify, "send_photo", side_effect=notify.NotifyError("unavailable", net=True)):
+            self.assertTrue(service.tick(start))
+        waiting = service.view(start + 1)["campaigns"][0]
+        self.assertEqual((waiting["waiting"], waiting["retry_at"]), ("route", start + 15))
+        self.assertNotIn("photo", waiting)
+        self.assertFalse(service.tick(start + 14))
+        with patch.object(notify, "send_photo") as send:
+            self.assertTrue(service.tick(start + 15))
+            self.assertTrue(service.tick(start + 15))
+            send.assert_called_once()
+            self.assertEqual(send.call_args.args[1], "200")
+            self.assertEqual(send.call_args.args[3:], ("Notice", "auto"))
+            self.assertEqual(send.call_args.kwargs["ctype"], "image/png")
+        self.assertNotIn("photo", self.store.snapshot()["telegram_schedule"]["campaigns"][cid])
+
+    def test_campaign_validates_attachment_and_caption_before_creating_a_job(self):
+        self.link("alpha", "100")
+        service = self.scheduler()
+        photo = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKioAAAAASUVORK5CYII="
+        for body in ({"photo": "bm90IHBob3Rv"}, {"photo": photo, "text": "👋" * 501}):
+            with self.subTest(field=tuple(body)), self.assertRaises(HTTPError):
+                service.create({"mode": "now", **body}, now=1000)
+        self.assertEqual(service.view(1000)["campaigns"], [])
+
+    def test_waiting_recurring_campaign_moves_to_latest_slot_without_resetting_retry(self):
+        self.link("alpha", "100")
+        start = datetime(2026, 1, 5, 10, tzinfo=timezone.utc).timestamp()
+        service = self.scheduler()
+        service.create({"text": "Reminder", "anchor": "2026-01-05T10:00", "mode": "interval",
+                        "every": 1, "unit": "hours", "accounts": None}, start - 60)
+        with patch.object(notify, "send", side_effect=notify.NotifyError("unavailable", net=True, retry_after=10800)):
+            self.assertTrue(service.tick(start))
+            self.assertTrue(service.tick(start))
+
+        with patch.object(notify, "send") as send:
+            self.assertTrue(service.tick(start + 7200))
+            self.assertFalse(service.tick(start + 7201))
+            send.assert_not_called()
+            late = start + 10801
+            for _ in range(3):
+                self.assertTrue(service.tick(late))
+            self.assertFalse(service.tick(late))
+            send.assert_called_once()
+
+        job = service.view(late)["campaigns"][0]
+        self.assertEqual(job["last"]["due"], start + 10800)
+        self.assertEqual(job["next"], start + 14400)
+
+    def test_partial_recurring_campaign_does_not_send_two_messages_after_a_missed_slot(self):
+        self.link("alpha", "100")
+        self.link("beta", "200")
+        start = datetime(2026, 1, 5, 10, tzinfo=timezone.utc).timestamp()
+        service = self.scheduler()
+        service.create({"text": "Reminder", "anchor": "2026-01-05T10:00", "mode": "weekly",
+                        "accounts": None}, start - 60)
+        with patch.object(notify, "send", side_effect=[{}, notify.NotifyError("unavailable", net=True)]) as send:
+            for _ in range(3):
+                self.assertTrue(service.tick(start))
+            self.assertEqual([call.args[1] for call in send.call_args_list], ["100", "200"])
+
+        self.store = Store(self.path)
+        restarted = self.scheduler()
+        late = start + 14 * 86400
+        with patch.object(notify, "send") as send:
+            for _ in range(4):
+                self.assertTrue(restarted.tick(late))
+            self.assertFalse(restarted.tick(late))
+            self.assertEqual([call.args[1] for call in send.call_args_list], ["100", "200"])
+        self.assertEqual(restarted.view(late)["campaigns"][0]["last"]["due"], late)
+
+    def test_calendar_keeps_local_time_across_dst(self):
+        try:
+            zone = ZoneInfo("Europe/Berlin")
+        except ZoneInfoNotFoundError:
+            self.skipTest("IANA zone data is not installed")
+        schedule = tgschedule._schedule("2026-03-23T10:00", "weekly", None, None)
+        first = datetime(2026, 3, 23, 9, tzinfo=timezone.utc).timestamp()
+        second = datetime(2026, 3, 30, 8, tzinfo=timezone.utc).timestamp()
+        self.assertEqual(tgschedule.slots(schedule, zone, first, -1), ((0, first), second))
+
+    def test_subday_intervals_keep_elapsed_spacing_at_both_dst_transitions(self):
+        try:
+            zone = ZoneInfo("Europe/Berlin")
+        except ZoneInfoNotFoundError:
+            self.skipTest("IANA zone data is not installed")
+        for day in ("2026-03-29", "2026-10-25"):
+            with self.subTest(day=day):
+                anchor = day + "T01:45"
+                first = datetime.fromisoformat(anchor).replace(tzinfo=zone).timestamp()
+                schedule = tgschedule._schedule(anchor, "interval", 30, "minutes")
+                self.assertEqual(tgschedule.slots(schedule, zone, first + 3600, 0),
+                                 ((2, first + 3600), first + 5400))
+                self.assertEqual(tgschedule.slots(schedule, zone, first + 5399, 2),
+                                 (None, first + 5400))
+
+    def test_selected_job_does_not_follow_a_recreated_group_and_run_does_not_follow_a_new_chat(self):
+        self.link("alpha", "100")
+        self.link("beta", "200")
+        service = self.scheduler()
+        start = datetime(2026, 1, 5, 10, tzinfo=timezone.utc).timestamp()
+        service.create({"text": "Selected", "anchor": "2026-01-05T10:00", "mode": "once",
+                        "accounts": ["alpha", "beta"]}, start - 60)
+        self.store.mutate(lambda st: st["panel_accounts"]["alpha"].update(generation="new-alpha"))
+        new_invite = tggroups.invite(self.store, "alpha", "new-alpha", "test_bot", "123")
+        token = parse_qs(urlsplit(new_invite).query)["start"][0]
+        self.assertTrue(tggroups.consume(self.store, token, "101", "123:token", "en"))
+        service.tick(start)
+        self.link("beta", "201")
+        with patch.object(notify, "send") as send:
+            self.assertTrue(service.tick(start))
+            self.assertTrue(service.tick(start))
+            send.assert_not_called()
+        job = service.view(start)["campaigns"][0]
+        self.assertEqual((job["status"], job["last"]["skipped"]), ("done", 1))
+
+    def test_startup_run_skips_a_client_that_relinked_before_delivery(self):
+        service = self.scheduler()
+        service.boot(1000)
+        service.cancel("startup", "admins")
+        self.assertTrue(service.tick(1300))
+        self.store.mutate(lambda st: st.update(client_binding="new-client"))
+        with patch.object(notify, "send") as send:
+            self.assertTrue(service.tick(1300))
+            self.assertTrue(service.tick(1300))
+            send.assert_not_called()
+        self.assertEqual(service.view(1300)["startup"][1]["last"]["skipped"], 1)
+
+    def test_campaign_respects_telegram_rate_limit_and_delivers_on_retry(self):
+        self.link("alpha", "100")
+        service = self.scheduler()
+        start = datetime(2026, 1, 5, 10, tzinfo=timezone.utc).timestamp()
+        service.create({"text": "Retry", "anchor": "2026-01-05T10:00", "mode": "once",
+                        "accounts": ["alpha"]}, start - 60)
+        limited = notify.NotifyError("Rate limit", net=True, code=429, retry_after=39)
+        with patch.object(notify, "send", side_effect=[limited, {}]) as send:
+            service.tick(start)
+            service.tick(start)
+            self.assertFalse(service.tick(start + 38))
+            self.assertEqual(send.call_count, 1)
+            self.assertTrue(service.tick(start + 39))
+            self.assertTrue(service.tick(start + 39))
+        last = service.view(start + 39)["campaigns"][0]["last"]
+        self.assertEqual((last["sent"], last["failed"]), (1, 0))
+
+    def test_invalid_campaigns_do_not_change_the_schedule(self):
+        self.link("alpha", "100")
+        service = self.scheduler()
+        start = datetime(2026, 1, 5, 10, tzinfo=timezone.utc).timestamp()
+        body = {"text": "OK", "anchor": "2026-01-05T10:00", "mode": "once", "accounts": ["alpha"]}
+        invalid = (
+            ({"text": " \n "}, "text"), ({"text": "🎉" * 2049}, "text"), ({"text": "\ud800"}, "text"),
+            ({"accounts": []}, "accounts"), ({"accounts": ["beta"]}, "accounts"),
+            ({"anchor": "2026-02-29T10:00"}, "anchor"), ({"anchor": "2026-01-05T10:00+03:00"}, "anchor"),
+            ({"anchor": "2026-01-05T09:00"}, "anchor"),
+            ({"mode": "interval", "every": True, "unit": "hours"}, "every"),
+            ({"mode": "interval", "every": 1201, "unit": "days"}, "every"),
+            ({"mode": "interval", "every": 1, "unit": "years"}, "every"),
+        )
+        for changes, field in invalid:
+            with self.subTest(field=field, changes=repr(changes)[:160]), self.assertRaises(HTTPError) as error:
+                service.create(body | changes, start)
+            self.assertEqual(error.exception.field, field)
+        for zone in ("", "Europe/DoesNotExist", "../UTC"):
+            with self.subTest(zone=zone), self.assertRaises(HTTPError) as error:
+                service.timezone(zone)
+            self.assertEqual(error.exception.field, "timezone")
+        self.assertEqual(service.view(start)["zone"], "UTC")
+        self.assertEqual(service.view(start)["campaigns"], [])
+        service.create(body | {"text": "🎉" * 2048}, start)
+        self.assertEqual(len(service.view(start)["campaigns"]), 1)
+
+    def test_selected_campaign_waits_for_pool_path_then_resumes(self):
+        self.link("alpha", "100")
+        self.link("beta", "200")
+        self.store.mutate(lambda st: st["settings"]["telegram"].update(via="auto"))
+        start = datetime(2026, 1, 5, 10, tzinfo=timezone.utc).timestamp()
+        scheduler = self.scheduler()
+        scheduler.create({"text": "Selected only", "anchor": "2026-01-05T10:00", "mode": "once",
+                          "accounts": ["beta"]}, start - 60)
+        routes = []
+        with (patch.object(notify, "pool_routes", lambda: routes), patch.object(notify, "paths", notify.Paths()),
+              patch.object(notify, "_post_once", return_value={}) as post):
+            scheduler.tick(start)
+            scheduler.tick(start)
+            post.assert_not_called()
+            self.assertTrue(scheduler.view(start)["campaigns"][0]["sending"])
+            routes.append("up:pool")
+            self.assertFalse(scheduler.tick(start + 14))
+            scheduler.tick(start + 15)
+            scheduler.tick(start + 15)
+            post.assert_called_once()
+            self.assertIn(b'"chat_id": "200"', post.call_args.args[2])
+            self.assertEqual(post.call_args.args[-1], "auto:pool")
+            self.assertEqual(scheduler.view(start + 15)["campaigns"][0]["status"], "done")
+
+
+class AutoTelegramTest(unittest.TestCase):
+    def test_auto_tries_pool_only_and_remembers_working_exit(self):
+        routes = ["up:first", "up:second"]
+        with (patch.object(notify, "pool_routes", lambda: routes),
+              patch.object(notify, "paths", notify.Paths()),
+              patch.object(notify, "_post_once", side_effect=[notify.NotifyError("network", net=True), {"ok": 1}, {}]) as post):
+            notify._post("123:a", "getMe", b"", "application/json", 1, "auto")
+            notify._post("123:a", "getMe", b"", "application/json", 1, "auto")
+            self.assertEqual([call.args[-1] for call in post.call_args_list],
+                             ["auto:first", "auto:second", "auto:second"])
+            routes.clear()
+            with self.assertRaises(notify.NotifyError):
+                notify._post("123:a", "getMe", b"", "application/json", 1, "auto")
+            self.assertEqual(post.call_count, 3)
+            self.assertIsNone(notify.paths.view("auto"))
+
+    def test_a_missing_tunnel_cannot_fall_back_to_direct(self):
+        with patch.object(notify, "router", lambda _: None), patch.object(notify, "_post_direct") as direct:
+            with self.assertRaises(notify.NotifyError):
+                notify._post_once("123:a", "getMe", b"", "application/json", 1, "auto:stale")
+            direct.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,5 +1,6 @@
 # Сетевые сквозные тесты на машине GitHub (root, сетевые пространства, настоящие программы):
 #   tests/netns_e2e.py         — маршрутизация панели: клиент уходит в выход или напрямую по правилам;
+#   tests/telegram_netns_e2e.py — Telegram через пул: DNS/HTTPS, отказ маршрутов и рассылки после запуска;
 #   tests/awg_real_e2e.py      — настоящий туннель AmneziaWG: .conf и vpn:// подключаются, отключённый
 #                                клиент — нет;
 #   tests/domains_socks_e2e.py — выход SOCKS5 (hev-socks5-tunnel) и правила по доменам (sniproxy);
@@ -56,6 +57,7 @@ jobs:
           npm ci
           npm run format:check
           npx --yes eslint@10.1.0 app/static
+          npm run test:telegram-ui
 
       - name: Unit tests (the image's Python)
         run: python -W always::ResourceWarning -m unittest discover tests
@@ -103,6 +105,10 @@ jobs:
       - name: Routing (netns_e2e.py)
         if: always()
         run: sudo env PATH="$RUNNER_TEMP/bin:$PATH" PYTHONPATH="$RUNNER_TEMP/py:." "$(which python)" tests/netns_e2e.py
+
+      - name: Telegram Auto and startup broadcasts (telegram_netns_e2e.py)
+        if: always()
+        run: sudo env PYTHONPATH=. "$(which python)" tests/telegram_netns_e2e.py
 
       - name: Real AmneziaWG tunnel (awg_real_e2e.py)
         if: always()

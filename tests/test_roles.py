@@ -4,6 +4,7 @@ import json
 import os
 import random
 import tempfile
+import threading
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
@@ -14,8 +15,8 @@ os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("DRY_RUN", "1")
 os.environ.setdefault("PANEL_PASSWORD", "test-password")
 
-from app import balance, checks, nftgen, totp, updates  # noqa: E402
-from app.api import auth, backup, clients, exits, routing, state  # noqa: E402
+from app import balance, checks, nftgen, notify, tgbot, tggroups, totp, updates  # noqa: E402
+from app.api import auth, backup, clients, exits, routing, state, telegram  # noqa: E402
 from app.engine import Engine, sni  # noqa: E402
 from app.engine.common import HelperRT, UpRT  # noqa: E402
 from app.engine.routes import RoutesMixin  # noqa: E402
@@ -103,6 +104,64 @@ class GroupAccountTest(unittest.TestCase):
             req = self.request("session")
             auth.auth_mw(req)
             self.assertNotIn("accounts", state.get_state(req))
+
+    def test_group_telegram_link_and_settings_via_scoped_handlers(self):
+        self.store.mutate(lambda st: st["settings"].update(
+            telegram=notify.defaults() | {"enabled": True, "token": "123:fake"}))
+        req = self.request(auth.app.scopes[telegram.group_telegram_link])
+        auth.auth_mw(req)
+        with (mock.patch.object(telegram, "store", self.store),
+              mock.patch.object(telegram.bot, "link_username", return_value="example_bot")):
+            url = telegram.group_telegram_link(req)["url"]
+            token = url.rsplit("=", 1)[-1]
+            self.assertTrue(tggroups.consume(self.store, token, "100", "123:fake", "en"))
+            req.json = lambda: {"balance": True}
+            telegram.group_telegram_events(req)
+            self.assertTrue(self.store.peek(lambda st: st["telegram_groups"]["anna"]["events"]["balance"]))
+            telegram.group_telegram_unlink(req)
+            self.assertIsNone(self.store.peek(lambda st: tggroups.binding(st, "anna", notify.cfg_of(st))))
+        self.assertIsNone(auth.app.scopes.get(telegram.telegram_create_campaign))
+
+    def test_outage_and_balance_notifications_use_group_visibility(self):
+        auth.create_account("boris", "boris-test-password")
+        self.store.mutate(lambda st: st.update(upstreams=[
+            {"id": "exit", "owner": "anna", "name": "Anna exit", "shared_groups": ["boris"], "verified": True},
+            {"id": "hidden", "owner": "boris", "name": "Hidden route",
+             "pool_access": {"scope": "owner", "clients": []}, "verified": True},
+        ], client_owners={"own": "anna", "guest": "boris"}))
+        self.store.mutate(lambda st: st["settings"].update(
+            telegram=notify.defaults() | {"enabled": True, "token": "123:fake"}))
+        for account, chat in (("anna", "100"), ("boris", "200")):
+            generation = self.store.peek(lambda st: st["panel_accounts"][account]["generation"])
+            token = tggroups.invite(self.store, account, generation, "bot", "123").rsplit("=", 1)[-1]
+            self.assertTrue(tggroups.consume(self.store, token, chat, "123:fake", "en"))
+            tggroups.set_preferences(self.store, account, generation, {"balance": True})
+
+        engine = Engine(self.store)
+        ready = {"exit"}
+        engine.health = {"exit": {"healthy": True}, "hidden": {"healthy": False}}
+        worker = tggroups.GroupNotifications(self.store, engine, SimpleNamespace(host_fn=lambda _: "test"))
+        with (mock.patch.object(state, "engine", engine),
+              mock.patch.object(engine, "_group_exit_available", side_effect=lambda st, u, skip: u["id"] in ready),
+              mock.patch.object(notify, "send") as send):
+            worker.exit_status(self.store.snapshot())
+            # Сначала известна недоступность частного выхода Бориса.
+            self.assertEqual(worker.events.get_nowait()[3], "boris")
+            ready.clear()
+            worker.exit_status(self.store.snapshot())
+            worker.deliver(worker.events.get_nowait())
+            worker.deliver(worker.events.get_nowait())
+            self.assertEqual({call.args[1] for call in send.call_args_list}, {"100", "200"})
+            self.assertTrue(all("Available exits you manage: 0" in call.args[2] for call in send.call_args_list))
+
+            worker.balance([{"group": "boris", "client": "guest", "client_name": "Guest name",
+                             "from": "exit", "from_owner": "anna", "to": "hidden", "to_owner": "boris",
+                             "status": "applied", "reason": "route_changed"}])
+            worker.deliver(worker.events.get_nowait())
+            self.assertEqual(send.call_args.args[1], "100")
+            self.assertIn("outside your group: 1", send.call_args.args[2])
+            self.assertNotIn("Guest name", send.call_args.args[2])
+            self.assertNotIn("Hidden route", send.call_args.args[2])
 
     def test_owner_can_grant_exit_management_with_revision(self):
         auth.create_account("boris", "boris-test-password")
@@ -633,9 +692,12 @@ class GroupAccountTest(unittest.TestCase):
             store.mutate(lambda st: backup.restore_state(st, backup.clean_backup_state(saved)))
 
         local_credentials = self.store.snapshot()["panel_accounts"]["anna"]
-        restore(self.store)
-        self.assertEqual(self.store.snapshot()["panel_accounts"]["anna"], local_credentials)
-        self.assertEqual(auth.session_account(self.cookie), "anna")
+        now = time.time()
+        with mock.patch.object(auth, "time", SimpleNamespace(time=lambda: now)):
+            session = auth.account_session("anna", local_credentials["generation"])
+            restore(self.store)
+            self.assertEqual(self.store.snapshot()["panel_accounts"]["anna"], local_credentials)
+            self.assertEqual(auth.session_account(session), "anna")
         self.assertTrue(self.store.snapshot()["upstreams"][1]["verified"])
 
         fresh = Store(os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "state.json"))
@@ -668,6 +730,385 @@ class GroupAccountTest(unittest.TestCase):
             self.assertEqual(auth._login(req, "192.0.2.103"), {"ok": True})
             restore(fresh)
             self.assertEqual(auth._login(req, "192.0.2.103"), {"ok": True})
+
+    def test_backup_carries_telegram_bindings_to_another_installation(self):
+        from app import tgschedule
+        from test_api import good_state
+
+        source = good_state()
+        share, = source["shares"]
+        pk = source["shares"][share]["pk"]
+        source["settings"]["telegram"].update(clients=True, control=True, events={"clients": False},
+                                               group_events={"clients": True, "balance": False})
+
+        def seed(st):
+            st.update(source, client_owners={pk: "anna"})
+            generation = st["panel_accounts"]["anna"]["generation"]
+            st["telegram_groups"] = {"anna": {"link": {"chat": "123", "bot": "12345", "lang": "ru",
+                                                        "generation": generation, "id": "previous-link"},
+                                              "events": {"balance": True}, "invite": {"token": "temporary"}}}
+            st["telegram_client_links"] = {"456": {"pk": pk, "tok": share, "lang": "en", "bot": "12345", "t": 123},
+                                           "789": {"pk": pk, "tok": "revoked", "bot": "12345"}}
+
+        self.store.mutate(seed)
+        scheduler = tgschedule.Scheduler(self.store, SimpleNamespace(telegram_vpn_ready=True), lambda *_: {})
+        photo = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKioAAAAASUVORK5CYII="
+        cid = scheduler.create({"text": "Updated config", "accounts": ["anna"], "photo": photo,
+                                "mode": "weekly", "anchor": "2027-01-10T12:00"}, now=1)
+        scheduler.boot(1000)
+        scheduler.create({"text": "Send today", "mode": "now", "accounts": None}, now=1000)
+        with mock.patch.object(backup, "store", self.store), mock.patch.object(backup.engine, "target", None):
+            saved = backup.make_backup()["state"]
+        self.assertNotIn("telegram_groups", saved)
+        self.assertNotIn("telegram_client_links", saved)
+        self.assertEqual(list(saved["telegram_schedule"]["campaigns"]), [cid])
+        self.assertEqual(saved["telegram_schedule"]["campaigns"][cid]["photo"], photo)
+        self.assertNotIn("startup", saved["telegram_schedule"])
+        self.assertEqual(saved["telegram_bindings"]["groups"], {
+            "anna": {"chat": "123", "lang": "ru", "events": {"balance": True}},
+        })
+        self.assertEqual(set(saved["telegram_bindings"]["clients"]), {"456"})
+
+        fresh = Store(os.path.join(self.enterContext(tempfile.TemporaryDirectory()), "state.json"))
+        clean = backup.clean_backup_state(saved)
+        fresh.mutate(lambda st: backup.restore_state(st, clean))
+        st = fresh.snapshot()
+        self.assertFalse(notify.cfg_of(st)["events"]["clients"])
+        self.assertTrue(notify.cfg_of(st)["group_events"]["clients"])
+        self.assertFalse(notify.cfg_of(st)["group_events"]["balance"])
+        self.assertEqual(st["telegram_client_links"]["456"]["tok"], share)
+        restored = tgschedule.Scheduler(fresh, SimpleNamespace(telegram_vpn_ready=True), lambda *_: {})
+        self.assertEqual(st["telegram_schedule"]["campaigns"][cid]["status"], "paused")
+        self.assertFalse(restored.tick(2_000_000_000))
+        with self.assertRaises(HTTPError):
+            restored.resume(cid)
+        self.assertIsNone(tggroups.binding(st, "anna", notify.cfg_of(st)))
+        with mock.patch.object(auth, "store", fresh):
+            auth.edit_account(SimpleNamespace(json=lambda: {"password": "anna-new-password", "enabled": True}), "anna")
+        st = fresh.snapshot()
+        self.assertEqual(tggroups.binding(st, "anna", notify.cfg_of(st)), "123")
+        self.assertNotEqual(st["telegram_groups"]["anna"]["link"]["id"], "previous-link")
+        restored.resume(cid)
+        job = fresh.snapshot()["telegram_schedule"]["campaigns"][cid]
+        self.assertEqual(job["status"], "active")
+        self.assertEqual(job["generations"], {"anna": st["panel_accounts"]["anna"]["generation"]})
+
+        saved["settings"]["telegram"]["token"] = "54321:" + "a" * 35
+        other_bot = backup.clean_backup_state(saved)["telegram_bindings"]
+        self.assertEqual(other_bot, {"groups": {"anna": {"events": {"balance": True}}}, "clients": {}})
+
+    def test_telegram_group_menu_uses_live_group_permissions(self):
+        chat = {"id": 123, "type": "private"}
+        cfg = notify.defaults() | {"enabled": True, "control": True, "token": "12345:t", "chat_id": "123", "_groups": True}
+
+        def seed(st):
+            st["settings"]["telegram"] = cfg
+            st["panel_accounts"]["anna"]["allow_no_exit"] = True
+            st["client_owners"] = {"own": "anna", "other": "boris"}
+            group = st["panel_accounts"]["anna"]
+            st["telegram_groups"] = {"anna": {"link": {"chat": "123", "bot": "12345", "lang": "ru",
+                                                        "id": "linked", "generation": group["generation"]}}}
+
+        self.store.mutate(seed)
+        self.enterContext(mock.patch.object(telegram, "store", self.store))
+        self.enterContext(mock.patch.object(telegram.engine, "clients", [
+            {"public_key": "own", "name": "Private laptop", "has_config": True},
+            {"public_key": "other", "name": "Foreign client"},
+        ]))
+        traffic = {"own": [tgbot.GB, 2 * tgbot.GB], "other": [4 * tgbot.GB, 5 * tgbot.GB]}
+        self.enterContext(mock.patch.object(telegram.engine.traffic, "total", side_effect=traffic.__getitem__))
+        self.enterContext(mock.patch.object(notify, "_call", return_value={}))
+        self.enterContext(mock.patch.object(telegram.bot, "_st", {}))
+        self.enterContext(mock.patch.object(telegram.bot, "_panel_msgs", []))
+        self.enterContext(mock.patch.object(telegram.bot, "_save"))
+        sent = self.enterContext(mock.patch.object(notify, "send_photo", return_value={"message_id": 5}))
+        controller = type(telegram.bot.group_control)(telegram._group_identity, telegram._group_bot_ops)
+        with (mock.patch.object(telegram.bot, "group_control", controller),
+              mock.patch("app.tgcontrol.GroupMenu._card", return_value=b"png") as draw):
+            telegram.bot.handle({"message": {"chat": chat, "text": "/group", "from": {"id": 123}}}, cfg)
+        self.assertIn("Моя группа", sent.call_args.args[3])
+        draw.assert_called_once_with("ru", "group", {"clients": 1, "online": 0, "exits": (0, 0), "bytes": 3 * tgbot.GB})
+        buttons = sent.call_args.kwargs["markup"]["inline_keyboard"]
+        self.assertEqual([b["callback_data"] for row in buttons for b in row],
+                         ["g:cl:0", "g:add", "g:ex", "g:pn", "g:m", "g:mo:now", "g:as_system"])
+        menu, scoped = controller.menu_for(chat, {"id": 123}, cfg)
+        with (mock.patch.object(menu, "_card", return_value=None), mock.patch.object(menu, "_show") as fallback):
+            menu.show_menu(scoped)
+        self.assertIn("Трафик группы: 3 ГБ", fallback.call_args.args[1])
+        query = {"id": "clients", "data": "g:cl:0", "from": {"id": 123},
+                 "message": {"chat": chat, "message_id": 5, "photo": [{"file_id": "group-card"}]}}
+        with (mock.patch.object(telegram.bot, "group_control", controller),
+              mock.patch.object(notify, "edit_photo", return_value={"message_id": 5}) as edit,
+              mock.patch("app.tgcontrol.GroupMenu._card", return_value=b"png") as draw):
+            telegram.bot.handle({"callback_query": query}, cfg)
+        draw.assert_called_once_with("ru", "clients", {"total": 1, "online": 0, "disabled": 1})
+        client_buttons = edit.call_args.args[5]["inline_keyboard"]
+        callbacks = [b["callback_data"] for row in client_buttons for b in row]
+        self.assertIn("g:c:own", callbacks)
+        self.assertNotIn("g:c:other", callbacks)
+
+        with (mock.patch.object(telegram.bot, "group_control", controller),
+              mock.patch.object(telegram.engine.traffic, "scoped_month", return_value=([0, 0], {}, True)) as month,
+              mock.patch.object(telegram.engine.traffic, "month", return_value=[tgbot.GB, 2 * tgbot.GB]) as by_client,
+              mock.patch.object(notify, "send", return_value={"message_id": 6}) as report,
+              mock.patch("app.tgcontrol.month_key", return_value="2027-01")):
+            telegram.bot.handle({"message": {"chat": chat, "text": "/month prev", "from": {"id": 123}}}, cfg)
+            keys, period = month.call_args.args
+            self.assertEqual(list(keys), ["own"])
+            self.assertEqual(period, "2026-12")
+            self.assertIn("декабрь 2026", sent.call_args.args[3])
+            commands = {b["callback_data"] for row in sent.call_args.kwargs["markup"]["inline_keyboard"] for b in row}
+            self.assertIn("g:mc:prev:0", commands)
+
+            query["data"] = "g:mc:prev:0"
+            telegram.bot.handle({"callback_query": query}, cfg)
+            by_client.assert_called_once_with("own", "2026-12")
+            listing = report.call_args.args[2]
+            self.assertIn("Private laptop", listing)
+            self.assertIn("↓ 2 ГБ ↑ 1 ГБ", listing)
+            self.assertNotIn("Foreign client", listing)
+            detail = report.call_args.args[4]["inline_keyboard"][0][0]["callback_data"]
+            query.update(data=detail, message={"chat": chat, "message_id": 6})
+            telegram.bot.handle({"callback_query": query}, cfg)
+            self.assertIn("Private laptop", sent.call_args.args[3])
+            keys, period = month.call_args.args
+            self.assertEqual(list(keys), ["own"])
+            self.assertEqual(period, "2026-12")
+
+            with (mock.patch.object(clients, "user_config", return_value={"conf": "example"}) as config,
+                  mock.patch.object(notify, "send_document") as send_file):
+                query.update(data="g:cfg:own", message={"chat": chat, "message_id": 5, "photo": [{}]})
+                telegram.bot.handle({"callback_query": query}, cfg)
+                config.assert_not_called()
+                send_file.assert_not_called()
+                self.assertIn("Клиенты", report.call_args.args[2])
+                query.update(data="g:cf:own", message={"chat": chat, "message_id": 6})
+                telegram.bot.handle({"callback_query": query}, cfg)
+                self.assertEqual(config.call_args.args[0].account, "anna")
+                self.assertEqual(config.call_args.args[1], "own")
+                send_file.assert_called_once()
+
+        ops = telegram._group_bot_ops("anna", "123", "linked", cfg["token"])
+        with mock.patch.object(clients, "add_user", return_value={"public_key": "new"}) as add:
+            self.assertEqual(ops.add_client("Test laptop"), "new")
+            self.assertEqual(add.call_args.args[0].account, "anna")
+        with mock.patch.object(clients, "user_config") as config:
+            with self.assertRaises(HTTPError):
+                ops.client_config("other")
+            config.assert_not_called()
+            with self.assertRaises(HTTPError):
+                ops.client_month("other", "2026-12", "ru")
+            auth.edit_account(SimpleNamespace(json=lambda: {"enabled": False}), "anna")
+            with self.assertRaises(HTTPError):
+                ops.client_config("own")
+            config.assert_not_called()
+
+    def test_one_private_telegram_chat_switches_roles_and_commands_without_expanding_group_access(self):
+        from tests.test_v19 import FakeTG
+
+        chat = {"id": 123, "type": "private"}
+        cfg = notify.defaults() | {"enabled": True, "control": True, "token": "12345:t", "chat_id": "123", "_groups": True}
+        customers = [{"public_key": "own", "name": "Private laptop", "enabled": True},
+                     {"public_key": "other", "name": "Foreign client", "enabled": True}]
+
+        def seed(st):
+            st["settings"]["telegram"] = cfg
+            st["client_owners"] = {"own": "anna", "other": "boris"}
+            generation = st["panel_accounts"]["anna"]["generation"]
+            st["telegram_groups"] = {"anna": {"link": {"chat": "123", "bot": "12345", "lang": "ru",
+                                                        "id": "linked", "generation": generation}}}
+
+        self.store.mutate(seed)
+        self.enterContext(mock.patch.object(telegram, "store", self.store))
+        self.enterContext(mock.patch.object(telegram.engine, "clients", customers))
+        self.enterContext(mock.patch.object(tgbot.Bot, "_save"))
+        self.enterContext(mock.patch.object(tgbot.Bot, "_card", return_value=b"png"))
+        tg = FakeTG()
+        self.enterContext(mock.patch.object(notify, "_post", tg))
+        ops = SimpleNamespace(panel=dict, clients=lambda: customers, traffic_month=lambda pk: 0, send_backup=mock.Mock())
+        with mock.patch.object(tgbot.Bot, "_load", return_value={}):
+            bot = tgbot.Bot(self.store, ops)
+        bot.group_control = type(telegram.bot.group_control)(telegram._group_identity, telegram._group_bot_ops)
+        bot._menu_info = lambda: {"host": "example.net", "exits": (0, 0), "version": "test", "clients": 2,
+                                  "online": 0, "bytes": 0}
+
+        def command(text):
+            bot.handle({"message": {"chat": chat, "text": text, "from": {"id": 123}}}, cfg)
+
+        def press(data, mid, sender=123):
+            bot.handle({"callback_query": {"id": "switch", "data": data, "from": {"id": sender},
+                                           "message": {"chat": chat, "message_id": mid}}}, cfg)
+
+        def buttons():
+            return {b.get("callback_data") for row in tg.screen()["reply_markup"]["inline_keyboard"] for b in row}
+
+        command("/system")
+        system_id = tg.next_id
+        self.assertIn("as_group", buttons())
+        press("as_group", system_id, sender=456)
+        self.assertFalse(bot._group_selected(cfg))
+        press("as_group", system_id)
+        self.assertTrue(bot._group_selected(cfg))
+        self.assertIn("g:as_system", buttons())
+        self.assertEqual(tg.last("deleteMessage")["message_id"], system_id)
+        bot._st["cmds"] = f'v2|{cfg["token"][:12]}|{cfg["lang"]}|{cfg["chat_id"]}|group'
+        bot._set_commands(cfg)
+        menu = tg.last("setMyCommands")
+        self.assertEqual(menu["scope"], {"type": "chat", "chat_id": 123})
+        self.assertEqual([item["command"] for item in menu["commands"]],
+                         ["group", "clients", "add", "exits", "month", "panel", "help"])
+
+        command("/clients")
+        self.assertIn("g:c:own", buttons())
+        self.assertNotIn("c:other", buttons())
+        self.assertNotIn("g:c:other", buttons())
+        press("bk", system_id)
+        self.assertNotIn("/system", tg.last("answerCallbackQuery")["text"])
+        command("/backup")
+        ops.send_backup.assert_not_called()
+
+        command("/group")
+        group_id = tg.next_id
+        press("g:as_system", group_id)
+        self.assertFalse(bot._group_selected(cfg))
+        self.assertEqual(tg.last("deleteMessage")["message_id"], group_id)
+        command("/clients")
+        self.assertIn("c:other", buttons())
+
+        command("/group")
+        prior_group_id = tg.next_id
+        tggroups.unlink(self.store, "anna", self.store.peek(lambda st: st["panel_accounts"]["anna"]["generation"]))
+        press("g:cl:0", prior_group_id)
+        self.assertIn("expired", tg.last("answerCallbackQuery")["text"])
+        command("/clients")
+        self.assertIn("/start", tg.last("sendMessage")["text"])
+        self.assertNotIn("/system", tg.last("sendMessage")["text"])
+        self.assertTrue(bot._group_selected(cfg))
+        bot._set_commands(cfg)
+        self.assertEqual([item["command"] for item in tg.last("setMyCommands")["commands"]], ["start", "group"])
+        command("/start")
+        self.assertFalse(bot._group_selected(cfg))
+        self.assertNotIn("as_group", buttons())
+
+    def test_group_bot_exit_quality_and_delegation_use_the_same_access_as_the_panel(self):
+        auth.create_account("boris", "boris-test-password")
+        auth.create_account("vera", "vera-test-password")
+        cfg = notify.defaults() | {"enabled": True, "control": True, "token": "12345:t", "chat_id": "123", "_groups": True}
+
+        def seed(st):
+            st["settings"]["telegram"] = cfg
+            st["upstreams"] = [
+                {"id": "own", "num": 1, "name": "Frankfurt", "owner": "anna", "rate_up": 80, "rate_down": 200},
+                {"id": "shared", "num": 2, "name": "Amsterdam", "owner": "boris", "shared_groups": ["anna"]},
+                {"id": "hidden", "num": 3, "name": "Hidden exit", "owner": "boris"},
+            ]
+            generation = st["panel_accounts"]["anna"]["generation"]
+            st["telegram_groups"] = {"anna": {"link": {"chat": "123", "bot": "12345", "lang": "ru",
+                                                        "id": "linked", "generation": generation}}}
+
+        self.store.mutate(seed)
+        self.enterContext(mock.patch.object(telegram, "store", self.store))
+        self.enterContext(mock.patch.object(exits, "store", self.store))
+        self.enterContext(mock.patch.object(telegram.engine, "event"))
+        self.enterContext(mock.patch.object(telegram.engine, "target", SimpleNamespace(exists=True)))
+        self.enterContext(mock.patch.object(telegram.engine, "health", {
+            "shared": {"group_quality": "lossy", "group_latency_ms": 71, "path_probe": {"tls": [2, 2], "latency_ms": 71,
+                        "udp": [[2, 3], [3, 3]]}, "icmp_probe": {"endpoint": [3, 4], "endpoint_loss_pct": 25}},
+        }))
+        self.enterContext(mock.patch.object(telegram.engine, "exit_availability", SimpleNamespace(
+            last_hour=lambda ids, owner, now: {"exits": {ids[0]: [{"checks": [1, 0, 0]}, {"aggregated": [0, 1, 0]}]}},
+        )))
+        wire = self.enterContext(mock.patch.object(notify, "_call", return_value={}))
+        self.enterContext(mock.patch.object(notify, "send", side_effect=[{"message_id": 6}, {"message_id": 7}, {"message_id": 8}]))
+        self.enterContext(mock.patch.object(notify, "send_photo", return_value={"message_id": 5}))
+        self.enterContext(mock.patch.object(telegram.bot, "_st", {}))
+        self.enterContext(mock.patch.object(telegram.bot, "_panel_msgs", []))
+        self.enterContext(mock.patch.object(telegram.bot, "_save"))
+        self.enterContext(mock.patch("app.tgcontrol.GroupMenu._card", return_value=b"png"))
+        controller = type(telegram.bot.group_control)(telegram._group_identity, telegram._group_bot_ops)
+        self.enterContext(mock.patch.object(telegram.bot, "group_control", controller))
+        chat = {"id": 123, "type": "private"}
+        sender = {"id": 123}
+
+        def press(data, mid=6, **message):
+            telegram.bot.handle({"callback_query": {"id": "callback", "data": "g:" + data, "from": sender,
+                                                    "message": {"chat": chat, "message_id": mid, **message}}}, cfg)
+
+        def screen():
+            return next(call.args[2] for call in reversed(wire.call_args_list) if call.args[1] == "editMessageText")
+
+        telegram.bot.handle({"message": {"chat": chat, "text": "/group", "from": sender}}, cfg)
+        press("ex", mid=5, photo=[{"file_id": "image"}])
+        press("eo:shared")
+        delegated_buttons = str(screen()["reply_markup"])
+        self.assertIn("g:eq:shared", delegated_buttons)
+        self.assertIn("g:gd:shared", delegated_buttons)
+        self.assertNotIn("g:ea:shared", delegated_buttons)
+        press("eq:shared")
+        quality = screen()["text"]
+        self.assertIn("ICMP · 3/4", quality)
+        self.assertIn("TLS · 2/2 · 71 мс", quality)
+        self.assertIn("UDP · 5/6", quality)
+        self.assertIn("🟩 🟨", quality)
+
+        ops = telegram._group_bot_ops("anna", "123", "linked", cfg["token"])
+        with self.assertRaises(HTTPError):
+            ops.exit_quality("hidden")
+        with (mock.patch.object(telegram.engine, "store", self.store),
+              mock.patch.object(telegram.engine, "resolve", return_value="direct")):
+            self.assertFalse(ops.probe("up:shared")["ok"])
+            with self.assertRaises(HTTPError):
+                ops.probe("up:hidden")
+        with self.assertRaises(HTTPError):
+            ops.exit_sharing("shared")
+        press("ea:own")
+        press("eg:own")
+        telegram.bot.handle({"message": {"chat": chat, "text": "vera", "from": sender,
+                                         "reply_to_message": {"message_id": 7}}}, cfg)
+        self.assertEqual(ops.exit_sharing("own")["groups"], ["vera"])
+        press("er:own:vera", mid=8)
+        markup = screen()["reply_markup"]["inline_keyboard"]
+        confirm = markup[0][0]["callback_data"].removeprefix("g:")
+        self.assertTrue(confirm.startswith("ec:"))
+        self.assertEqual(ops.exit_sharing("own")["groups"], ["vera"])
+        menu, scoped = controller.menu_for(chat, sender, cfg)
+        with mock.patch.object(tgbot.time, "monotonic", return_value=menu._revoke[-1]):
+            with self.assertRaises(tgbot.BotError):
+                menu.revoke_share(scoped, confirm.removeprefix("ec:"), {"message_id": 8})
+        self.assertEqual(ops.exit_sharing("own")["groups"], ["vera"])
+        press("er:own:vera", mid=8)
+        confirm = screen()["reply_markup"]["inline_keyboard"][0][0]["callback_data"].removeprefix("g:")
+        press(confirm, mid=8)
+        self.assertEqual(ops.exit_sharing("own")["groups"], [])
+        action = tggroups.GroupNotifications._buttons("exit", ("shared", "boris", "unavailable", None), "linked", "ru")
+        data = action["inline_keyboard"][0][0]["callback_data"].removeprefix("g:")
+        with mock.patch.object(notify, "send", return_value={"message_id": 10}) as reply:
+            press(data, mid=100)
+            self.assertIn("TLS · 2/2 · 71 мс", reply.call_args.args[2])
+            self.store.mutate(lambda st: Store.upstream(st, "shared").update(shared_groups=[]))
+            press(data, mid=100)
+            self.assertEqual(reply.call_args.args[2], tgbot.tr("ru", "gone_exit"))
+
+    def test_startup_clients_require_live_access_a_current_share_and_the_same_bot(self):
+        cfg = notify.defaults() | {"enabled": True, "token": "12345:test"}
+        now = time.time()
+        state = {
+            "shares": {pk + "-link": {"pk": pk} for pk in ("valid", "expired", "disabled", "wrong-bot")},
+            "limits": {"expired": {"expires": now}},
+        }
+        links = {
+            str(index): {"pk": pk, "tok": pk + "-link", "bot": "99" if pk == "wrong-bot" else "12345"}
+            for index, pk in enumerate(("valid", "expired", "disabled", "wrong-bot", "revoked"), 1)
+        }
+        live = [{"public_key": link["pk"], "enabled": link["pk"] != "disabled"} for link in links.values()]
+        with (mock.patch.object(telegram.engine, "clients", live),
+              mock.patch.object(telegram.bot, "client_links", return_value=links)):
+            targets = telegram._client_targets(state, cfg)
+            self.assertEqual(set(targets), {"1"})
+            self.assertEqual(targets["1"].chat, "1")
+            state["shares"]["new-link"] = {"pk": "valid"}
+            links["1"]["tok"] = "new-link"
+            self.assertNotEqual(telegram._client_targets(state, cfg)["1"].binding, targets["1"].binding)
 
     def test_group_backup_rejects_conflicting_assignments(self):
         from test_api import good_state
@@ -955,7 +1396,8 @@ class GroupAccountTest(unittest.TestCase):
             "session": {"get_state", "logout", "change_password", "totp_setup", "totp_enable", "totp_disable",
                         "get_cps", "add_upstream",
                         "balance_history", "exit_history", "exit_availability", "exit_availability_details",
-                        "exit_availability_preview"},
+                        "exit_availability_preview", "group_telegram_link", "group_telegram_unlink",
+                        "group_telegram_events"},
             "create-client": {"add_user"},
             "client": {"put_limits", "create_share", "renew_share", "delete_share", "put_client", "put_client_cps",
                        "put_client_host", "edit_user", "del_user", "user_config", "user_config_variant", "put_client_dns",
@@ -1014,6 +1456,52 @@ class GroupTotpTest(unittest.TestCase):
         _, cookie = self.request(auth.totp_enable, {"password": name + "-test-password", "code": code}, old_cookie)
         self.assertIsNone(auth.session_account(old_cookie))
         return setup["secret"], cookie
+
+    def test_group_login_notifies_only_its_linked_chat_after_authentication(self):
+        secret, _ = self.enroll("anna")
+        cfg = notify.defaults() | {"enabled": True, "token": "12345:test", "chat_id": "900", "via": "auto"}
+
+        def seed(st):
+            st["settings"]["telegram"] = cfg
+            st["telegram_groups"] = {
+                name: {"link": {"chat": chat, "lang": "ru", "bot": "12345", "id": name,
+                                "generation": st["panel_accounts"][name]["generation"]}}
+                for name, chat in (("anna", "100"), ("boris", "200"))
+            }
+
+        self.store.mutate(seed)
+        service = tggroups.GroupNotifications(self.store, SimpleNamespace(stop_ev=threading.Event()), None)
+        self.enterContext(mock.patch.object(telegram, "group_notifications", service))
+        sent = self.enterContext(mock.patch.object(notify, "send"))
+        self.assertEqual(self.login("anna"), ({"ok": False, "need_code": True}, None))
+        self.assertTrue(service.events.empty())
+        with self.assertRaises(HTTPError):
+            self.login("anna", "invalid")
+        self.assertTrue(service.events.empty())
+
+        self.now += totp.STEP
+        code = totp.code_at(secret, self.now // totp.STEP)
+        self.assertTrue(self.login("anna", code, "192.0.2.20")[0]["ok"])
+        self.assertTrue(self.login("boris", ip="192.0.2.21")[0]["ok"])
+        service.deliver(service.events.get_nowait())
+        service.deliver(service.events.get_nowait())
+        self.assertEqual(sent.call_args_list, [
+            mock.call(cfg["token"], "100", "AWG Router\n🔑 Вход в панель с адреса 192.0.2.20.", "auto"),
+            mock.call(cfg["token"], "200", "AWG Router\n🔑 Вход в панель с адреса 192.0.2.21.", "auto"),
+        ])
+        generation = self.store.peek(lambda st: st["panel_accounts"]["boris"]["generation"])
+        tggroups.set_preferences(self.store, "boris", generation, {"login": False})
+        self.assertTrue(self.login("boris")[0]["ok"])
+        self.assertTrue(service.events.empty())
+        tggroups.set_preferences(self.store, "boris", generation, {"login": True})
+        self.assertTrue(self.login("boris")[0]["ok"])
+        pending = service.events.get_nowait()
+        self.store.mutate(lambda st: st["settings"]["telegram"]["group_events"].update(login=False))
+        service.deliver(pending)
+        self.assertEqual(sent.call_count, 2)
+        self.assertTrue(self.login("boris")[0]["ok"])
+        self.assertTrue(service.events.empty())
+        self.assertTrue(tggroups.view(self.store.snapshot(), "boris", "test_bot")["events"]["login"]["locked"])
 
     def test_enrollment_isolated_between_groups_and_system_and_rejects_replay(self):
         sys_secret = totp.new_secret()

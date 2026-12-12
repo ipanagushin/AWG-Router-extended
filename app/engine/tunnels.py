@@ -1122,8 +1122,7 @@ class TunnelsMixin:
         выходов и общих правил за прошлый. Один раз на месяц (traffic.reported); первый запуск после обновления только
         запоминает месяц — за неполный месяц итогов не шлём."""
         mk = month_key()
-        y, m = map(int, mk.split("-"))
-        prev = f"{y - 1}-12" if m == 1 else f"{y}-{m - 1:02d}"
+        prev = traffic.previous_month(mk)
         if self.traffic.reported in (prev, mk):
             return
         if self.traffic.reported is not None and self.notifier:
@@ -1149,6 +1148,8 @@ class TunnelsMixin:
                     lines += ["", tx["monthly_rules"] + ":"] + [f"• {n} — {pair(v)}" for n, v in top[:6]]
                 return "\n".join(lines)
             self.notifier.report("monthly", build)
+        if self.traffic.reported is not None and (groups := getattr(self, "telegram_groups", None)):
+            groups.monthly_event(st, prev)
         self.traffic.mark_reported(prev)
 
     def _exit_quotas(self, st: dict) -> None:

@@ -21,16 +21,21 @@ class DiagMixin:
     """Проверка выхода и маршрута (часть Engine)."""
 
     # ---------------------------------------------------------------- tools
-    def own_route(self, out: str, direct: bool = True) -> tuple[int, int] | None:
+    def own_route(self, out: str, direct: bool = True, *, pool: bool = False) -> tuple[int, int] | None:
         """Путь для собственных запросов панели (Telegram, списки): None — напрямую из панели,
         (PID, fwmark) — через туннель выхода в сети сервера AWG. Выход выбирается так же,
         как для клиентов: не работает — его резервный выход. direct=False (Telegram, 1.23.0): выбранный выход
         не уводит запрос напрямую и резервом «Напрямую» — такой выход считается неработающим."""
         if out == "direct" or config.DRY_RUN:
             return None
-        name = (Store.upstream(self.store.snapshot(), out[3:]) or {}).get("name", out) \
-            if out.startswith("up:") else out
-        eff = self.resolve(out, self.store.snapshot())
+        st = self.store.snapshot()
+        upstream = Store.upstream(st, out[3:]) if out.startswith("up:") else None
+        name = (upstream or {}).get("name", out)
+        if pool and (not upstream or not self._telegram_pool_exit(st, upstream)):
+            raise system.SysError(Msg("tg.via_down", name=name))
+        eff = self.resolve(out, st)
+        if pool and eff != upstream["num"]:
+            raise system.SysError(Msg("tg.via_down", name=name))
         if eff == "direct":
             if not direct:
                 raise system.SysError(Msg("tg.via_down", name=name))
@@ -77,7 +82,16 @@ class DiagMixin:
                 if f"up:{u['id']}" != via and u.get("enabled", True)
                 and (self.health.get(u["id"]) or {}).get("healthy")]
 
-    def probe(self, out: str) -> dict:
+    def _telegram_pool_exit(self, st: dict, u: dict) -> bool:
+        skip = (st["routing"].get("balance") or {}).get("skip") or ()
+        return (u.get("enabled", True) and Store.pool_allows(u, None, None)
+                and self._group_exit_available(st, u, skip))
+
+    def telegram_pool_routes(self) -> list[str]:
+        st = self.store.snapshot()
+        return ["up:" + u["id"] for u in st["upstreams"] if self._telegram_pool_exit(st, u)]
+
+    def probe(self, out: str, *, exact: bool = False) -> dict:
         """Проверка выхода: внешний IP, страна, задержка."""
         t = self.target
         if not t:
@@ -85,6 +99,10 @@ class DiagMixin:
                                   else Msg("sys.no_container"))
         st = self.store.snapshot()
         eff = self.resolve(out, st)
+        if exact:
+            u = Store.upstream(st, out[3:]) if out.startswith("up:") else None
+            if not u or eff != u["num"]:
+                return {"ok": False, "error": Msg("quality.transport_down")}
         if eff == "block":
             return {"ok": False, "error": Msg("probe.blocked")}
         mark = 0 if eff == "direct" else nftgen.mark_for(eff)

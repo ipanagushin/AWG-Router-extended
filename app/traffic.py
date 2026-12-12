@@ -77,6 +77,11 @@ def month_key(ts: float | None = None) -> str:
     return time.strftime("%Y-%m", time.gmtime(time.time() if ts is None else ts))
 
 
+def previous_month(mk: str) -> str:
+    year, month = map(int, mk.split("-"))
+    return f"{year - 1}-12" if month == 1 else f"{year}-{month - 1:02d}"
+
+
 def _speed_date(now: float) -> str:
     return time.strftime("%Y-%m-%d", time.gmtime(now))
 
@@ -714,6 +719,22 @@ class Traffic:
         with self.lock:
             d = self.data.get(pk) or {}
             return list((d.get("months") or {}).get(mk or month_key(), [0, 0]))
+
+    def scoped_month(self, keys, mk: str) -> tuple[list[int], dict[str, list[int]], bool]:
+        """Трафик выбранных клиентов за месяц, включая их разбивку по выходам."""
+        total, by_out, has_data = [0, 0], {}, False
+        with self.lock:
+            for pk in keys:
+                client = self.data.get(pk, {})
+                monthly = (client.get("months") or {}).get(mk)
+                routes = (client.get("by_out") or {}).get(mk) or {}
+                if monthly is not None:
+                    total[0] += monthly[0]
+                    total[1] += monthly[1]
+                for uid, pair in routes.items():
+                    _add(by_out, uid, pair)
+                has_data = has_data or monthly is not None or bool(routes)
+        return total, by_out, has_data
 
     def total(self, pk: str) -> list[int]:
         with self.lock:

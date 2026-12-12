@@ -170,7 +170,7 @@ def enforce(engine, now: float | None = None) -> None:
 FIRST_WAIT = 90 * 86400    # столько ждём первого подключения нового клиента
 
 
-def first_seen(engine, now: float | None = None) -> None:
+def first_seen(engine, now: float | None = None, *, simulated: bool = False) -> None:
     """Клиент, созданный в панели или боте, впервые подключился (state["await_first"][pk] —
     когда создан): событие ev.client_first, по нему — уведомление «конфиг работает»."""
     st = engine.store.snapshot()
@@ -179,19 +179,31 @@ def first_seen(engine, now: float | None = None) -> None:
         return
     now = time.time() if now is None else now
     present = {c["public_key"]: c for c in engine.clients}
-    drop = []
+    completed = {}
     for pk, since in wait.items():
         c = present.get(pk)
-        if c is None or now - (since or 0) > FIRST_WAIT:
-            drop.append(pk)                   # удалён мимо панели или так и не подключился
-        elif c["enabled"] and (c.get("live") or {}).get("handshake"):
-            drop.append(pk)
-            engine.event("info", Msg("ev.client_first", name=_name(c), pk=pk))
-    if drop:
-        def fn(s):
-            for pk in drop:
-                s.get("await_first", {}).pop(pk, None)
-        engine.store.mutate(fn)
+        if not isinstance(since, (int, float)) or not math.isfinite(since) or since <= 0 or now - since > FIRST_WAIT:
+            completed[pk] = (since, None)
+            continue
+        if not simulated and c and c["enabled"]:
+            handshake = (c.get("live") or {}).get("handshake") or 0
+            if handshake > 0 and int(since) <= handshake <= now:
+                completed[pk] = (since, _name(c))
+    if not completed:
+        return
+
+    def claim(s):
+        wait = s.get("await_first", {})
+        ready = []
+        for pk, (since, name) in completed.items():
+            if pk in wait and wait[pk] == since:
+                del wait[pk]
+                if name is not None:
+                    ready.append((pk, name))
+        return ready
+
+    for pk, name in engine.store.mutate(claim):
+        engine.event("info", Msg("ev.client_first", name=name, pk=pk))
 
 
 def view(L: dict | None) -> dict:

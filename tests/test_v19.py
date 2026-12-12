@@ -201,7 +201,9 @@ class ButtonsTest(unittest.TestCase):
         n.buttons_fn = tgbot.notify_buttons
         for control, want in ((True, True), (False, False)):
             n._sent.clear()
-            st = {"settings": {"telegram": cfg(control=control)}}
+            config = cfg(control=control)
+            config["events"]["clients"] = True
+            st = {"settings": {"telegram": config}}
             n.store = mock.Mock(snapshot=lambda st=st: st)
             n.engine_event(Msg("ev.client_quota", name="Bob", pk="PK", gb=10))
             item = n.q.get_nowait()
@@ -247,14 +249,37 @@ class BotTest(unittest.TestCase):
         self.assertIn("setMyCommands", self.tg.methods())
         self.assertEqual(self.tg.last("getUpdates")["offset"], 0)
 
+    def test_poll_offset_survives_token_rotation_but_resets_for_another_bot(self):
+        self.run_updates(msg("/menu", uid=4999))
+        bot_id = self.c["token"].split(":", 1)[0]
+        self.bot.poll_once(self.c | {"token": bot_id + ":rotated"}, timeout=0)
+        self.assertEqual(self.tg.last("getUpdates")["offset"], 5000)
+        self.bot.poll_once(self.c | {"token": "987654321:different"}, timeout=0)
+        self.assertEqual(self.tg.last("getUpdates")["offset"], 0)
+        self.assertEqual(self.bot._st["offset_bot"], "987654321")
+
+    def test_poll_rechecks_control_and_token_within_a_batch(self):
+        first, second = msg("/clients", uid=40), msg("/status", uid=41)
+        self.tg.updates = [first, second]
+        values = iter((self.c, self.c | {"control": False}))
+        with mock.patch.object(self.bot, "handle") as handle:
+            self.bot.poll_once(self.c, timeout=0, fresh=lambda: next(values))
+            self.assertEqual([call.args[0] for call in handle.call_args_list], [first])
+        self.assertEqual(self.bot._st["offset"], 42)
+
+        self.tg.updates = [msg("/menu", uid=42)]
+        with mock.patch.object(self.bot, "handle") as handle:
+            self.bot.poll_once(self.c, timeout=0, fresh=lambda: self.c | {"token": "987654321:different"})
+            handle.assert_not_called()
+        self.assertEqual(self.bot._st["offset"], 42)
+
     def test_status_and_clients(self):
         self.run_updates(msg("/status"), msg("/clients@my_bot", uid=2))
         status, clients = self.tg.texts()[-2:]
-        # 1.24.0: «Состояние» — картинка без подписи (её строки — в test_v124), клиенты — текстом
-        self.assertEqual([m for m in self.tg.methods() if m in self.tg.SENT][-2:], ["sendPhoto", "sendMessage"])
+        self.assertEqual([m for m in self.tg.methods() if m in self.tg.SENT][-2:], ["sendPhoto", "sendPhoto"])
         self.assertEqual(status, "")
         self.assertIn("Clients", clients)
-        cbs = [b["callback_data"] for row in self.tg.last("sendMessage")["reply_markup"]["inline_keyboard"]
+        cbs = [b["callback_data"] for row in self.tg.last("sendPhoto")["reply_markup"]["inline_keyboard"]
                for b in row]
         self.assertTrue(any(d.startswith("c:") for d in cbs))
         self.assertIn("m", cbs)                           # 1.12.0: «‹ Меню» — назад в меню
@@ -281,12 +306,29 @@ class BotTest(unittest.TestCase):
         self.assertEqual(L["quota"], 15 * tgbot.GB)
         self.assertIn("15 GB", self.tg.last("answerCallbackQuery")["text"])
 
-    def test_add_client_sends_qr_and_file(self):
+    def test_add_client_lets_admin_choose_each_format_without_sending_secrets_first(self):
         self.run_updates(msg("/add Telegram friend"))
-        self.assertIn("sendPhoto", self.tg.methods())
-        self.assertIn("sendDocument", self.tg.methods())
-        self.assertTrue(any("vpn://" in t for t in self.tg.texts()))
-        self.assertTrue(any(c["name"] == "Telegram friend" for c in panel.engine.clients))
+        pk = next(c["public_key"] for c in panel.engine.clients if c["name"] == "Telegram friend")
+        self.addCleanup(panel.engine.srv.delete_client, pk)
+        self.assertNotIn("sendPhoto", self.tg.methods())
+        self.assertNotIn("sendDocument", self.tg.methods())
+        screen = self.tg.last("sendMessage")
+        self.assertIn("Choose what to send", screen["text"])
+        self.assertNotIn("vpn://", screen["text"])
+        self.assertIn("Clients", screen["text"])
+        buttons = {b["callback_data"] for row in screen["reply_markup"]["inline_keyboard"] for b in row}
+        self.assertTrue({"cq:" + pk, "cf:" + pk, "cv:" + pk, "c:" + pk} <= buttons)
+
+        for update_id, (choice, photo, file, link) in enumerate((
+            ("cq", True, False, False), ("cf", False, True, False), ("cv", False, False, True)
+        ), start=2):
+            with self.subTest(choice=choice):
+                self.tg.calls.clear()
+                self.run_updates(button(f"{choice}:{pk}", uid=update_id, mid=self.bot._panel_msgs[-1]))
+                self.assertEqual("sendPhoto" in self.tg.methods(), photo)
+                self.assertEqual("sendDocument" in self.tg.methods(), file)
+                self.assertEqual(any("<code>vpn://" in t for t in self.tg.texts()), link)
+                self.assertIn("selected format", self.tg.last("sendMessage")["text"])
 
     def test_add_by_reply(self):
         self.run_updates(msg("/add"))
@@ -310,7 +352,7 @@ class BotTest(unittest.TestCase):
         self.run_updates(msg("/clients"))
         mid = self.tg.next_id
         self.run_updates(button("cl:0", uid=2, mid=mid))
-        self.assertEqual(self.tg.last("editMessageText")["message_id"], mid)
+        self.assertEqual(self.tg.last("editMessageCaption")["message_id"], mid)
 
     def test_update_announced_after_restart(self):
         self.bot._st["update"] = {"to": version.VERSION, "t": time.time()}

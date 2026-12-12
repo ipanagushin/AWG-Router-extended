@@ -137,6 +137,30 @@ class FirstSeenTest(unittest.TestCase):
         self.assertEqual(self.events[0].p["pk"], self.pk)
         self.assertNotIn(self.pk, panel.store.snapshot().get("await_first", {}))
 
+    def test_stale_future_and_demo_handshakes_do_not_confirm_a_new_client(self):
+        created = panel.store.snapshot()["await_first"][self.pk]
+        now = int(created) + 60
+        for handshake, synthetic in ((int(created) - 1, False), (now + 1, False), (now, True)):
+            with self.subTest(handshake=handshake, synthetic=synthetic):
+                self.client()["live"] = {"handshake": handshake}
+                limits.first_seen(panel.engine, now, simulated=synthetic)
+                self.assertEqual(self.events, [])
+                self.assertIn(self.pk, panel.store.snapshot()["await_first"])
+        with mock.patch.object(panel.engine._fake, "accounting_rates", {}):
+            panel.engine.reconcile()
+            self.assertFalse((self.client().get("live") or {}).get("handshake"))
+        self.assertEqual(self.events, [])
+
+    def test_wait_record_is_saved_before_notification(self):
+        self.client()["live"] = {"handshake": int(time.time())}
+        with mock.patch.object(panel.store, "mutate", side_effect=OSError("disk full")):
+            with self.assertRaises(OSError):
+                limits.first_seen(panel.engine)
+        self.assertEqual(self.events, [])
+        self.assertIn(self.pk, panel.store.snapshot()["await_first"])
+        limits.first_seen(panel.engine)
+        self.assertEqual([msg.p["pk"] for msg in self.events], [self.pk])
+
     def test_old_or_deleted_is_dropped(self):
         self.client()["live"] = {"handshake": 0}
         limits.first_seen(panel.engine, now=time.time() + limits.FIRST_WAIT + 10)

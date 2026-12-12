@@ -228,6 +228,8 @@ def main() -> None:
     parser.add_argument("--port", default=8080, type=int, help="Local HTTP port (default: 8080)")
     parser.add_argument("--data-dir", default=Path(__file__).resolve().parents[1] / "demo" / "showcase", type=Path,
                         help="Separate directory for demo data (default: demo/showcase/ in the checkout)")
+    parser.add_argument("--telegram", action="store_true",
+                        help="Enable group notifications and scheduled broadcasts using the configured Telegram bot")
     args = parser.parse_args()
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -258,7 +260,7 @@ def main() -> None:
         engine.group_balancer.moved = dict.fromkeys(demo["assigned"], time.monotonic())
         engine._group_applied = dict(demo["assigned"])
     print(f"Demo: http://127.0.0.1:{args.port}/  admin / demo, demo-admin / demo-admin", flush=True)
-    run()
+    run(demo_telegram=args.telegram)
 
 
 def seed_exit_availability(availability, exits: list[dict], probes: dict) -> None:

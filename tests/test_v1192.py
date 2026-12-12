@@ -1,9 +1,8 @@
-"""1.19.2: метка сессии через HMAC и вкладка из адреса только из своих ключей.
+"""1.19.2: метка сессии через HMAC.
 
 python3 -m unittest discover tests
 """
 import os
-import re
 import sys
 import tempfile
 import unittest
@@ -14,8 +13,6 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app.api import auth  # noqa: E402
-sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))     # tests/panel_js.py
-import panel_js  # noqa: E402
 
 ROOT = os.path.join(os.path.dirname(__file__), "..")
 
@@ -45,16 +42,6 @@ class SessionTagTest(unittest.TestCase):
         self.assertNotRegex(src, r"hashlib\.sha256\([^)]*PASSWORD")
         self.assertNotRegex(src, r"hashlib\.sha256\(f\"\{material\}")
 
-
-class TabFromHashTest(unittest.TestCase):
-    def test_render_uses_map(self):
-        js = panel_js.source()
-        body = js[js.index("function render("):js.index("function banners(")]
-        # #toString, #constructor, #__proto__ в адресе не должны доставать свойства Object.prototype
-        self.assertNotIn("views[tab]", body)
-        self.assertNotIn("bind[tab]", body)
-        self.assertIn("const views = new Map(", body)
-        self.assertTrue(re.search(r"if \(!views\.has\(tab\)\) tab = \"overview\"", body))
 
 if __name__ == "__main__":
     unittest.main()

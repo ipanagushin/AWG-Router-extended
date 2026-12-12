@@ -1,0 +1,348 @@
+const assert = require("node:assert/strict");
+const { readFileSync } = require("node:fs");
+const { join } = require("node:path");
+const { test } = require("node:test");
+const { setImmediate: settle } = require("node:timers/promises");
+const vm = require("node:vm");
+
+const source = readFileSync(join(__dirname, "../app/static/js/telegram.js"), "utf8");
+const accountSource = readFileSync(join(__dirname, "../app/static/js/settings.js"), "utf8");
+const coreSource = readFileSync(join(__dirname, "../app/static/js/core.js"), "utf8");
+const botUrl = "https://t.me/awgr_test_bot";
+
+function panel(nodes = {}) {
+  const context = vm.createContext({
+    $: (selector) => nodes[selector],
+    bind: {},
+    t: (key) => key,
+    esc: String,
+    toast() {},
+    markField() {},
+    AuthError: class extends Error {},
+    S: {
+      account: { username: "group" },
+      group_telegram: {
+        enabled: true,
+        available: true,
+        linked: true,
+        bot_url: botUrl,
+        events: { client_expiring: { on: true, locked: false }, monthly: { on: false, locked: false } }
+      }
+    },
+    GROUP_NOTIFICATIONS_TAB: "account/notifications",
+    tab: "account/notifications",
+    groupNotificationsOpen: () => context.tab === "account/notifications",
+    LANG: "en",
+    groupAdmin: () => true,
+    clearTimeout,
+    setTimeout() {},
+    render() {},
+    refresh: async () => {}
+  });
+  vm.runInContext(source, context);
+  return context;
+}
+
+test("the account has one navigation for notifications and security", () => {
+  const ui = panel();
+  vm.runInContext(accountSource, ui);
+
+  const alerts = ui.viewGroupAccount();
+  assert.match(alerts, /href="#account\/notifications"[^>]+aria-current="page"[\s>]+tab\.notifications/);
+  assert.match(alerts, /id="tg-group-events"/);
+  assert.match(alerts, /aria-labelledby="tg-alerts-private"[\s\S]+aria-labelledby="tg-alerts-clients"/);
+  assert.doesNotMatch(alerts, /id="totp-btn"/);
+
+  ui.tab = "account";
+  const security = ui.viewGroupAccount();
+  assert.match(security, /href="#account"[^>]+aria-current="page"[\s>]+tab\.security/);
+  assert.match(security, /id="totp-btn"/);
+  assert.doesNotMatch(security, /id="tg-group-events"/);
+});
+
+test("the renderer resolves legacy and unrecognized hashes using the current role", () => {
+  const navigation = coreSource.slice(
+    coreSource.indexOf("const GROUP_NOTIFICATIONS_TAB"),
+    coreSource.indexOf("let routingDraft")
+  );
+  const render = coreSource.slice(coreSource.indexOf("function render("), coreSource.indexOf("function banners("));
+  const cases = [
+    ["group", "notifications", "account/notifications", "group alerts"],
+    ["group", "account/notifications", "account/notifications", "group alerts"],
+    ["group", "security", "account", "security"],
+    ["group", "system", "clients", "clients"],
+    ["group", "pool", "exits", "exits"],
+    ["system", "account/notifications", "system", "system"]
+  ];
+  for (const hash of ["toString", "constructor", "__proto__"])
+    for (const role of ["group", "system"]) cases.push([role, hash, "overview", "overview"]);
+
+  for (const [role, requested, target, content] of cases) {
+    const main = { dataset: {} };
+    const location = { hash: "#" + requested };
+    const context = vm.createContext({
+      S: {},
+      $: (selector) => (selector === "#main" ? main : null),
+      $$: () => [],
+      location,
+      history: { replaceState: (_state, _unused, hash) => (location.hash = hash) },
+      tabsBar: { classList: { toggle() {} } },
+      groupAdmin: () => role === "group",
+      toggleExtraTabs() {},
+      viewOverview: () => "overview",
+      viewClients: () => "clients",
+      viewExitPool: () => "exits",
+      viewAccounts: () => "accounts",
+      viewRouting: () => "routing",
+      viewServer: () => "server",
+      viewSystem: () => "system",
+      viewGroupAccount: () => (context.groupNotificationsOpen() ? "group alerts" : "security"),
+      banners: () => "",
+      bind: {},
+      clientParts: null,
+      patchQualityOverview: () => false,
+      watchRules() {}
+    });
+    vm.runInContext(navigation + render + "\nrender(true);", context);
+    const description = `${role} opening #${requested}`;
+    assert.equal(location.hash, "#" + target, description);
+    assert.equal(main.dataset.tab, target, description);
+    assert.equal(main.innerHTML, content, description);
+  }
+});
+
+test("locked group events lose their draft without affecting other choices", () => {
+  const ui = panel();
+  vm.runInContext(
+    `const draft = groupTelegramDraft(S.group_telegram);
+     draft.changes.set("client_expiring", false);
+     draft.changes.set("monthly", true);`,
+    ui
+  );
+  ui.S.group_telegram.events.client_expiring.locked = true;
+  assert.match(
+    ui.viewGroupTelegram(),
+    /tg-alert-client_expiring" aria-describedby="tg-alert-client_expiring-detail"\s+disabled/
+  );
+  assert.equal(vm.runInContext('draft.changes.has("client_expiring")', ui), false);
+  assert.equal(vm.runInContext('draft.changes.get("monthly")', ui), true);
+  ui.resetTelegramViews();
+  assert.equal(vm.runInContext("telegramDraft", ui), null);
+});
+
+test("an invite expires and a bot change invalidates a pending link", async () => {
+  const link = { isConnected: true };
+  const form = { querySelector: () => ({}) };
+  const ui = panel({ "#tg-group-link": link, "#tg-group-events": form });
+  ui.S.group_telegram.linked = false;
+  ui.api = async () => ({ url: botUrl + "?start=admin_example", expires_in: 600 });
+  ui.viewGroupTelegram();
+  ui.bindGroupTelegram();
+  await link.onclick();
+  assert.match(ui.viewGroupTelegram(), /data-status="pending"/);
+  vm.runInContext("telegramInvitation.expires = Date.now()", ui);
+  assert.match(ui.viewGroupTelegram(), /data-status="unlinked"/);
+  await link.onclick();
+  ui.S.group_telegram.bot_url = "https://t.me/other_test_bot";
+  assert.doesNotMatch(ui.viewGroupTelegram(), /start=admin_example/);
+  assert.match(ui.viewGroupTelegram(), /data-status="unlinked"/);
+});
+
+test("a group alert save stays in flight across redraw and submits once", async () => {
+  const save = { isConnected: true };
+  const form = { isConnected: true, querySelector: () => save };
+  const ui = panel({ "#tg-group-events": form, "#tg-alert-feedback": {} });
+  let finish;
+  const requests = [];
+  ui.api = (method, path, body) => {
+    requests.push([method, path, JSON.stringify(body)]);
+    return new Promise((resolve) => (finish = resolve));
+  };
+  ui.viewGroupTelegram();
+  ui.bindGroupTelegram();
+  form.onchange({ target: { name: "client_expiring", checked: false } });
+  form.onsubmit({ preventDefault() {} });
+  assert.match(ui.viewGroupTelegram(), /id="tg-group-events" inert/);
+  form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(requests, [["PUT", "group/telegram/events", '{"client_expiring":false}']]);
+  form.isConnected = save.isConnected = false;
+  finish();
+  await settle();
+  assert.doesNotMatch(ui.viewGroupTelegram(), /id="tg-group-events" inert/);
+  assert.equal(ui.S.group_telegram.events.client_expiring.on, false);
+  assert.equal(vm.runInContext("telegramDraft.changes.size", ui), 0);
+});
+
+test("campaign reload preserves an edited time zone and checks only linked accounts", async () => {
+  const field = { value: "", defaultValue: "" };
+  const zone = { elements: { timezone: field }, querySelector: () => ({}) };
+  const audience = { value: "selected", setCustomValidity() {} };
+  const form = { elements: { audience, mode: { value: "interval" }, every: {}, unit: {} }, querySelector: () => ({}) };
+  const accounts = {},
+    refresh = {},
+    repeat = {};
+  const ui = panel({
+    "#tg-campaigns": { isConnected: true },
+    "#tg-zone-form": zone,
+    "#tg-campaign-form": form,
+    "#tg-campaign-accounts": accounts,
+    "#tg-campaign-list": { querySelectorAll: () => [] },
+    "#tg-campaign-refresh": refresh,
+    "#tg-repeat": repeat
+  });
+  const replies = [];
+  ui.api = () => new Promise((resolve) => replies.push(resolve));
+  ui.bindTelegramCampaigns();
+  const data = (zone, names) => ({ zone, accounts: names, startup: [], campaigns: [] });
+  replies.shift()(data("UTC", ["alpha", "beta"]));
+  await settle();
+  assert.equal(field.value, "UTC");
+  assert.equal(repeat.hidden, false);
+  accounts.onchange({ target: { value: "alpha", checked: true } });
+  accounts.onchange({ target: { value: "beta", checked: true } });
+  field.value = "Europe/Moscow";
+  const old = refresh.onclick();
+  const latest = refresh.onclick();
+  const [resolveOld, resolveLatest] = replies;
+  resolveLatest(data("Europe/Berlin", ["alpha"]));
+  await latest;
+  resolveOld(data("UTC", ["beta"]));
+  await old;
+  assert.equal(field.value, "Europe/Moscow");
+  assert.equal(field.defaultValue, "Europe/Berlin");
+  assert.match(accounts.innerHTML, /value="alpha"\s+checked/);
+  assert.doesNotMatch(accounts.innerHTML, /value="beta"/);
+});
+
+test("the campaign form requires selected recipients and sends the chosen interval only once", async () => {
+  const validation = [];
+  const audience = {
+    value: "selected",
+    setCustomValidity: (value) => validation.push(value),
+    reportValidity() {}
+  };
+  const submit = { isConnected: true };
+  const elements = {
+    audience,
+    text: { value: "Monthly reminder" },
+    anchor: { value: "2027-01-05T10:00" },
+    mode: { value: "interval" },
+    every: { value: "2" },
+    unit: { value: "weeks" }
+  };
+  let resets = 0;
+  const form = { elements, querySelector: () => submit, reset: () => ++resets };
+  const accounts = {};
+  const ui = panel({
+    "#tg-campaigns": { isConnected: true },
+    "#tg-zone-form": { elements: { timezone: { value: "", defaultValue: "" } }, querySelector: () => ({}) },
+    "#tg-campaign-form": form,
+    "#tg-campaign-accounts": accounts,
+    "#tg-campaign-list": { querySelectorAll: () => [] },
+    "#tg-campaign-refresh": {},
+    "#tg-repeat": {}
+  });
+  let finish;
+  const requests = [];
+  ui.api = async (method, path, body) => {
+    if (method === "GET") return { zone: "UTC", accounts: ["alpha", "beta"], startup: [], campaigns: [] };
+    requests.push([method, path, JSON.parse(JSON.stringify(body))]);
+    return new Promise((resolve) => (finish = resolve));
+  };
+  ui.bindTelegramCampaigns();
+  await settle();
+  const event = { preventDefault() {} };
+  form.onsubmit(event);
+  assert.equal(validation.at(-1), "tg.select_admin");
+  assert.deepEqual(requests, []);
+
+  accounts.onchange({ target: { value: "beta", checked: true } });
+  form.onsubmit(event);
+  form.onsubmit(event);
+  assert.deepEqual(requests, [
+    [
+      "POST",
+      "telegram/campaigns",
+      {
+        text: "Monthly reminder",
+        anchor: "2027-01-05T10:00",
+        accounts: ["beta"],
+        mode: "interval",
+        every: 2,
+        unit: "weeks"
+      }
+    ]
+  ]);
+  assert.equal(submit.disabled, true);
+  finish();
+  await settle();
+  assert.equal(resets, 1);
+  assert.equal(submit.disabled, false);
+  assert.doesNotMatch(accounts.innerHTML, /checked/);
+});
+
+test("the immediate broadcast previews the attachment and sends only after confirmation", async () => {
+  const image = "data:image/png;base64,cGhvdG8=";
+  const photo = { files: [{ type: "image/png", size: 5 }], setCustomValidity() {} };
+  const previewPhoto = { removeAttribute() {} };
+  const previewText = {};
+  const anchorField = {};
+  const submit = { isConnected: true };
+  const text = { value: "<b>Broadcast</b>", setCustomValidity() {} };
+  const form = {
+    elements: {
+      audience: { value: "all", setCustomValidity() {} },
+      text,
+      anchor: { value: "" },
+      mode: { value: "now" },
+      every: { value: "2" },
+      unit: { value: "weeks" }
+    },
+    querySelector: () => submit,
+    reset() {}
+  };
+  const ui = panel({
+    "#tg-campaigns": { isConnected: true },
+    "#tg-zone-form": { elements: { timezone: { value: "", defaultValue: "" } }, querySelector: () => ({}) },
+    "#tg-campaign-form": form,
+    "#tg-campaign-accounts": {},
+    "#tg-campaign-list": { querySelectorAll: () => [] },
+    "#tg-campaign-refresh": {},
+    "#tg-repeat": {},
+    "#tg-anchor-field": anchorField,
+    "#tg-photo": photo,
+    "#tg-remove-photo": {},
+    "#tg-preview-photo": previewPhoto,
+    "#tg-preview-text": previewText
+  });
+  ui.FileReader = class {
+    readAsDataURL() {
+      this.result = image;
+      this.onload();
+    }
+  };
+  let confirmed = false;
+  ui.confirm = () => confirmed;
+  const posts = [];
+  ui.api = async (method, path, body) => {
+    if (method === "GET") return { zone: "UTC", accounts: ["alpha"], startup: [], campaigns: [] };
+    posts.push([path, JSON.parse(JSON.stringify(body))]);
+  };
+  ui.bindTelegramCampaigns();
+  await settle();
+  photo.onchange();
+  assert.equal(anchorField.hidden, true);
+  assert.equal(text.maxLength, 1000);
+  assert.equal(previewPhoto.src, image);
+  assert.equal(previewText.textContent, "<b>Broadcast</b>");
+  form.onsubmit({ preventDefault() {} });
+  assert.deepEqual(posts, []);
+  confirmed = true;
+  form.onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(posts.length, 1);
+  assert.equal(posts[0][0], "telegram/campaigns");
+  assert.equal(posts[0][1].mode, "now");
+  assert.equal(posts[0][1].photo, "cGhvdG8=");
+  assert.equal(posts[0][1].accounts, null);
+});
