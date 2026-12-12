@@ -911,7 +911,7 @@ class Bot:
                      msg: dict | None = None, *, png: bytes | None = None, caption: str = "") -> None:
         """Ответ в чат клиента: по кнопке — правкой того же сообщения, иначе новым."""
         mid = (msg or {}).get("message_id")
-        if png and self._client_photo(c, cid, png, caption, markup, msg):
+        if png and caption_fits(caption) and self._client_photo(c, cid, png, caption, markup, msg):
             return
         if mid and not self._is_photo(msg):
             try:
@@ -1025,9 +1025,7 @@ class Bot:
         hs = d.get("handshake") or 0
         state = _client_status(d.get("enabled"), hs, lim, now)
         status = _client_status_text(L, state, hs, now)
-        lines, caption = [title, status], [title]
-        if state == "offline":
-            caption.append(status)
+        lines, caption = [title, status], [title, status]
         month = tv.get("month_rx", 0) + tv.get("month_tx", 0)
         total = tv.get("total_rx", 0) + tv.get("total_tx", 0)
         if lim.get("expires"):
@@ -1463,6 +1461,7 @@ class Bot:
             self._st.pop("photo", None)
             self._st.pop("pic", None)          # в сообщении-меню больше нет картинки
             self._st.pop("pic_sum", None)
+            self._st.pop("pic_brand", None)
         self._save()
 
     def _dismiss_panel(self, c):
@@ -1472,7 +1471,7 @@ class Bot:
         for mid in self._panel_msgs:
             self._delete(c, mid)
         self._panel_msgs = []
-        for field in ("panel", "panel_scope", "photo", "pic", "pic_sum"):
+        for field in ("panel", "panel_scope", "photo", "pic", "pic_sum", "pic_brand"):
             self._st.pop(field, None)
         self._save()
 
@@ -1487,6 +1486,7 @@ class Bot:
                                                            "parse_mode": "HTML", "reply_markup": markup},
                                  via=c["via"])
                 self._st["pic"] = "logo"
+                self._st["pic_brand"] = logo_sum()
                 self._set_panel(c, r, photo=True)
                 return r
             except notify.NotifyError as e:
@@ -1503,6 +1503,7 @@ class Bot:
             self._st["logo_bot"] = c["token"].split(":", 1)[0]
             self._st["logo_sum"] = logo_sum()
         self._st["pic"] = "logo"
+        self._st["pic_brand"] = logo_sum()
         self._set_panel(c, r, photo=True)
         return r
 
@@ -1528,7 +1529,7 @@ class Bot:
 
     @staticmethod
     def _card(lang: str, kind: str, d: dict) -> bytes | None:
-        """PNG меню или «Состояния»; не вышло (нет атласа, слова) — None, и экран уходит текстом, как до 1.24.0."""
+        """Рисует статистику. Если картинка недоступна, вызывающий экран покажет текст."""
         lang = lang if lang in TEXTS else "en"
         try:
             if kind in ("menu", "group"):
@@ -1540,6 +1541,14 @@ class Bot:
                 return tgcard.client(TEXTS[lang], lang, d)
             if kind == "month":
                 return tgcard.month(TEXTS[lang], lang, d["period"], [size_parts(n, lang) for n in d["volumes"]])
+            if kind == "month-clients":
+                return tgcard.month_clients(TEXTS[lang], lang, d["rows"])
+            if kind == "exits":
+                return tgcard.exits(TEXTS[lang], lang, d)
+            if kind == "exit":
+                return tgcard.exit_stats(TEXTS[lang], lang, d)
+            if kind == "quality":
+                return tgcard.quality(TEXTS[lang], lang, d)
             return tgcard.status(TEXTS[lang], lang, d)
         except Exception as e:  # noqa: BLE001 — картинка не должна ломать меню
             log.warning("telegram %s picture: %s", kind, e)
@@ -1553,7 +1562,7 @@ class Bot:
         })
 
     def _show_picture(self, c, kind, png, caption, markup, msg):
-        if png:
+        if png and caption_fits(caption):
             try:
                 self._show_card(c, kind, png, caption, markup, msg)
                 return True
@@ -1565,10 +1574,12 @@ class Bot:
         """Запомнить, какая картинка в сообщении-меню; у меню — и file_id, чтобы вернуть её без загрузки."""
         self._st["pic"] = kind
         self._st["pic_sum"] = total
+        self._st["pic_brand"] = logo_sum()
         sizes = (r or {}).get("photo") if isinstance(r, dict) else None
         if kind == "menu" and sizes and isinstance(sizes, list) and isinstance(sizes[-1], dict) \
                 and sizes[-1].get("file_id"):
-            self._st["menu_pic"] = {"fid": sizes[-1]["file_id"], "sum": total, "bot": c["token"].split(":", 1)[0]}
+            self._st["menu_pic"] = {"fid": sizes[-1]["file_id"], "sum": total, "bot": c["token"].split(":", 1)[0],
+                                    "brand": logo_sum()}
         self._save()
 
     def _show_card(self, c: dict, kind: str, png: bytes, caption: str, markup: dict | None, msg: dict | None,
@@ -1602,6 +1613,7 @@ class Bot:
                 r = notify._call(c["token"], "sendPhoto", {"chat_id": c["chat_id"], "photo": mp["fid"], "caption": caption,
                                                            "parse_mode": "HTML", "reply_markup": markup}, via=c["via"])
                 self._st["pic"], self._st["pic_sum"] = kind, total
+                self._st["pic_brand"] = logo_sum()
                 self._set_panel(c, r, photo=True)
                 return
             except notify.NotifyError as e:
@@ -1618,9 +1630,10 @@ class Bot:
         если она того же бота, иначе рисуется заново) с текстом экрана в подписи. False — не вышло."""
         mp = self._st.get("menu_pic") or {}
         try:
-            if mp.get("fid") and mp.get("bot") == c["token"].split(":", 1)[0]:
+            if mp.get("fid") and mp.get("brand") == logo_sum() and mp.get("bot") == c["token"].split(":", 1)[0]:
                 notify.edit_photo(c["token"], c["chat_id"], mid, None, text, markup, c["via"], fid=mp["fid"])
                 self._st["pic"], self._st["pic_sum"] = "menu", mp.get("sum")
+                self._st["pic_brand"] = logo_sum()
                 self._save()
                 return True
             png = self._card(c["lang"], "menu", self._menu_info())
@@ -1646,11 +1659,15 @@ class Bot:
         mid = (msg or {}).get("message_id")
         photo = self._is_photo(msg)
         # меню-фото: экраны меняют подпись под логотипом; слишком длинный экран — текстом
-        if mid and mid in self._panel_msgs and not (photo and len(_plain(text)) > CAPTION_MAX):
+        if mid and mid in self._panel_msgs and (not photo or caption_fits(text)):
             # над остальными экранами — картинка меню (1.24.0): из «Состояния» она возвращается
-            if photo and self._st.get("pic") not in (None, "menu", "logo") and \
-                    self._menu_back(c, mid, text, markup or {"inline_keyboard": []}):
-                return
+            old_brand = photo and self._st.get("pic_brand") != logo_sum()
+            if photo and (old_brand or self._st.get("pic") not in (None, "menu", "logo")):
+                if self._menu_back(c, mid, text, markup or {"inline_keyboard": []}):
+                    return
+                if old_brand:
+                    self._send(c, text, markup, panel=True)
+                    return
             p = {"chat_id": c["chat_id"], "message_id": mid, "parse_mode": "HTML",
                  "reply_markup": markup or {"inline_keyboard": []}}
             if photo:
@@ -2264,9 +2281,7 @@ class Bot:
         title = f"<b>{html.escape(self._name(x))}</b>"
         status = _client_status_text(L, state, hs, now)
         address = tr(L, "cd_ip", ip=x.get("ip") or "—")
-        lines, caption = [title, status, address], [title]
-        if state == "offline":
-            caption.append(status)
+        lines, caption = [title, status, address], [title, status]
         tv = self.ops.traffic_view(pk)
         month = tv.get("month_rx", 0) + tv.get("month_tx", 0)
         total = tv.get("total_rx", 0) + tv.get("total_tx", 0)
@@ -2328,9 +2343,15 @@ class Bot:
             lines += ["", note]
         star = lambda out: " ⭐" if d == out else ""
         rows = [[("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]]
-        rows += [[(f"{self._exit_icon(u)} {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for u in ups]
+        icons = [self._exit_icon(u) for u in ups]
+        rows += [[(f"{icon} {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for u, icon in zip(ups, icons)]
         rows.append([(tr(L, "b_refresh"), "ex")] + self._back_server(c))
-        self._show(c, "\n".join(lines), kb(*rows), msg)
+        text, markup = "\n".join(lines), kb(*rows)
+        if ups:
+            png = self._card(L, "exits", {"up": icons.count("🟢"), "total": len(ups), "disabled": icons.count("⚪")})
+            if self._show_picture(c, "exits", png, text, markup, msg):
+                return
+        self._show(c, text, markup, msg)
 
     def show_exit(self, c: dict, uid: str, msg: dict | None, note: str = "") -> None:
         """Экран одного выхода ('direct' или id): состояние, трафик за месяц и две кнопки."""
@@ -2348,14 +2369,22 @@ class Bot:
             lines = [f"<b>🌐 {html.escape(u['name'])}</b>", self._exit_line(c, u, st)]
         if d == out:
             lines.append(tr(L, "eo_default"))
+        caption = lines.copy()
+        month = None
         if self.ops.acct_ok():
             tv = self.ops.out_view(uid)
-            lines.append(tr(L, "eo_month", size=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L)))
+            month = tv.get("month_rx", 0) + tv.get("month_tx", 0)
+            lines.append(tr(L, "eo_month", size=fmt_size(month, L)))
         if note:
             lines += ["", note]
-        self._show(c, "\n".join(lines),
-                   kb([(tr(L, "b_probe_one"), "pr:" + uid), (tr(L, "b_make_default"), "df:" + out)],
-                      [(tr(L, "b_back_exits"), "ex")] + self._back(c)), msg)
+            caption += ["", note]
+        markup = kb([(tr(L, "b_probe_one"), "pr:" + uid), (tr(L, "b_make_default"), "df:" + out)],
+                    [(tr(L, "b_back_exits"), "ex")] + self._back(c))
+        if month is not None:
+            png = self._card(L, "exit", {"month": size_parts(month, L)})
+            if self._show_picture(c, "exit", png, "\n".join(caption), markup, msg):
+                return
+        self._show(c, "\n".join(lines), markup, msg)
 
     # ------------------------------------------------------------- действия
     def do_days(self, c: dict, pk: str) -> str:
@@ -2570,6 +2599,10 @@ class Bot:
 def _plain(text: str) -> str:
     """Текст без разметки HTML — так Telegram считает длину подписи."""
     return html.unescape(re.sub(r"<[^>]+>", "", text))
+
+
+def caption_fits(text: str) -> bool:
+    return len(_plain(text).encode("utf-16-le")) // 2 <= CAPTION_MAX
 
 
 def _tunnel_num(st: dict, out: str):

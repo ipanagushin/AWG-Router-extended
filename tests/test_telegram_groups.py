@@ -187,8 +187,11 @@ class TelegramGroupsTest(unittest.TestCase):
     def test_monthly_client_list_sorts_and_paginates_without_losing_period(self):
         rows = [("A" * 42 + str(n) + "=", f"Client {n}", (0, n * tgbot.GB)) for n in range(10)]
         menu = tgcontrol.GroupMenu("alpha", SimpleNamespace(month_clients=lambda _: rows))
-        with (patch.object(menu, "_show") as show, patch.object(tgcontrol, "month_key", return_value="2027-01")):
+        with (patch.object(menu, "_show") as show, patch.object(menu, "_show_picture", return_value=False) as picture,
+              patch.object(tgcontrol, "month_key", return_value="2027-01")):
             menu.show_month_clients({"lang": "en"}, None, "prev", 0)
+            self.assertEqual(picture.call_args.args[1], "month-clients")
+            self.assertTrue(picture.call_args.args[2].startswith(b"\x89PNG"))
             text, markup = show.call_args.args[1:3]
             self.assertIn("December 2026", text)
             self.assertIn("↓ 9 GB", text)
@@ -201,6 +204,20 @@ class TelegramGroupsTest(unittest.TestCase):
             self.assertIn("Client 0", text)
             callbacks = [b["callback_data"] for row in markup["inline_keyboard"] for b in row]
             self.assertIn("md:prev:1:" + rows[0][0], callbacks)
+
+    def test_monthly_client_chart_links_names_outside_the_atlas(self):
+        rows = [("local", "Клиент Москва", (0, tgbot.GB)), ("remote", "客户端🌍", (tgbot.GB, tgbot.GB))]
+        menu = tgcontrol.GroupMenu("alpha", SimpleNamespace(month_clients=lambda _: rows))
+        with (patch.object(menu, "_show_picture", return_value=True) as picture,
+              patch.object(menu, "_card", return_value=b"png") as draw):
+            menu.show_month_clients({"lang": "ru"}, None, "now", 0)
+        data = draw.call_args.args[2]["rows"]
+        self.assertEqual([row[0] for row in data], ["#1", "Клиент Москва"])
+        self.assertEqual([row[3] for row in data], [1, .5])
+        remote, local = [row[0] for row in picture.call_args.args[4]["inline_keyboard"][:2]]
+        self.assertEqual(remote["text"], "#1 · 客户端🌍")
+        self.assertTrue(remote["callback_data"].endswith(":remote"))
+        self.assertEqual(local["text"], "Клиент Москва")
 
     def test_exit_quota_notification_targets_owner_and_delegated_admins(self):
         self.link("alpha", "100")

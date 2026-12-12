@@ -5,7 +5,7 @@ import html
 import secrets
 import time
 
-from . import notify, tgbot, tggroups, uitext
+from . import notify, tgbot, tgcard, tggroups, uitext
 from .exit_availability import observed_icmp
 from .i18n import Msg
 from .traffic import month_key, previous_month
@@ -151,7 +151,7 @@ class GroupMenu(tgbot.Bot):
             title += "\n<b>" + html.escape(name) + "</b>"
         if data["has_data"]:
             caption = "\n".join([title, *(html.escape(line) for line in tggroups.month_lines(data, lang, totals=False))])
-            if len(tgbot._plain(caption).encode("utf-16-le")) // 2 <= tgbot.CAPTION_MAX:
+            if tgbot.caption_fits(caption):
                 up, down = data["total"]
                 year, number = month.split("-")
                 png = self._card(lang, "month", {"period": f"{number}.{year}", "volumes": (up + down, down, up)})
@@ -175,16 +175,28 @@ class GroupMenu(tgbot.Bot):
         ranked = sorted(self.ops.month_clients(month), key=lambda row: (-sum(row[2]), row[1].casefold(), row[0]))
         page = max(0, min(page, (len(ranked) - 1) // tgbot.PAGE))
         visible, nav = page_rows(ranked, page, "mc:" + period)
-        lines = [self._month_title(lang, month), tgbot.tr(lang, "month_by_client"), ""]
-        lines += ([f"• <b>{html.escape(name)}</b> · {tggroups.month_pair(values, lang)}" for _, name, values in visible]
-                  or [tgbot.tr(lang, "month_clients_empty")])
-        clients = [[(name if len(name) <= 38 else name[:37] + "…", f"md:{period}:{page}:{pk}")]
-                   for pk, name, _ in visible]
+        heading = [self._month_title(lang, month), tgbot.tr(lang, "month_by_client")]
+        lines, cards, clients = [], [], []
+        top = sum(ranked[0][2]) if ranked else 0
+        for rank, (pk, name, values) in enumerate(visible, page * tgbot.PAGE + 1):
+            short = tgcard.ranking_name(name, rank)
+            button = f"{short} · {name}" if short == f"#{rank}" and short != name else name
+            if len(button) > 38:
+                button = button[:37] + "…"
+            clients.append([(button, f"md:{period}:{page}:{pk}")])
+            lines.append(f"• <b>{html.escape(name)}</b> · {tggroups.month_pair(values, lang)}")
+            if top:
+                up, down = values
+                cards.append((short, tgbot.size_parts(down, lang), tgbot.size_parts(up, lang), (up + down) / top))
         choice = "prev" if period == "now" else "now"
         periods = [(notify.group_text(lang, "monthly_" + choice), f"mc:{choice}:0"),
                    (tgbot.tr(lang, "b_refresh"), f"mc:{period}:{page}")]
         markup = tgbot.kb(*clients, nav, periods, [(tgbot.tr(lang, "month_back"), "mo:" + period)] + self._back(c))
-        self._show(c, "\n".join(lines), markup, msg)
+        if cards:
+            png = self._card(lang, "month-clients", {"rows": cards})
+            if self._show_picture(c, "month-clients", png, "\n".join(heading), markup, msg):
+                return
+        self._show(c, "\n".join([*heading, "", *(lines or [tgbot.tr(lang, "month_clients_empty")])]), markup, msg)
 
     def show_month_client(self, c, msg, period, page, pk):
         lang = c["lang"]
@@ -209,13 +221,20 @@ class GroupMenu(tgbot.Bot):
     def show_exits(self, c, msg, note="", page=0):
         lang = c["lang"]
         exits = self.ops.exits()
+        page = max(0, min(page, (len(exits) - 1) // tgbot.PAGE))
         visible, nav = page_rows(exits, page, "ex")
         rows = [[(self._exit_button(lang, u), "eo:" + u["id"])] for u in visible]
-        summary = TEXT.get(lang, TEXT["en"])[2].format(up=sum(u["status"] in AVAILABLE for u in exits), total=len(exits))
+        up = sum(u["status"] in AVAILABLE for u in exits)
+        summary = TEXT.get(lang, TEXT["en"])[2].format(up=up, total=len(exits))
         text = f"{tgbot.tr(lang, 'ex_title')}\n{html.escape(summary)}"
         if note:
             text += "\n" + note
-        self._show(c, text, tgbot.kb(*rows, nav, [(tgbot.tr(lang, "b_refresh"), f"ex:{page}")] + self._back(c)), msg)
+        markup = tgbot.kb(*rows, nav, [(tgbot.tr(lang, "b_refresh"), f"ex:{page}")] + self._back(c))
+        if exits:
+            png = self._card(lang, "exits", {"up": up, "total": len(exits), "disabled": sum(not u["enabled"] for u in exits)})
+            if self._show_picture(c, "exits", png, text, markup, msg):
+                return
+        self._show(c, text, markup, msg)
 
     @staticmethod
     def _exit_icon(row):
@@ -250,25 +269,41 @@ class GroupMenu(tgbot.Bot):
         lang = c["lang"]
         row = self._exit(uid)
         stats = self.ops.exit_stats(uid)
-        lines = self._exit_header(lang, row) + [""]
+        header = self._exit_header(lang, row)
+        lines = [*header, ""]
+        caption = header.copy()
+        card = {"active": stats["active"]}
         if stats["active"] is not None:
             lines.append(metric(lang, "pool.active_clients", stats["active"]))
         up, down = stats["cap"]
         unit = label(lang, "u.mbps")
         if stats["speed"] is not None:
             up_now, down_now = [bps * 8e-6 for bps in stats["speed"]]
-            speed = f"↓ {down_now:.1f} ↑ {up_now:.1f} {unit}"
+            rates = (f"{down_now:.1f}", f"{up_now:.1f}")
+            if lang == "ru":
+                rates = tuple(rate.replace(".", ",") for rate in rates)
+            card["speed"] = rates
+            speed = f"↓ {rates[0]} ↑ {rates[1]} {unit}"
             if up and down:
-                speed = f"{max(up_now / up, down_now / down):.0%} · {speed}"
+                load = f"{max(up_now / up, down_now / down):.0%}"
+                caption.append(metric(lang, "pool.load", load))
+                speed = f"{load} · {speed}"
             lines.append(metric(lang, "pool.load", speed))
         if stats["month"] is not None:
+            card["month"] = tgbot.size_parts(stats["month"], lang)
             lines.append(metric(lang, "ex.month_traffic", tgbot.fmt_size(stats["month"], lang)))
             if quota := stats["quota"]:
-                remaining = tgbot.fmt_size(max(0, quota - stats["month"]), lang)
-                lines.append(metric(lang, "pool.remaining", remaining + " " + label(
-                    lang, "pool.of_total", total=tgbot.fmt_size(quota, lang))))
+                left = max(0, quota - stats["month"])
+                card.update(remaining=tgbot.size_parts(left, lang), quota_reached=left == 0)
+                remaining = tgbot.fmt_size(left, lang)
+                quota_line = metric(lang, "pool.remaining", remaining + " " + label(
+                    lang, "pool.of_total", total=tgbot.fmt_size(quota, lang)))
+                lines.append(quota_line)
+                caption.append(quota_line)
         if up or down:
-            lines.append(metric(lang, "ex.exit_rate_limit", f"↓ {down or '–'} ↑ {up or '–'} {unit}"))
+            cap = (down or "-", up or "-")
+            card["cap"] = cap
+            lines.append(metric(lang, "ex.exit_rate_limit", f"↓ {cap[0]} ↑ {cap[1]} {unit}"))
         toggle = "gd:" if row["enabled"] else "ge:"
         buttons = [(tgbot.tr(lang, "b_off" if row["enabled"] else "b_on"), toggle + uid)]
         if row["own"] and not row["primary"]:
@@ -279,8 +314,12 @@ class GroupMenu(tgbot.Bot):
             details.append(("🔑 " + label(lang, "sharing.manage") + count, "ea:" + uid))
         if note:
             lines.extend(("", note))
+            caption.extend(("", note))
         check = [(tgbot.tr(lang, "b_probe_one"), "pr:" + uid)] if row["enabled"] else []
-        self._show(c, "\n".join(lines).strip(), tgbot.kb(details, buttons, check, self._exit_back(c)), msg)
+        markup = tgbot.kb(details, buttons, check, self._exit_back(c))
+        png = self._card(lang, "exit", card)
+        if not self._show_picture(c, "exit", png, "\n".join(caption), markup, msg):
+            self._show(c, "\n".join(lines).strip(), markup, msg)
 
     def _exit_back(self, c):
         return [(tgbot.tr(c["lang"], "b_back_exits"), "ex")] + self._back(c)
@@ -302,27 +341,37 @@ class GroupMenu(tgbot.Bot):
         data = self.ops.exit_quality(uid)
         lines = self._exit_header(lang, row)
         status = data["status"]
+        probes = {}
         if status in ("transport_down", "monitor_unavailable"):
             lines.append(html.escape(label(lang, "quality." + status)))
         if status not in ("disabled", "monitor_unavailable"):
             probe = data.get("probe") or {}
             icmp = observed_icmp(data.get("icmp_probe") or {})
             udp = [sum(counts) for counts in zip(*(probe.get("udp") or []))]
+            probes = {"ICMP": icmp, "TLS": probe.get("tls"), "UDP": udp if data["udp_enabled"] else None}
             lines += ["", self._probe_line(lang, "ICMP", icmp),
-                      self._probe_line(lang, "TLS", probe.get("tls"), probe.get("latency_ms"))]
+                      self._probe_line(lang, "TLS", probes["TLS"], probe.get("latency_ms"))]
             lines.append(self._probe_line(lang, "UDP", udp) if data["udp_enabled"]
                          else "⚪ " + html.escape(label(lang, "quality.udp_off")))
             if stamp := probe.get("at"):
                 lines.append(metric(lang, "quality.last_check", tgbot.fmt_ago(max(0, time.time() - stamp), lang)))
-        blocks = []
+        timeline = []
         for slot in data["timeline"]:
             checks, aggregate = slot.get("checks", (0,) * 3), slot.get("aggregated", (0,) * 3)
             severity = max((i for i, (n, m) in enumerate(zip(checks, aggregate), 1) if n or m), default=0)
-            blocks.append(("⬜", "🟩", "🟨", "🟥")[severity])
-        if blocks:
-            lines.extend(("", metric(lang, "quality.timeline_last_hour", " ".join(blocks))))
-        self._show(c, "\n".join(lines), tgbot.kb([(tgbot.tr(lang, "b_refresh"), "eq:" + uid),
-                                                  ("‹ " + row["name"], "eo:" + uid)], self._exit_back(c)), msg)
+            timeline.append(severity)
+        markup = tgbot.kb([(tgbot.tr(lang, "b_refresh"), "eq:" + uid),
+                           ("‹ " + row["name"], "eo:" + uid)], self._exit_back(c))
+        caption = lines.copy()
+        if any(timeline):
+            keys = ("quality.no_sample", "quality.timeline_normal", "quality.timeline_loss", "quality.timeline_failed")
+            marks = ("⬜", "🟩", "🟨", "🟥")
+            caption.extend(("", " · ".join(f"{marks[i]} {html.escape(label(lang, keys[i]))}"
+                                           for i in sorted(set(timeline)))))
+            lines.extend(("", metric(lang, "quality.timeline_last_hour", " ".join(marks[i] for i in timeline))))
+        png = self._card(lang, "quality", {"probes": probes, "udp_enabled": data["udp_enabled"], "timeline": timeline})
+        if not self._show_picture(c, "quality", png, "\n".join(caption), markup, msg):
+            self._show(c, "\n".join(lines), markup, msg)
 
     def show_sharing(self, c, uid, msg, page=0, note=""):
         lang = c["lang"]

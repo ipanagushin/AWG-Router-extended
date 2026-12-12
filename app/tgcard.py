@@ -1,4 +1,4 @@
-"""Картинки бота (1.24.0): главное меню и «Состояние» — PNG с цифрами вместо подписи под логотипом.
+"""Статистика в Telegram — PNG из подготовленных шрифтовых масок.
 
 Шрифтов в стандартной библиотеке нет, поэтому надписи заготовлены заранее: tools/tgcard_atlas.py рисует в Chrome
 все постоянные слова на четырёх языках (персидские — уже справа налево и со связанными буквами), знаки ASCII
@@ -19,23 +19,29 @@ import os
 import re
 import struct
 import zlib
+from pathlib import Path
+
+from . import uitext
+from .i18n import Msg
 
 ATLAS = os.path.join(os.path.dirname(__file__), "tgcard.atlas")
 MAGIC = b"AWGRATLAS1\n"
 
 W = 1280                   # ширина картинки: столько Telegram и хранит, мельче на телефоне — буквы мельче
 MENU_H = 800
-STATUS_H = 1058
+STATUS_H = 1138
 PAD_X = 88
 PAD_Y = 64
 ROW_H = 92                 # строка: 2 точки линии сверху и 90 под текст
-HEAD = 65 + 36             # логотип и отступ до первой строки
+LOGO_SIZE = 72
+HEAD = LOGO_SIZE + 29
+STATUS_HEAD = HEAD + 80
 GAP = 28                   # значок — название
 VALUE_GAP = 40             # название — значение (меньше нельзя: длинный адрес уменьшается, чтобы его не задеть)
 
 # Стили надписей: (размер, толщина). Шрифт — по языку (tools/tgcard_atlas.py, FONTS).
 STYLES = {
-    "logo60": (60, 800), "logo52": (52, 800),
+    "logo60": (60, 800),
     # значения — 550, а не жирнее: рядом с названиями (500) жирные цифры спорили с ними (владелец, 2026-11-23)
     "lab": (44, 500), "val": (54, 550), "of": (44, 500),
     "slab": (42, 500), "sval": (48, 550), "sof": (40, 500), "sub": (30, 500), "pill": (32, 600),
@@ -44,27 +50,36 @@ STYLES = {
     "sval42": (42, 550), "sval36": (36, 550), "sval30": (30, 550),
 }
 # знаки, из которых собираются меняющиеся значения (адреса, числа, версии)
-CHARS = "".join(chr(i) for i in range(32, 127)) + "·—…"
+CHARS = "".join(chr(i) for i in range(32, 127)) + "·—…↓↑"
+NAME_CHARS = frozenset(CHARS + "Ёё" + "".join(chr(i) for i in range(ord("А"), ord("я") + 1)))
+NAME_STYLE = "sval42"
 GLYPH_STYLES = ("val", "of", "sval", "sof", "sub", "val48", "val42", "val36", "val30", "sval42", "sval36", "sval30")
 HOST_STYLES = ("val", "val48", "val42", "val36", "val30")
 SHOST_STYLES = ("sval", "sval42", "sval36", "sval30")
 # Постоянные слова: стиль → ключи TEXTS бота. Из шаблона («{n} из {total}») берутся куски между {…}.
 PHRASES = {
-    "logo60": (), "logo52": (),
     "lab": ("pc_server", "pc_exits", "pc_version", "pc_clients", "pc_online", "pc_traffic", "pc_group_traffic"),
     "val": ("u_mb", "u_gb", "u_tb"),
     "of": ("pc_of", "pc_none"),
     "slab": ("pc_version", "ps_awg", "ps_engine", "ps_v4", "ps_v6", "ps_dns", "ps_uptime", "ps_ram", "ps_online",
              "ps_month", "pc_clients", "pc_online", "pc_clients_off", "pc_access", "pc_access_until", "pc_traffic",
-             "pc_access_left", "pc_period", "pc_download", "pc_upload"),
+             "pc_access_left", "pc_period", "pc_download", "pc_upload", "pc_exits"),
     "sval": ("ps_kernel", "st_dns_plain", "ps_dns_off", "ps_dns_err", "ps_v4_wait", "ps_v4_fail", "up_dh", "up_hm",
              "u_mb", "u_gb", "u_tb", "pc_of", "pc_access_online", "pc_access_offline", "pc_access_new",
-             "pc_access_off", "pc_access_expired", "pc_access_quota"),
+             "pc_access_off", "pc_access_expired", "pc_access_quota", "pc_clients_off"),
     "sof": ("pc_of", "ps_v6_none"),
     "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail", "ps_dns_err_sub"),
     "pill": ("ps_ok", "ps_bad"),
 }
 LANGS = ("ru", "en", "zh", "fa")
+PANEL_PHRASES = {
+    "slab": ("tab.exits", "pool.active_clients", "pool.load", "pool.remaining", "ex.month_traffic",
+             "ex.exit_rate_limit", "quality.timeline_last_hour"),
+    "sval": ("u.mbps", "quality.no_sample"),
+}
+PROTOCOLS = ("ICMP", "TLS", "UDP")
+BRAND = "AWG Router Extended"
+BRAND_SVG = Path(__file__).with_name("static") / "icons" / "extended.svg"
 # Значки — линии в квадрате 24×24, как в макете (рисует инструмент атласа)
 ICONS = {
     "globe": '<circle cx="12" cy="12" r="9"/><path d="M3 12h18"/>'
@@ -84,10 +99,6 @@ ICONS = {
     "ram": '<rect x="3" y="7" width="18" height="10" rx="1.5"/><path d="M7 17v3M12 17v3M17 17v3M7 10v4M12 10v4M17 10v4"/>',
 }
 ICON_SIZES = (44, 40)
-# значок логотипа — готовые точки RGB на белом (кольцо поверх перемычки без шва); (ширина, высота) и стиль слова
-LOGOS = {"menu": (160, 65, "logo60"), "status": (138, 56, "logo52")}
-LOGO_SVG = ('<circle cx="44" cy="44" r="44" fill="#2F6FED"/><rect x="80" y="36" width="56" height="16" fill="#2F6FED"/>'
-            '<circle cx="172" cy="44" r="35" fill="none" stroke="#0E9F6E" stroke-width="18"/>')
 DOT = 16                   # точка в пометке «Работает»
 
 INK = (22, 27, 38)
@@ -99,6 +110,7 @@ GREEN = (14, 159, 110)       # значки
 GREEN_TEXT = (11, 138, 95)   # цифры: темнее — читаются на белом
 ORANGE = (180, 83, 9)
 RED = (200, 30, 30)
+HISTORY_COLORS = (LINE, GREEN, (230, 160, 56), (206, 75, 79))
 PILL = {True: ((227, 245, 236), (11, 107, 74), (14, 159, 110)),     # фон, текст, точка
         False: ((253, 236, 236), (180, 35, 24), (217, 45, 32))}
 
@@ -123,23 +135,31 @@ def needed(texts: dict) -> dict[str, list[str]]:
             for k in keys:
                 for p in literals(texts[lang][k]):
                     out[f"{style}|{lang}|{p}"] = ["p", style, lang, p]
+    for style, keys in PANEL_PHRASES.items():
+        for lang in LANGS:
+            for key in keys:
+                value = uitext.text(lang, Msg(key))
+                out[f"{style}|{lang}|{value}"] = ["p", style, lang, value]
     for style in GLYPH_STYLES:
         for ch in CHARS:
             out[f"{style}|*|{ch}"] = ["g", style, "", ch]
-    for word in {s for _, _, s in LOGOS.values()}:
-        out[f"{word}|*|AWG Router"] = ["p", word, "", "AWG Router"]
+    for ch in NAME_CHARS.difference(CHARS):
+        out[f"{NAME_STYLE}|*|{ch}"] = ["g", NAME_STYLE, "", ch]
+    for protocol in PROTOCOLS:
+        out[f"slab|*|{protocol}"] = ["p", "slab", "", protocol]
+    out[f"logo60|*|{BRAND}"] = ["p", "logo60", "", BRAND]
     for name in ICONS:
         for size in ICON_SIZES:
             out[f"icon{size}|{name}"] = ["i", name, size]
-    for kind, (w, h, _) in LOGOS.items():
-        out[f"logo|{kind}"] = ["l", kind, w, h]
+    out["logo"] = ["l", LOGO_SIZE]
     out[f"dot|{DOT}"] = ["d", DOT]
     return out
 
 
 def spec_sum(texts: dict) -> str:
     """Отпечаток того, что нужно атласу: другой — атлас устарел (тест AtlasTest)."""
-    raw = json.dumps([STYLES, sorted(needed(texts)), ICONS, LOGOS, LOGO_SVG], sort_keys=True, ensure_ascii=False)
+    raw = json.dumps([STYLES, needed(texts), ICONS, BRAND_SVG.read_text(encoding="utf-8")],
+                     sort_keys=True, ensure_ascii=False)
     return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
 
@@ -405,18 +425,19 @@ class Painter:
             x = W - x - size
         self.cv.mask(m, x + m.x0, y + m.y0, color)
 
-    def logo(self, kind: str, x: int, y: int) -> int:
+    def logo(self, x: int, y: int) -> None:
         """Логотип слева направо и в персидском (имя продукта); x — левый край в раскладке слева направо."""
-        w, h, word = LOGOS[kind]
-        wm = self.at.get(f"{word}|*|AWG Router")
-        total = w + 20 + round(wm.adv)
+        wm = self.at.get(f"logo60|*|{BRAND}")
+        name_offset = LOGO_SIZE + 24
+        total = name_offset + round(wm.adv)
         if self.rtl:
             x = W - x - total
-        self.cv.rgb(self.at.get(f"logo|{kind}"), x, y)
-        size = STYLES[word][0]
-        base = y + h // 2 + round(size * 0.36)
-        self.cv.mask(wm, x + w + 20 + wm.x0, base + wm.y0, INK)
-        return total
+        self.cv.rgb(self.at.get("logo"), x, y)
+        base = y + LOGO_SIZE // 2 + round(STYLES["logo60"][0] * 0.36)
+        self.cv.mask(wm, x + name_offset + wm.x0, base + wm.y0, INK)
+
+    def bar(self, x: int, y: int, w: int, h: int, color) -> None:
+        self.cv.rect(W - x - w if self.rtl else x, y, w, h, color)
 
     def row(self, y: int, icon: str, label: list[Seg], value: list[Seg], sub: list[Seg] | None = None,
             icon_size: int = 44, icon_color=BLUE) -> None:
@@ -475,7 +496,7 @@ def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None, *, group: boo
     height = MENU_H - (6 - rows_count) * ROW_H
     p = Painter(atlas or Atlas(), lang, height)
     top = (height - HEAD - rows_count * ROW_H) // 2
-    p.logo("menu", PAD_X, top)
+    p.logo(PAD_X, top)
     lab = lambda key: [Seg("lab", GRAY, [_p(tx, key)])]
     y = top + HEAD
     up, total = d["exits"]
@@ -500,17 +521,33 @@ def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None, *, group: boo
     return p.cv.png()
 
 
-def _client_rows(tx: dict, lang: str, rows: list, atlas: Atlas | None) -> bytes:
-    p = Painter(atlas or Atlas(), lang, 2 * PAD_Y + HEAD + len(rows) * ROW_H)
-    p.logo("menu", PAD_X, PAD_Y)
+def brand(atlas: Atlas | None = None) -> bytes:
+    p = Painter(atlas or Atlas(), "en", 2 * PAD_Y + LOGO_SIZE)
+    p.logo(PAD_X, PAD_Y)
+    return p.cv.png()
+
+
+def _stats(tx: dict, lang: str, rows: list, atlas: Atlas | None, timeline: list[int] | None = None) -> bytes:
+    p = Painter(atlas or Atlas(), lang, 2 * PAD_Y + HEAD + len(rows) * ROW_H + (106 if timeline else 0))
+    p.logo(PAD_X, PAD_Y)
     for i, (icon, key, pieces, color) in enumerate(rows):
-        p.row(PAD_Y + HEAD + i * ROW_H, icon, [Seg("slab", GRAY, [_p(tx, key)])],
+        label = tx[key].strip() if key in tx else uitext.text(lang, Msg(key))
+        p.row(PAD_Y + HEAD + i * ROW_H, icon, [Seg("slab", GRAY, [("p", label)])],
               [Seg("sval", color, pieces)], icon_color=color if icon == "online" else BLUE)
+    if timeline:
+        y = PAD_Y + HEAD + len(rows) * ROW_H
+        label = uitext.text(lang, Msg("quality.timeline_last_hour"))
+        p.cv.rect(PAD_X, y, W - 2 * PAD_X, 2, LINE)
+        p.text([Seg("slab", GRAY, [("p", label)])], PAD_X, y + 51)
+        space = (W - 2 * PAD_X + 8) / len(timeline)
+        for i, score in enumerate(timeline):
+            p.bar(PAD_X + round(i * space), y + 70, round((i + 1) * space) - round(i * space) - 8,
+                  26, HISTORY_COLORS[score])
     return p.cv.png()
 
 
 def clients(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
-    return _client_rows(tx, lang, [
+    return _stats(tx, lang, [
         ("users", "pc_clients", [("a", str(d["total"]))], INK),
         ("online", "pc_online", [("a", str(d["online"]))], GREEN_TEXT),
         ("shield", "pc_clients_off", [("a", str(d["disabled"]))], GRAY),
@@ -519,7 +556,7 @@ def clients(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
 
 def month(tx: dict, lang: str, period: str, volumes: list[tuple], atlas: Atlas | None = None) -> bytes:
     total, down, up = volumes
-    return _client_rows(tx, lang, [
+    return _stats(tx, lang, [
         ("clock", "pc_period", [("a", _ascii(period))], INK),
         ("traffic", "pc_traffic", _size(tx, total), INK),
         ("traffic", "pc_download", _size(tx, down), BLUE),
@@ -539,7 +576,78 @@ def client(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     ])
     if remaining := d.get("remaining"):
         rows.append(("tag", "pc_access_left", _size(tx, remaining), RED if state == "quota" else INK))
-    return _client_rows(tx, lang, rows, atlas)
+    return _stats(tx, lang, rows, atlas)
+
+
+def exits(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
+    up, total, disabled = d["up"], d["total"], d["disabled"]
+    color = GREEN_TEXT if up == total else ORANGE if up else RED if total > disabled else GRAY
+    return _stats(tx, lang, [
+        ("exit", "tab.exits", [("a", str(total))], INK),
+        ("online", "pc_exits", [("a", str(up))], color),
+        ("shield", "pc_clients_off", [("a", str(disabled))], GRAY),
+    ], atlas)
+
+
+def exit_stats(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes | None:
+    rows = []
+    if d.get("active") is not None:
+        rows.append(("users", "pool.active_clients", [("a", str(d["active"]))], INK))
+    unit = ("p", uitext.text(lang, Msg("u.mbps")))
+    if speed := d.get("speed"):
+        rows.append(("compass", "pool.load", [("a", f"↓ {speed[0]}  ↑ {speed[1]}"), SP, unit], INK))
+    if d.get("month") is not None:
+        rows.append(("traffic", "ex.month_traffic", _size(tx, d["month"]), INK))
+    if d.get("remaining") is not None:
+        rows.append(("tag", "pool.remaining", _size(tx, d["remaining"]), RED if d.get("quota_reached") else INK))
+    if cap := d.get("cap"):
+        rows.append(("shield", "ex.exit_rate_limit", [("a", f"↓ {cap[0]}  ↑ {cap[1]}"), SP, unit], INK))
+    return _stats(tx, lang, rows, atlas) if rows else None
+
+
+def quality(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes | None:
+    probes, timeline = d["probes"], d["timeline"]
+    history = timeline if any(timeline) else None
+    if not any(pair and pair[1] for pair in probes.values()) and not history:
+        return None
+    rows = []
+    for protocol, pair in probes.items():
+        if pair and pair[1]:
+            received, sent = pair
+            color = GREEN_TEXT if received == sent else ORANGE if received else RED
+            value = [("a", f"{received}/{sent}")]
+        else:
+            sample = ("p", uitext.text(lang, Msg("quality.no_sample")))
+            value = [_p(tx, "pc_clients_off") if protocol == "UDP" and not d["udp_enabled"] else sample]
+            color = GRAY
+        rows.append(("online", protocol, value, color))
+    return _stats(tx, lang, rows, atlas, history)
+
+
+def ranking_name(name: str, rank: int) -> str:
+    """Use the same rank in the image and the button when the name needs unavailable glyphs."""
+    normalized = " ".join(name.split())
+    return normalized if normalized and NAME_CHARS.issuperset(normalized) else f"#{rank}"
+
+
+def month_clients(tx: dict, lang: str, rows: list, atlas: Atlas | None = None) -> bytes:
+    y = PAD_Y + HEAD
+    p = Painter(atlas or Atlas(), lang, y + 68 + len(rows) * ROW_H + PAD_Y)
+    p.logo(PAD_X, PAD_Y)
+    down_x, up_x = W - PAD_X - 322, W - PAD_X
+    for key, x, color in (("pc_download", down_x, BLUE), ("pc_upload", up_x, GREEN_TEXT)):
+        p.text([Seg("slab", color, [_p(tx, key)])], x, y + 46, end=True)
+    y += 68
+    for name, down, up, share in rows:
+        p.cv.rect(PAD_X, y, W - 2 * PAD_X, 2, LINE)
+        p.text(p.fit(name, (NAME_STYLE,), down_x - PAD_X - 350), PAD_X, y + 54)
+        p.text([Seg("sval", INK, _size(tx, down))], down_x, y + 54, end=True)
+        p.text([Seg("sval", INK, _size(tx, up))], up_x, y + 54, end=True)
+        width = round((W - 2 * PAD_X) * share)
+        if width:
+            p.bar(PAD_X, y + 69, width, 8, BLUE)
+        y += ROW_H
+    return p.cv.png()
 
 
 def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
@@ -547,15 +655,13 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     v4, v4_state, dns (None — выключен; state, listen, encrypt, queries, cached, upstream_error), uptime (с),
     memory (занято, всего в байтах — уже (число, ключ) у каждого), online, total, month (число, ключ)."""
     p = Painter(atlas or Atlas(), lang, STATUS_H)
-    p.logo("status", PAD_X, PAD_Y + 4)
-    # пометка «Работает» / «Сервер AmneziaWG недоступен» — у другого края шапки
+    p.logo(PAD_X, PAD_Y)
+    # Пометка под логотипом: длинное название и сообщение о сбое умещаются на узком экране.
     bg, fg, dot = PILL[bool(d["ok"])]
     label = p.run("pill", [_p(tx, "ps_ok" if d["ok"] else "ps_bad")])
     pw, ph = 28 + DOT + 14 + round(label.adv) + 28, 64
-    px = W - PAD_X - pw
-    if p.rtl:
-        px = PAD_X
-    py = PAD_Y
+    px = W - PAD_X - pw if p.rtl else PAD_X
+    py = PAD_Y + HEAD - 6
     p.cv.pill(px, py, pw, ph, bg)
     dm = p.at.get(f"dot|{DOT}")
     dx = px + 28 if not p.rtl else px + pw - 28 - DOT
@@ -614,7 +720,7 @@ def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
                 n=str(d["online"]), total=str(d["total"]))
     rows.append(("online", "ps_online", on, None))
     rows.append(("traffic", "ps_month", sval(_size(tx, d["month"])), None))
-    y = PAD_Y + HEAD
+    y = PAD_Y + STATUS_HEAD
     for icon, key, value, s in rows:
         p.row(y, icon, lab(key), value, s, icon_size=40, icon_color=GREEN if icon == "online" else BLUE)
         y += ROW_H

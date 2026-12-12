@@ -4,6 +4,13 @@
 
 <a id="en"></a>
 
+## 2.3.1
+
+- Telegram cards and the fallback image now use the same name and logo as the web panel.
+- The bot shows exit statistics and the last hour of exit checks as images. The monthly report can compare downloaded and uploaded traffic by client. Important statuses stay visible in the message, and statistics are available as text if the bot cannot show an image.
+
+[Release notes and upgrade instructions](release-notes/v2.3.1.md#en)
+
 ## 2.3.0
 
 - Group administrators can connect Telegram from **Account → Notifications** and manage their group's clients, exits and delegation in the bot. A Telegram account linked to both roles can switch between system and group menus.
@@ -68,6 +75,13 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.3.1
+
+- Карточки Telegram и запасная картинка используют название и логотип веб-панели.
+- Бот показывает статистику выходов и историю проверок за последний час картинками. В итогах месяца можно сравнить скачанный и отправленный трафик клиентов. Важные статусы видны в сообщении, а при недоступности картинки бот показывает статистику текстом.
+
+[Заметки к выпуску и инструкция по обновлению](release-notes/v2.3.1.md#ru)
 
 ## 2.3.0
 

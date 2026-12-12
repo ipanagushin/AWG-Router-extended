@@ -2,7 +2,8 @@
 
     python3 tools/tgcard_atlas.py
 
-Нужны Chrome (/usr/bin/google-chrome), Playwright для Python и шрифт Noto Sans CJK SC в системе (китайский);
+Нужны Chrome (путь можно задать через TGCARD_CHROME), Playwright для Python и Noto Sans CJK SC
+или Microsoft YaHei для китайского;
 Golos Text и Vazirmatn берутся из app/static/fonts. Chrome рисует каждое слово на холсте (персидское — справа налево,
 со связанными буквами), отсюда берётся прозрачность точек, обрезается по краю букв и пишется в атлас. Сама панель
 шрифтов не читает: у неё только маски (app/tgcard.py).
@@ -21,10 +22,10 @@ sys.path.insert(0, ROOT)
 
 from app import tgbot, tgcard  # noqa: E402
 
-CHROME = "/usr/bin/google-chrome"
+CHROME = os.environ.get("TGCARD_CHROME", "/usr/bin/google-chrome")
 FONTS = os.path.join(ROOT, "app", "static", "fonts")
 # семейство шрифтов по языку; знаки ASCII и логотип — «*» (Golos Text для всех языков)
-FAMILY = {"*": "AWGGolos", "ru": "AWGGolos", "en": "AWGGolos", "zh": "AWGGolos, 'Noto Sans CJK SC'",
+FAMILY = {"*": "AWGGolos", "ru": "AWGGolos", "en": "AWGGolos", "zh": "AWGGolos, 'Noto Sans CJK SC', 'Microsoft YaHei'",
           "fa": "AWGVazir, AWGGolos"}
 
 PAGE = """<!doctype html><html><body><canvas id="c"></canvas><script>
@@ -53,11 +54,8 @@ window.text = (t, font, size, rtl) => {
   const r = crop(cv.width, cv.height, (x, y) => d[(y * cv.width + x) * 4 + 3]);
   return {...r, x: r.x - pad, y: r.y - base, adv: adv};
 };
-window.svg = async (body, vb, w, h, rgb) => {
-  const paint = rgb ? '' : ' fill="none" stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"';
-  const src = '<svg xmlns="http://www.w3.org/2000/svg" viewBox="' + vb + '" width="' + w + '" height="' + h + '"' +
-    paint + '>' + body + '</svg>';
-  const img = new Image(); img.src = "data:image/svg+xml;base64," + btoa(src); await img.decode();
+window.svg = async (src, w, h, rgb) => {
+  const img = new Image(); img.src = "data:image/svg+xml," + encodeURIComponent(src); await img.decode();
   cv.width = w; cv.height = h;
   ctx.clearRect(0, 0, w, h);
   if (rgb) { ctx.fillStyle = "#fff"; ctx.fillRect(0, 0, w, h); }
@@ -76,6 +74,11 @@ window.fonts = async (list) => {
   return true;
 };
 </script></body></html>"""
+
+
+def icon_svg(body):
+    return ('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="none" '
+            'stroke="#fff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">' + body + '</svg>')
 
 
 def font_url(name: str, mime: str) -> str:
@@ -105,14 +108,14 @@ def main() -> int:
                 r = pg.evaluate("a => text(...a)", [text, font, size, lang == "fa"])
             elif kind == "i":
                 _, name, size = spec
-                r = pg.evaluate("a => svg(...a)", [tgcard.ICONS[name], "0 0 24 24", size, size, False])
+                r = pg.evaluate("a => svg(...a)", [icon_svg(tgcard.ICONS[name]), size, size, False])
             elif kind == "l":
-                _, _, w, h = spec
-                r = pg.evaluate("a => svg(...a)", [tgcard.LOGO_SVG, "0 0 216 88", w, h, True])
+                _, size = spec
+                r = pg.evaluate("a => svg(...a)", [tgcard.BRAND_SVG.read_text(encoding="utf-8"), size, size, True])
             else:
                 _, size = spec
-                r = pg.evaluate("a => svg(...a)", ['<circle cx="12" cy="12" r="12" fill="#fff" stroke="none"/>',
-                                                   "0 0 24 24", size, size, False])
+                dot = icon_svg('<circle cx="12" cy="12" r="12" fill="#fff" stroke="none"/>')
+                r = pg.evaluate("a => svg(...a)", [dot, size, size, False])
             data = base64.b64decode(r["a"]) if r["a"] else b""
             packed = zlib.compress(data, 9) if data else b""
             items[key] = [len(blob), len(packed), r["w"], r["h"], r["x"], r["y"], round(r["adv"], 2)]
@@ -123,6 +126,8 @@ def main() -> int:
     with open(tgcard.ATLAS + ".tmp", "wb") as f:
         f.write(tgcard.MAGIC + struct.pack(">I", len(head)) + head + bytes(blob))
     os.replace(tgcard.ATLAS + ".tmp", tgcard.ATLAS)
+    with open(tgbot.LOGO, "wb") as f:
+        f.write(tgcard.brand())
     print(f"{tgcard.ATLAS}: {len(items)} items, {os.path.getsize(tgcard.ATLAS) // 1024} KB")
     return 0
 
