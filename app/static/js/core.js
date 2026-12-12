@@ -1044,7 +1044,9 @@ function render(force = false) {
   const keepSearch = sEl ? sEl.value : null;
   // поиск печатают, пока идёт опрос: перерисовка не должна уводить курсор из поля
   const keepCaret = sEl && document.activeElement === sEl ? [sEl.selectionStart, sEl.selectionEnd] : null;
-  const html = banners() + views.get(topTab())();
+  const activeTab = topTab();
+  const view = views.get(activeTab);
+  const html = banners() + (typeof view === "function" ? view() : viewOverview());
   const main = $("#main");
   const top = main.dataset.tab === tab ? window.scrollY : null;
   if (!force && tab === "clients" && patchClients(html)) {
@@ -1059,8 +1061,8 @@ function render(force = false) {
   main.dataset.tab = tab;
   if (speedChart) $("#client-speed-chart").replaceWith(speedChart);
   watchRules($("#main"));
-  const bindTab = new Map(Object.entries(bind)).get(topTab());
-  if (bindTab) bindTab();
+  const bindTab = new Map(Object.entries(bind)).get(activeTab);
+  if (typeof bindTab === "function") bindTab();
   $$(".banner [data-goto]").forEach((b) => (b.onclick = () => goTab(b.dataset.goto)));
   $$("[data-eng]").forEach((b) => (b.onclick = () => engAction(b.dataset.eng, b)));
   const s2 = $("#client-search");
@@ -1076,7 +1078,7 @@ function render(force = false) {
       }
     }
   }
-  $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === topTab()));
+  $$("#tabs button[data-tab]").forEach((b) => b.setAttribute("aria-selected", b.dataset.tab === activeTab));
   if (top !== null && top !== window.scrollY) window.scrollTo({ top, behavior: "instant" });
 }
 

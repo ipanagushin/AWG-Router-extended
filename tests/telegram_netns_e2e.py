@@ -112,6 +112,7 @@ class TelegramNetnsTest(unittest.TestCase):
                         "-subj", f"/CN={HOST}", "-addext", f"subjectAltName=DNS:{HOST}",
                         "-out", cert, "-keyout", key], check=True, capture_output=True)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(cert, key)
         dns = socketserver.UDPServer(("1.1.1.1", 53), DNS)
         serve(self, dns)
