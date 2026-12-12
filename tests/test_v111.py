@@ -145,15 +145,25 @@ class BotTest(unittest.TestCase):
         self.run_updates(button("dl:" + pk, uid=2))
         ask = [p for m, p in self.tg.calls if m in ("sendMessage", "editMessageText")][-1]
         self.assertIn("Удалить меня", ask["text"])
-        self.assertEqual(self.inline(ask), ["dlgo:" + pk, "c:" + pk])
+        confirm, cancel = self.inline(ask)
+        self.assertTrue(confirm.startswith("dlgo:"))
+        self.assertEqual(cancel, "c:" + pk)
+        mid = self.bot._panel_msgs[-1]
         self.assertTrue(any(x["public_key"] == pk for x in panel.engine.clients))   # ещё не удалён
-        self.run_updates(button("c:" + pk, uid=3))                                # «Отмена» — снова карточка
+        self.run_updates(button(cancel, uid=3, mid=mid))
+        self.run_updates(button(confirm, uid=4, mid=mid))
+        self.assertEqual(self.tg.last("answerCallbackQuery")["text"], tgbot.tr(self.c["lang"], "stale_confirm", False))
         self.assertTrue(any(x["public_key"] == pk for x in panel.engine.clients))
 
     def test_delete(self):
         pk = self._new_client("Gone soon")
         clients.ensure_share(pk)
-        self.run_updates(button("dlgo:" + pk))
+        self.run_updates(button("dl:" + pk))
+        confirm = self.inline(self.tg.last("sendMessage"))[0]
+        mid = self.bot._panel_msgs[-1]
+        self.run_updates(button(confirm, uid=2, mid=mid + 1))
+        self.assertTrue(any(x["public_key"] == pk for x in panel.engine.clients))
+        self.run_updates(button(confirm, uid=3, mid=mid))
         self.assertFalse(any(x["public_key"] == pk for x in panel.engine.clients))
         st = panel.store.snapshot()
         self.assertNotIn(pk, st.get("limits", {}))
@@ -162,12 +172,12 @@ class BotTest(unittest.TestCase):
         self.assertIn("Gone soon", toast)
         self.assertIn("deleted", toast)
         self.assertIn("tg.act_delete", [getattr(e["msg"], "key", "") for e in panel.engine.events])
-        self.run_updates(button("dlgo:" + pk, uid=2))         # второй раз — «такого клиента больше нет»
-        self.assertIn("no longer", self.tg.last("answerCallbackQuery")["text"].lower())
+        self.run_updates(button(confirm, uid=4, mid=mid))
+        self.assertIn("expired", self.tg.last("answerCallbackQuery")["text"].lower())
 
     def test_callback_data_fits(self):
         pk = "A" * 43 + "="
-        self.assertLessEqual(len(("dlgo:" + pk).encode()), 64)
+        self.assertLessEqual(len(("g:dl:" + pk).encode()), 64)
 
 
 @unittest.skipUnless(shutil.which("openssl"), "openssl")

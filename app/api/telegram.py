@@ -2,19 +2,21 @@
 кнопками панели в браузере."""
 from __future__ import annotations
 
+import hashlib
 import logging
 import time
 from types import SimpleNamespace
 
 from .. import (checks, config, hostnet, notify,
-                selfupdate, tgbot)
+                selfupdate, tgbot, tggroups, tgschedule)
 from ..checks import bad
 from ..i18n import Msg, msg_of
 from ..panel import (app, engine, notifier, panel_access, panel_url, store, tls, updates,
                      user_errors)
 from ..store import Store
+from ..tgcontrol import GroupControl
 from ..version import VERSION
-from . import backup, clients, routing
+from . import auth, backup, clients, exits, routing
 
 log = logging.getLogger("awgr")
 # ---------------------------------------------------------------- telegram
@@ -26,18 +28,19 @@ def _tg_draft(body: dict) -> dict:
 
 @app.put("/api/telegram")
 def put_telegram(req):
-    c = _tg_draft(req.json())
-    # «Включить бот» (1.23.0) — главный выключатель: нужен токен; номер чата — для уведомлений, управления и
-    # копий (бот только для клиентов по приглашению работает и без него)
-    if c["enabled"] and not c["token"]:
-        bad("err.tg_incomplete", field="token")
-    if c["enabled"] and not c["chat_id"] and (c["control"] or c["backup"] != "off" or any(c["events"].values())):
-        bad("err.tg_incomplete", field="chat_id")
-    if c["control"] and c["chat_id"].startswith("@"):
-        # @имя можно освободить и занять другому человеку, а в публичной группе с этим именем пишут
-        # все её участники: команды (выключить клиентов, прислать копию) — только из чата с числовым ID
-        bad("err.tg_control_id", field="chat_id")
-    store.mutate(lambda st: st["settings"].__setitem__("telegram", c))
+    body = req.json()
+
+    with store.lock:
+        c = _tg_draft(body)
+        # Номер чата нужен для личных уведомлений, управления и копий. Группы привязываются отдельно.
+        if c["enabled"] and not c["token"]:
+            bad("err.tg_incomplete", field="token")
+        if c["enabled"] and not c["chat_id"] and (c["control"] or c["backup"] != "off" or any(c["events"].values())):
+            bad("err.tg_incomplete", field="chat_id")
+        if c["control"] and c["chat_id"].startswith("@"):
+            # @имя можно освободить и занять другому человеку — команды только из чата с числовым ID.
+            bad("err.tg_control_id", field="chat_id")
+        store.mutate(lambda st: st["settings"].__setitem__("telegram", c))
     bot.wake.set()             # бот сразу видит новые настройки, не дожидаясь паузы
     return {"ok": True}
 
@@ -80,6 +83,8 @@ def telegram_detect(req):
     # отдаёт их кому-то одному, а второй запрос в это время получает 409. Тогда — чат, который бот видел.
     seen = bot.last_chat if bot.last_chat and bot.last_chat.get("bot") == c["token"].split(":", 1)[0] \
         and time.time() - bot.last_chat.get("t", 0) < DETECT_SEEN else None
+    if seen and store.peek(lambda st: tggroups.known_chat(st, seen["id"], c)):
+        seen = None
     try:
         # и здесь — без чатов клиентов и нажатий кнопок: бот, который не читает сообщения (или ждёт после 409), оставляет
         # их Telegram, и последним мог оказаться клиент — ему ушли бы уведомления, управление и копии с ключами
@@ -194,4 +199,246 @@ bot_ops = SimpleNamespace(
     audit=lambda msg: engine.event("info", msg),
 )
 bot = tgbot.Bot(store, bot_ops, engine.stop_ev)
+bot.group_links = True
 notifier.client_fn = bot.remind         # напоминания клиентам в их чаты с ботом (срок, лимит)
+group_notifications = tggroups.GroupNotifications(store, engine, notifier)
+notifier.group_client_fn = group_notifications.client_event
+notifier.group_exit_quota_fn = group_notifications.exit_quota_event
+engine.telegram_groups = group_notifications
+
+
+def _group_identity(chat: str, cfg: dict):
+    def find(st):
+        current = notify.cfg_of(st)
+        if not tggroups.enabled(current) or current["token"] != cfg["token"]:
+            return None
+        for account, group in st.get("telegram_groups", {}).items():
+            if tggroups.binding(st, account, current) == chat:
+                link = group["link"]
+                return account, link["id"], link.get("lang") or current["lang"]
+        return None
+    return store.peek(find)
+
+
+def _group_bot_ops(account: str, chat: str, link_id: str, token: str):
+    def scoped(scope, fn, **params):
+        with engine.lock:
+            st = store.snapshot()
+            cfg = notify.cfg_of(st)
+            if not (cfg["control"] and cfg["token"] == token and tggroups.enabled(cfg)
+                    and tggroups.binding(st, account, cfg) == chat
+                    and st["telegram_groups"][account]["link"]["id"] == link_id):
+                bad("err.forbidden", 403)
+            auth._account_permission(st, account, scope, params)
+            return fn(st)
+
+    def client(pk, fn):
+        return scoped("client", fn, pk=pk)
+
+    def req(**body):
+        return SimpleNamespace(account=account, json=lambda: body)
+
+    def own_clients(st):
+        return [c.copy() for c in engine.clients if st.get("client_owners", {}).get(c["public_key"]) == account]
+
+    def month_clients(st, month):
+        return [(c["public_key"], tgbot.Bot._name(c), engine.traffic.month(c["public_key"], month))
+                for c in own_clients(st)]
+
+    def group_state(st):
+        return {"limits": {pk: limit for pk, limit in st.get("limits", {}).items()
+                           if st.get("client_owners", {}).get(pk) == account},
+                "upstreams": [{"id": u["id"], "name": u["name"], "num": u["num"]}
+                              for u in st["upstreams"] if account in Store.full_exit_groups(u)]}
+
+    def group_exits(st):
+        from . import state
+
+        primary = Store.group_primary_exits(st).get(account) or {}
+        return [{"id": u["id"], "name": u["name"], "own": u.get("owner") == account,
+                 "enabled": u.get("enabled", True), "primary": u["id"] == primary.get("id"),
+                 "status": state._pool_exit_status(st, u, ()),
+                 "latency": engine.health.get(u["id"], {}).get("group_latency_ms") if u.get("enabled", True) else None,
+                 "grants": len(u.get("shared_groups", ())) if u.get("owner") == account else None}
+                for u in state._quality_exits(st, account)]
+
+    def group_overview(st):
+        rows = own_clients(st)
+        return {"clients": rows, "exits": group_exits(st),
+                "bytes": sum(engine.traffic.used(row["public_key"], "total") for row in rows)}
+
+    def recent_balance(st):
+        from .state import _group_journal_row
+
+        owners = st.get("client_owners", {})
+        current_exits = {u["id"]: u for u in st["upstreams"]}
+        skip = set((st["routing"].get("balance") or {}).get("skip") or [])
+        return [row for event in engine.balance_journal.recent_for(account)
+                if (row := _group_journal_row(event, account, owners, current_exits, skip))][:8]
+
+    def exit_stats(st, uid):
+        u = Store.upstream(st, uid)
+        stats = {"quota": u.get("quota"), "month": None, "active": None, "speed": None,
+                 "cap": [u.get("rate_up"), u.get("rate_down")]}
+        if engine.acct_state == "ok":
+            stats["month"] = engine.traffic.out_used(uid)
+            stats["active"] = sum(uid in routes and st.get("client_owners", {}).get(pk) == account
+                                  for pk, routes in engine.recent_client_exits.items())
+            if u.get("enabled", True) and engine._group_exit_available(st, u, ()):
+                stats["speed"] = engine.balancer.rate(uid)
+        return stats
+
+    def exit_quality(st, uid):
+        from . import state
+
+        u = Store.upstream(st, uid)
+        quality = state._quality_row(u, account)
+        quality["timeline"] = engine.exit_availability.last_hour([uid], u["owner"], time.time())["exits"][uid]
+        return quality
+
+    def change_sharing(st, uid, body):
+        request = req(**body)
+        request.account_generation = st["panel_accounts"][account]["generation"]
+        return exits.edit_exit_sharing(request, uid)["sharing"]
+
+    def group_out(st, pk):
+        effective = engine.resolve_client(engine.default_out(st, pk), st, pk)
+        if isinstance(effective, int) and not any(u["num"] == effective and account in Store.full_exit_groups(u)
+                                                   for u in st["upstreams"]):
+            return "pool"
+        return effective
+
+    def exit_action(uid, op):
+        scope, body = ("exit", {"primary": True}) if op == "gp" else ("manage-exit", {"enabled": op == "ge"})
+        return scoped(scope, lambda _: exits.edit_upstream(req(**body), uid), uid=uid)
+
+    def probe_exit(out):
+        uid = out.removeprefix("up:")
+        scoped("manage-exit", lambda _: None, uid=uid)
+        result = engine.probe(out, exact=True)
+        if not result.get("ok"):
+            result = {"ok": False, "error": Msg("quality.transport_down")}
+        return scoped("manage-exit", lambda _: result, uid=uid)
+
+    def invite(pk):
+        return client(pk, lambda st: clients.bot_invite(next(
+            (key for key, link in st.get("shares", {}).items() if link.get("pk") == pk), "")))
+
+    return SimpleNamespace(
+        snapshot=lambda: scoped("session", group_state), clients=lambda: scoped("session", own_clients),
+        overview=lambda: scoped("session", group_overview),
+        balance_rows=lambda: scoped("session", recent_balance),
+        refresh_clients=engine.reconcile_soon,
+        month=lambda mk, lang: scoped("session", lambda st: tggroups.month_data(st, engine.traffic, account, mk, lang)),
+        month_clients=lambda mk: scoped("session", lambda st: month_clients(st, mk)),
+        client_month=lambda pk, mk, lang: client(
+            pk, lambda st: tggroups.month_data(st, engine.traffic, account, mk, lang, client=pk)),
+        exits=lambda: scoped("session", group_exits), exit_action=exit_action,
+        panel=lambda: {"url": panel_url(), "ssh": panel_access() == "ssh"}, probe=probe_exit,
+        exit_stats=lambda uid: scoped("manage-exit", lambda st: exit_stats(st, uid), uid=uid),
+        exit_quality=lambda uid: scoped("manage-exit", lambda st: exit_quality(st, uid), uid=uid),
+        exit_sharing=lambda uid: scoped("exit", lambda _: exits.get_exit_sharing(req(), uid), uid=uid),
+        set_exit_sharing=lambda uid, **body: scoped("exit", lambda st: change_sharing(st, uid, body), uid=uid),
+        add_client=lambda name: scoped("create-client", lambda _: clients.add_user(req(name=name))["public_key"]),
+        set_enabled=lambda pk, on: client(pk, lambda _: clients.edit_user(req(enabled=on), pk)),
+        apply_limits=lambda pk, exp, quota, period: client(
+            pk, lambda _: clients.apply_limits(pk, exp, quota, period, owner=account)),
+        delete_client=lambda pk: client(pk, lambda _: clients.delete_user(pk, owner=account)),
+        client_config=lambda pk: client(pk, lambda _: clients.user_config(req(), pk)),
+        client_out=lambda pk: client(pk, lambda st: group_out(st, pk)),
+        traffic_month=lambda pk: client(pk, lambda _: engine.traffic.used(pk, "month")),
+        traffic_view=lambda pk: client(pk, lambda _: engine.traffic.view(pk)),
+        used=lambda pk, period: client(pk, lambda _: engine.traffic.used(pk, period)),
+        balanced=lambda pk: client(pk, lambda st: bool(engine.policy_for(st, pk).get("group"))),
+        share=lambda pk: client(pk, lambda _: clients.create_share(req(), pk)["url"]),
+        invite=invite, audit=lambda msg: engine.event("info", msg),
+    )
+
+
+bot.group_control = GroupControl(_group_identity, _group_bot_ops)
+
+
+def _client_targets(st: dict, cfg: dict) -> dict[str, tgschedule.Target]:
+    now = time.time()
+    current_bot = tggroups.bot_id(cfg)
+    active = {c["public_key"] for c in engine.clients if c["enabled"]}
+    links = bot.client_links(st).items()
+    shares, limits = st.get("shares", {}), st.get("limits", {})
+    result = {}
+    for chat, link in links:
+        pk = link.get("pk")
+        expires = limits.get(pk, {}).get("expires")
+        if (pk in active and (not expires or expires > now) and shares.get(link.get("tok"), {}).get("pk") == pk
+                and link.get("bot", (bot._st.get("me") or {}).get("bot")) == current_bot):
+            binding = hashlib.sha256(f"{link['tok']}:{pk}".encode()).hexdigest()
+            result[chat] = tgschedule.Target(chat, link.get("lang") or "en", binding)
+    return result
+
+
+scheduler = tgschedule.Scheduler(store, engine, _client_targets)
+
+
+def _group_account(req) -> str:
+    account = auth.request_account(req)
+    if not account:
+        bad("err.forbidden", 403)
+    return account
+
+
+@app.post("/api/group/telegram/link", scope="session")
+def group_telegram_link(req):
+    account = _group_account(req)
+    cfg = store.peek(notify.cfg_of)
+    if not tggroups.enabled(cfg):
+        bad("err.tg_group_disabled", 409)
+    username = bot.link_username(cfg)
+    if not username:
+        bad("err.tg_link_unavailable", 409)
+    return {"url": tggroups.invite(store, account, req.account_generation, username, tggroups.bot_id(cfg)),
+            "expires_in": tggroups.LINK_TTL}
+
+
+@app.delete("/api/group/telegram/link", scope="session")
+def group_telegram_unlink(req):
+    tggroups.unlink(store, _group_account(req), req.account_generation)
+    return {"ok": True}
+
+
+@app.put("/api/group/telegram/events", scope="session")
+def group_telegram_events(req):
+    tggroups.set_preferences(store, _group_account(req), req.account_generation, req.json())
+    return {"ok": True}
+
+
+@app.get("/api/telegram/campaigns")
+def telegram_campaigns(req):
+    return scheduler.view()
+
+
+@app.put("/api/telegram/campaigns/timezone")
+def telegram_campaign_timezone(req):
+    scheduler.timezone(req.json().get("timezone"))
+    return {"ok": True}
+
+
+@app.post("/api/telegram/campaigns")
+def telegram_create_campaign(req):
+    return {"id": scheduler.create(req.json())}
+
+
+@app.delete("/api/telegram/campaigns/{cid}")
+def telegram_cancel_campaign(req, cid):
+    scheduler.cancel("campaigns", cid)
+    return {"ok": True}
+
+
+@app.post("/api/telegram/campaigns/{cid}/resume")
+def telegram_resume_campaign(req, cid):
+    scheduler.resume(cid)
+    return {"ok": True}
+
+
+@app.delete("/api/telegram/startup/{audience}")
+def telegram_cancel_startup(req, audience):
+    scheduler.cancel("startup", audience)
+    return {"ok": True}

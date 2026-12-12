@@ -8,7 +8,7 @@ import re
 import time
 
 from .. import (awgconf, balance, checks, config, countries, group_access, hostnet, limits, lists, notify,
-                selfupdate, totp)
+                selfupdate, tggroups, totp)
 from ..exit_availability import KEEP as AVAILABILITY_KEEP, PERIODS as AVAILABILITY_PERIODS, transport_observation
 from ..i18n import Msg
 from ..panel import (app, engine, notifier, panel_access, panel_origin, panel_url, store, tls, updates)
@@ -573,6 +573,7 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
                         active_clients=len(active_by_exit.get(uid, ())) if accounting else None)
             upstreams.append(view)
         return {"account": {"username": account, "role": "group"}, "demo": config.DRY_RUN,
+                "group_telegram": tggroups.view(st, account, telegram.bot.link_username(notify.cfg_of(st))),
                 "security": {"totp": bool(st.get("panel_accounts", {}).get(account, {}).get("totp")),
                              "session_hours": auth.SESSION_TTL // 3600},
                 "target": {"exists": t.exists} if t else None,

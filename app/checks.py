@@ -596,14 +596,29 @@ def telegram(st: dict, base: dict, body: dict, backup: bool = False) -> dict:
                          else bad("err.bad_value"), "lang")
     if "via" in body:
         with field("via"):
-            via = outbound(st, (body["via"] or "direct") if backup else body["via"])
+            raw_via = (body["via"] or "direct") if backup else body["via"]
+            via = "auto" if raw_via == "auto" else outbound(st, raw_via)
             if via == "block":
                 bad("err.bad_value")
         c["via"] = via
     ev = body.get("events")
+    group_events = body.get("group_events")
+    if "group_events" in body and not backup and not isinstance(group_events, dict):
+        bad("err.bad_value", field="group_events")
+    legacy = backup and not isinstance(group_events, dict)
+    if legacy:
+        c["events"]["clients"] = True
     if isinstance(ev, dict):
         one = (lambda k: forgive(lambda: flag(ev[k]), c["events"].get(k, True))) if backup else (lambda k: flag(ev[k]))
         c["events"] = {k: one(k) if k in ev else c["events"].get(k, k not in notify.OFF_KINDS) for k in notify.KINDS}
+    if legacy:
+        # Старую схему читает cfg_of; независимые категории сохраняются с первым изменением настроек.
+        c.pop("group_events")
+    elif isinstance(group_events, dict):
+        for key, default in c["group_events"].items():
+            if key in group_events:
+                c["group_events"][key] = (forgive(lambda: flag(group_events[key]), default)
+                                          if backup else flag(group_events[key]))
     for k in ("enabled", "control", "clients", "client_notify", "fallback"):
         if k in body:
             c[k] = soft(lambda: flag(body[k]), k)

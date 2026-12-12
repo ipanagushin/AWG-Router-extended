@@ -135,7 +135,7 @@ def cfg_state(via="up:a", enabled=True, lang="en"):
 
 def make_notifier(state):
     n = notify.Notifier.__new__(notify.Notifier)
-    n.store = mock.Mock(snapshot=lambda: state)
+    n.store = mock.Mock(snapshot=lambda: state, peek=lambda fn: fn(state))
     n.host_fn = lambda st: "h"
     n.q, n.pending, n._sent, n.last_error = queue.Queue(), collections.deque(), {}, None
     n.buttons_fn = None
@@ -292,8 +292,8 @@ class NotifyQueueTest(unittest.TestCase):
         p.start()
         self.addCleanup(p.stop)
 
-    def item(self, text, ts):
-        return (TOKEN, "42", text, "up:a", None, ts)
+    def item(self, text, ts, kind="exit"):
+        return (TOKEN, "42", text, "up:a", None, ts, kind)
 
     def test_kept_until_route_comes_back(self):
         n = make_notifier(cfg_state())
@@ -370,7 +370,7 @@ class NotifyQueueTest(unittest.TestCase):
     def test_take_keeps_order_and_limit(self):
         n = make_notifier(cfg_state())
         for i in range(notify.Notifier.MAX_PENDING + 5):
-            n.q.put((TOKEN, "42", str(i), "up:a", None, 1000.0))
+            n.q.put(self.item(str(i), 1000.0))
         n._take(0.01)
         self.assertEqual(len(n.pending), notify.Notifier.MAX_PENDING)
         self.assertEqual(n.pending[-1][2], str(notify.Notifier.MAX_PENDING + 4))   # новые сохранены
@@ -380,8 +380,24 @@ class NotifyQueueTest(unittest.TestCase):
         n = make_notifier(cfg_state())
         n.event("exit", "exit_down", name="NL")
         item = n.q.get_nowait()
-        self.assertEqual(len(item), 6)
         self.assertGreater(item[5], 0)
+        self.assertEqual(item[6], "exit")
+
+    def test_muted_personal_category_drops_waiting_messages(self):
+        state = cfg_state()
+        config = state["settings"]["telegram"]
+        config["events"]["clients"] = True
+        n = make_notifier(state)
+        n.engine_event(notify.Msg("ev.client_first", name="Bob", pk="pk"))
+        n.event("server", "target_back")
+        self.assertEqual(n.q.qsize(), 2)
+        n._take(0)
+        config["events"]["clients"] = False
+        self.assertTrue(config["group_events"]["clients"])
+        with mock.patch.object(notify, "send") as send:
+            self.assertTrue(n.flush())
+            send.assert_called_once()
+            self.assertIn(notify.render("en", "target_back", "h"), send.call_args.args[2])
 
 
 class AltRoutesTest(unittest.TestCase):

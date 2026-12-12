@@ -737,7 +737,7 @@ class BotFixesTest(unittest.TestCase):
         ops.client_config.return_value = {"name": "Мама <3", "conf": "[Interface]\\n", "filename": "m.conf"}
         b = tgbot.Bot(mock.Mock(), ops)
         with mock.patch.object(notify, "send_photo"), mock.patch.object(notify, "send_document") as sd:
-            b.send_config(tg_cfg(), "pk")
+            b.send_config(tg_cfg(), "pk", "cf")
         self.assertEqual(sd.call_args.args[4], "Мама &lt;3")
 
     def test_control_off_while_waiting(self):

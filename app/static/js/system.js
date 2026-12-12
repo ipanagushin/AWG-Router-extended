@@ -99,6 +99,7 @@ function viewSystem() {
   </div>
   ${balanceQualitySettings()}
   ${viewTelegram()}
+  ${viewTelegramCampaigns()}
   <div class="grid2 pair even">
     <section class="section">
       <div class="section-head"><h2>${esc(t("sy.conn"))}</h2></div>
@@ -223,6 +224,7 @@ bind.system = () => {
       refresh();
     };
   bindTelegram();
+  bindTelegramCampaigns();
   bindSecurity();
   bindBackup();
   $("#reapply").onclick = async () => {

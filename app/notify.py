@@ -32,6 +32,8 @@ TGREQ = os.path.join(os.path.dirname(os.path.abspath(__file__)), "tgreq.py")
 router = None
 # Другие пути к Telegram, когда выбранный не работает: alt_routes(via) → работающие выходы «up:<id>», кроме via
 alt_routes = None
+# Рабочие выходы общего пула для автоматического режима.
+pool_routes = None
 # Галочка «Если не получается — пробовать другие пути» (1.23.0) из сохранённых настроек: fallback_on() → bool.
 # Задаёт app/panel.py; нет — только выбранный путь
 fallback_on = None
@@ -40,7 +42,8 @@ LANGS = ("ru", "en", "zh", "fa")
 # категории событий, которые можно включать по отдельности
 KINDS = ("exit", "server", "system", "clients", "login", "tls", "update", "monthly")
 # «Итоги месяца» (1.24.0) — по желанию: у всех, и у тех, кто обновился, выключено
-OFF_KINDS = ("monthly",)
+OFF_KINDS = ("clients", "monthly")
+GROUP_EVENT_DEFAULTS = dict.fromkeys(("clients", "exit", "balance", "login", "server"), True) | {"monthly": False}
 MONTHS = {
     "ru": "январь февраль март апрель май июнь июль август сентябрь октябрь ноябрь декабрь".split(),
     "en": "January February March April May June July August September October November December".split(),
@@ -347,12 +350,13 @@ class NotifyError(Exception):
     неверного токена или чата повтором не лечится."""
 
     def __init__(self, text: str, msg: Msg | None = None, net: bool = False, migrate_to: str | None = None,
-                 code: int = 0):
+                 code: int = 0, retry_after: int = 0):
         super().__init__(text)
         self.code = code                # error_code ответа Telegram (409 — бота читает кто-то ещё)
         self.msg = msg
         self.net = net
         self.migrate_to = migrate_to    # группа стала супергруппой: новый номер чата (ответ Telegram)
+        self.retry_after = retry_after
 
 
 BACKUP_PERIODS = {"off": 0, "daily": 86400, "weekly": 7 * 86400}
@@ -362,6 +366,7 @@ def defaults() -> dict:
     # enabled — «Включить бот» (1.23.0): главный выключатель — уведомления, управление, клиенты и копии
     return {"enabled": False, "token": "", "chat_id": "", "lang": "en",
             "events": {k: k not in OFF_KINDS for k in KINDS},
+            "group_events": GROUP_EVENT_DEFAULTS.copy(),
             # как ходить к api.telegram.org: direct | up:<id> (через выход, если Telegram заблокирован)
             "via": "direct",
             # управление из Telegram: команды и кнопки (только из этого чата), см. tgbot.py
@@ -379,10 +384,22 @@ def defaults() -> dict:
             "backup": "off", "backup_pw": "", "backup_last": None, "backup_error": None}
 
 
+def group_event_settings(values: dict) -> dict:
+    return {key: values.get(key, default) for key, default in GROUP_EVENT_DEFAULTS.items()}
+
+
 def cfg_of(st: dict) -> dict:
     c = defaults()
-    c.update({k: v for k, v in (st.get("settings", {}).get("telegram") or {}).items() if k in c})
-    c["events"] = {**defaults()["events"], **(c.get("events") or {})}
+    saved = st.get("settings", {}).get("telegram") or {}
+    events = saved.get("events") or {}
+    group_events = saved.get("group_events")
+    if not isinstance(group_events, dict):
+        group_events = events
+        if saved:
+            c["events"]["clients"] = True  # До разделения личная категория была включена по умолчанию.
+    c["events"].update(events)
+    c["group_events"] = group_event_settings(group_events)
+    c.update({k: v for k, v in saved.items() if k in c and k not in ("events", "group_events")})
     return c
 
 
@@ -400,6 +417,116 @@ def render(lang: str, key: str, host: str = "", **params) -> str:
     # за один проход: «{date}» в имени клиента раньше заменялся датой следующего параметра
     body = re.sub(r"\{(\w+)\}", lambda m: str(params[m.group(1)]) if m.group(1) in params else m.group(0), body)
     return (f"AWG Router · {host}\n" if host else "AWG Router\n") + body
+
+
+GROUP_TEXT = {
+    "en": {
+        "linked": "Your administrator account is connected to AWG Router.",
+        "link_failed": "This administrator link is invalid. Create a new link in the panel.",
+        "first": "Your first VPN connection succeeded.",
+        "exit_available": "Exit «{name}» is available again. Available exits you manage: {count}.",
+        "exit_unavailable": "Exit «{name}» is unavailable. Available exits you manage: {count}.",
+        "exit_slow": "Exit «{name}» has high latency. Available exits you manage: {count}.",
+        "exit_lossy": "Exit «{name}» has packet loss. Available exits you manage: {count}.",
+        "balance": "Routing changes: {count}. Changes involving clients outside your group: {other}.",
+        "balance_more": "More changes: {count}. See the group journal for details.",
+        "no_route": "No exit",
+        "private_exit": "Hidden exit",
+        "failed": "failed",
+        "ready_admins": "AWG Router has started and VPN routing is ready.",
+        "ready_clients": "VPN service is available again.",
+        "monthly_empty": "No traffic data is available for this month.",
+        "monthly_other": "Other routes",
+        "monthly_now": "This month",
+        "monthly_prev": "Last month",
+    },
+    "ru": {
+        "linked": "Учётная запись администратора подключена к AWG Router.",
+        "link_failed": "Ссылка администратора недействительна. Создайте новую ссылку в панели.",
+        "first": "Ваше первое подключение к VPN прошло успешно.",
+        "exit_available": "Выход «{name}» снова доступен. Доступных выходов под вашим управлением: {count}.",
+        "exit_unavailable": "Выход «{name}» недоступен. Доступных выходов под вашим управлением: {count}.",
+        "exit_slow": "У выхода «{name}» высокая задержка. Доступных выходов под вашим управлением: {count}.",
+        "exit_lossy": "На выходе «{name}» потери пакетов. Доступных выходов под вашим управлением: {count}.",
+        "balance": "Изменения маршрутов: {count}. События с клиентами других групп: {other}.",
+        "balance_more": "Ещё событий: {count}. Подробности в журнале группы.",
+        "no_route": "Нет выхода",
+        "private_exit": "Выход скрыт",
+        "failed": "сбой применения",
+        "ready_admins": "AWG Router запущен. Маршрутизация VPN готова.",
+        "ready_clients": "VPN снова доступен.",
+        "monthly_empty": "За этот месяц нет данных о трафике.",
+        "monthly_other": "Другие маршруты",
+        "monthly_now": "Этот месяц",
+        "monthly_prev": "Прошлый месяц",
+    },
+    "zh": {
+        "linked": "您的管理员账户已连接到 AWG Router。",
+        "link_failed": "这个管理员链接已失效，请在面板中创建新链接。",
+        "first": "您的首次 VPN 连接成功。",
+        "exit_available": "出口「{name}」已恢复。您管理的可用出口数：{count}。",
+        "exit_unavailable": "出口「{name}」不可用。您管理的可用出口数：{count}。",
+        "exit_slow": "出口「{name}」延迟过高。您管理的可用出口数：{count}。",
+        "exit_lossy": "出口「{name}」发生丢包。您管理的可用出口数：{count}。",
+        "balance": "路由变更：{count}。涉及其他组客户端的变更：{other}。",
+        "balance_more": "还有 {count} 项变更，详见组日志。",
+        "no_route": "无出口",
+        "private_exit": "隐藏出口",
+        "failed": "失败",
+        "ready_admins": "AWG Router 已启动，VPN 路由已就绪。",
+        "ready_clients": "VPN 服务已恢复。",
+        "monthly_empty": "本月没有流量数据。",
+        "monthly_other": "其他路由",
+        "monthly_now": "本月",
+        "monthly_prev": "上月",
+    },
+    "fa": {
+        "linked": "حساب مدیر به AWG Router متصل شد.",
+        "link_failed": "پیوند ورود مدیر معتبر نیست. در پنل پیوند تازه‌ای بسازید.",
+        "first": "نخستین اتصال شما به VPN برقرار شد.",
+        "exit_available": "خروجی «{name}» دوباره در دسترس است. تعداد خروجی‌های در دسترس تحت مدیریت شما: {count}.",
+        "exit_unavailable": "خروجی «{name}» در دسترس نیست. تعداد خروجی‌های در دسترس تحت مدیریت شما: {count}.",
+        "exit_slow": "خروجی «{name}» تأخیر زیادی دارد. تعداد خروجی‌های در دسترس تحت مدیریت شما: {count}.",
+        "exit_lossy": "خروجی «{name}» افت بسته دارد. تعداد خروجی‌های در دسترس تحت مدیریت شما: {count}.",
+        "balance": "تغییرهای مسیر: {count}. تغییرهای مربوط به کلاینت‌های گروه‌های دیگر: {other}.",
+        "balance_more": "{count} تغییر دیگر. جزئیات در گزارش گروه است.",
+        "no_route": "بدون خروجی",
+        "private_exit": "خروجی پنهان",
+        "failed": "ناموفق",
+        "ready_admins": "AWG Router راه‌اندازی شد و مسیریابی VPN آماده است.",
+        "ready_clients": "سرویس VPN دوباره در دسترس است.",
+        "monthly_empty": "برای این ماه دادهٔ ترافیک موجود نیست.",
+        "monthly_other": "مسیرهای دیگر",
+        "monthly_now": "این ماه",
+        "monthly_prev": "ماه گذشته",
+    },
+}
+
+
+def group_text(lang: str, key: str, **params) -> str:
+    return GROUP_TEXT.get(lang, GROUP_TEXT["en"])[key].format(**params)
+
+
+def balance_text(lang: str, rows: list[dict]) -> str:
+    from . import uitext
+
+    own = [r for r in rows if r.get("client")]
+    labels = [group_text(lang, "balance", count=len(rows), other=len(rows) - len(own))]
+    displayed = 8
+    for row in own[:displayed]:
+        routes = [row.get(side + "_name") or group_text(lang, "private_exit" if row.get(side) else "no_route")
+                  for side in ("from", "to")]
+        name = str(row.get("client_name") or row["client"][:8])[:80]
+        reason = "gj.reason_" + (row.get("reason") or "route_changed")
+        if reason not in uitext.dicts()["en"]:
+            reason = "gj.reason_route_changed"
+        detail = uitext.text(lang, Msg(reason))
+        if row.get("status") == "failed":
+            detail = f"{group_text(lang, 'failed')}: {detail}"
+        labels.append(f"{name}: {str(routes[0])[:40]} → {str(routes[1])[:40]} ({detail})")
+    if len(own) > displayed:
+        labels.append(group_text(lang, "balance_more", count=len(own) - displayed))
+    return "\n".join(labels)
 
 
 # Насколько часы сервера впереди часов Telegram (по заголовку Date его ответов), в секундах.
@@ -479,6 +606,17 @@ class Paths:
         self.now: dict | None = None      # {"chosen": выбранный, "via": запасной, "since": когда перешли}
 
     def order(self, via: str, now: float | None = None) -> list[str]:
+        if via == "auto":
+            out = list(pool_routes()) if pool_routes else []
+            with self.lock:
+                cur = self.now
+                if cur and cur["chosen"] == via:
+                    if cur["via"] in out:
+                        out.remove(cur["via"])
+                        out.insert(0, cur["via"])
+                    else:
+                        self.now = None
+            return out
         if not (fallback_on and alt_routes):
             return [via]
         try:
@@ -521,12 +659,17 @@ def _post(token: str, method: str, data: bytes, ctype: str, timeout: float, via:
     order = paths.order(via)
     for v in order:
         try:
-            res = _post_once(token, method, data, ctype, timeout, v)
+            route = "auto:" + v[3:] if via == "auto" else v
+            res = _post_once(token, method, data, ctype, timeout, route)
         except NotifyError as e:
             if not e.net or e.code:
                 paths.ok(via, v)
                 raise
             first = first or e
+            if via == "auto":
+                with paths.lock:
+                    if paths.now and paths.now["chosen"] == via and paths.now["via"] == v:
+                        paths.now = None
             if v != via or len(order) > 1:
                 log.warning("telegram via %s: %s", v, e)
             continue
@@ -538,6 +681,8 @@ def _post(token: str, method: str, data: bytes, ctype: str, timeout: float, via:
 def _post_once(token: str, method: str, data: bytes, ctype: str, timeout: float, via: str) -> dict:
     url = f"{API}/bot{token}/{method}"
     route = router(via) if router and via and via != "direct" else None
+    if route is None and via and via.startswith("auto:"):
+        raise NotifyError("no tunnel to Telegram", net=True)
     try:
         if route is None:
             code, raw = _post_direct(url, data, ctype, timeout)
@@ -555,11 +700,13 @@ def _post_once(token: str, method: str, data: bytes, ctype: str, timeout: float,
         raise NotifyError(f"api.telegram.org: HTTP {code}", net=True)
     if not res.get("ok"):
         ec = res.get("error_code") or 0
-        mig = (res.get("parameters") or {}).get("migrate_to_chat_id") if isinstance(res.get("parameters"), dict) else None
+        params = res.get("parameters") if isinstance(res.get("parameters"), dict) else {}
+        mig, delay = params.get("migrate_to_chat_id"), params.get("retry_after")
         raise NotifyError(str(res.get("description") or "Telegram error")[:300],
                           net=ec == 429 or (isinstance(ec, int) and ec >= 500),
                           migrate_to=str(mig) if isinstance(mig, int) and not isinstance(mig, bool) else None,
-                          code=ec if isinstance(ec, int) else 0)
+                          code=ec if isinstance(ec, int) else 0,
+                          retry_after=delay if type(delay) is int and delay > 0 else 0)
     return res.get("result") or {}
 
 
@@ -644,9 +791,10 @@ def send_document(token: str, chat_id: str, filename: str, data: bytes, caption:
 
 
 def send_photo(token: str, chat_id: str, png: bytes, caption: str, via: str = "direct",
-               html: bool = False, markup: dict | None = None, filename: str = "qr.png") -> dict:
+               html: bool = False, markup: dict | None = None, filename: str = "qr.png",
+               *, ctype: str = "image/png") -> dict:
     return _send_file("sendPhoto", "photo", token, chat_id, filename, png, caption, via, markup, html=html,
-                      ctype="image/png")
+                      ctype=ctype)
 
 
 def edit_photo(token: str, chat_id: str, message_id, png: bytes | None, caption: str, markup: dict | None,
@@ -726,7 +874,7 @@ class Notifier:
         self.store = store
         self.host_fn = host_fn
         self.q: queue.Queue = queue.Queue(maxsize=100)
-        self.pending: collections.deque = collections.deque()    # не дошедшее: (…, markup, время события)
+        self.pending: collections.deque = collections.deque()    # не дошедшее: (…, markup, время события, категория)
         self._sent: dict[str, float] = {}
         self._state: dict[tuple, str] = {}        # (пара, выход или ресурс) → последнее отправленное состояние
         self.last_error: str | None = None
@@ -784,7 +932,7 @@ class Notifier:
                 log.exception("notify buttons")
         try:
             self.q.put_nowait((c["token"], c["chat_id"], render(c["lang"], key, host, **params),
-                               c["via"], markup, now))
+                               c["via"], markup, now, kind))
         except queue.Full:
             log.warning("notify queue is full, message dropped")
 
@@ -801,7 +949,7 @@ class Notifier:
             host = ""
         try:
             self.q.put_nowait((c["token"], c["chat_id"], (f"AWG Router · {host}\n" if host else "AWG Router\n")
-                               + build(c["lang"]), c["via"], None, time.time()))
+                               + build(c["lang"]), c["via"], None, time.time(), kind))
         except queue.Full:
             log.warning("notify queue is full, message dropped")
             return False
@@ -823,6 +971,18 @@ class Notifier:
                 fn(msg.key, msg.p["pk"])
             except Exception:  # noqa: BLE001  — уведомление владельцу важнее напоминания клиенту
                 log.exception("client reminder")
+        group_fn = getattr(self, "group_client_fn", None)
+        if group_fn and msg.p.get("pk"):
+            try:
+                group_fn(msg.key, msg.p)
+            except Exception:
+                log.exception("group client notification")
+        exit_fn = getattr(self, "group_exit_quota_fn", None)
+        if exit_fn and m and m[1] in ("exit_quota_warn", "exit_quota_notify"):
+            try:
+                exit_fn(m[1], msg.p)
+            except Exception:
+                log.exception("group exit quota notification")
 
     def target_ok(self) -> None:
         if self._target_lost:
@@ -852,13 +1012,15 @@ class Notifier:
         """Отправить накопленное по порядку. True — очередь пуста, False — путь не работает,
         остаток ждёт следующей попытки. Токен, чат и путь берутся из текущих настроек:
         так сообщение уходит и после того, как человек поправил «Отправлять через»."""
-        c = cfg_of(self.store.snapshot())
-        if not (c["enabled"] and c["token"] and c["chat_id"]):
-            self.pending.clear()
-            return True
         while self.pending:
-            item = self.pending[0]
-            text, markup, ts = item[2], item[4], (item[5] if len(item) > 5 else 0.0)
+            c = self.store.peek(cfg_of)
+            if not (c["enabled"] and c["token"] and c["chat_id"]):
+                self.pending.clear()
+                return True
+            _, _, text, _, markup, ts, kind = self.pending[0]
+            if not c["events"].get(kind):
+                self.pending.popleft()
+                continue
             t = time.time() if now is None else now
             if ts and t - ts > self.MAX_AGE:
                 self.pending.popleft()

@@ -51,13 +51,15 @@ SHOST_STYLES = ("sval", "sval42", "sval36", "sval30")
 # Постоянные слова: стиль → ключи TEXTS бота. Из шаблона («{n} из {total}») берутся куски между {…}.
 PHRASES = {
     "logo60": (), "logo52": (),
-    "lab": ("pc_server", "pc_exits", "pc_version", "pc_clients", "pc_online", "pc_traffic"),
+    "lab": ("pc_server", "pc_exits", "pc_version", "pc_clients", "pc_online", "pc_traffic", "pc_group_traffic"),
     "val": ("u_mb", "u_gb", "u_tb"),
     "of": ("pc_of", "pc_none"),
     "slab": ("pc_version", "ps_awg", "ps_engine", "ps_v4", "ps_v6", "ps_dns", "ps_uptime", "ps_ram", "ps_online",
-             "ps_month"),
+             "ps_month", "pc_clients", "pc_online", "pc_clients_off", "pc_access", "pc_access_until", "pc_traffic",
+             "pc_access_left", "pc_period", "pc_download", "pc_upload"),
     "sval": ("ps_kernel", "st_dns_plain", "ps_dns_off", "ps_dns_err", "ps_v4_wait", "ps_v4_fail", "up_dh", "up_hm",
-             "u_mb", "u_gb", "u_tb", "pc_of"),
+             "u_mb", "u_gb", "u_tb", "pc_of", "pc_access_online", "pc_access_offline", "pc_access_new",
+             "pc_access_off", "pc_access_expired", "pc_access_quota"),
     "sof": ("pc_of", "ps_v6_none"),
     "sub": ("ps_upd", "st_dns_stats", "ps_dns_upfail", "ps_dns_err_sub"),
     "pill": ("ps_ok", "ps_bad"),
@@ -466,15 +468,16 @@ def _size(tx: dict, n: tuple) -> list:
 
 
 # ---------------------------------------------------------------- картинки
-def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
+def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None, *, group: bool = False) -> bytes:
     """Главное меню. tx — тексты бота на языке lang (tgbot.TEXTS[lang]); d: host, exits (работают, всего
     включённых), version, clients, online, traffic (число, ключ единицы)."""
-    p = Painter(atlas or Atlas(), lang, MENU_H)
-    top = (MENU_H - HEAD - 6 * ROW_H) // 2          # строк меньше, чем в «Состоянии», — по середине высоты
+    rows_count = 4 if group else 6
+    height = MENU_H - (6 - rows_count) * ROW_H
+    p = Painter(atlas or Atlas(), lang, height)
+    top = (height - HEAD - rows_count * ROW_H) // 2
     p.logo("menu", PAD_X, top)
     lab = lambda key: [Seg("lab", GRAY, [_p(tx, key)])]
     y = top + HEAD
-    room = W - 2 * PAD_X - 44 - GAP - VALUE_GAP - p.width(lab("pc_server"))
     up, total = d["exits"]
     if total:
         color = GREEN_TEXT if up == total else (RED if up == 0 else ORANGE)
@@ -482,17 +485,61 @@ def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     else:
         exits = [Seg("of", GRAY, [_p(tx, "pc_none")])]
     rows = [
-        ("globe", "pc_server", p.fit(_ascii(d["host"]), HOST_STYLES, room)),
         ("exit", "pc_exits", exits),
-        ("tag", "pc_version", [Seg("val", INK, [("a", _ascii(d["version"]))])]),
         ("users", "pc_clients", [Seg("val", INK, [("a", str(d["clients"]))])]),
         ("online", "pc_online", [Seg("val", GREEN_TEXT, [("a", str(d["online"]))])]),
-        ("traffic", "pc_traffic", [Seg("val", INK, _size(tx, d["traffic"]))]),
+        ("traffic", "pc_group_traffic" if group else "pc_traffic", [Seg("val", INK, _size(tx, d["traffic"]))]),
     ]
+    if not group:
+        room = W - 2 * PAD_X - 44 - GAP - VALUE_GAP - p.width(lab("pc_server"))
+        rows.insert(0, ("globe", "pc_server", p.fit(_ascii(d["host"]), HOST_STYLES, room)))
+        rows.insert(2, ("tag", "pc_version", [Seg("val", INK, [("a", _ascii(d["version"]))])]))
     for icon, key, value in rows:
         p.row(y, icon, lab(key), value, icon_color=GREEN if icon == "online" else BLUE)
         y += ROW_H
     return p.cv.png()
+
+
+def _client_rows(tx: dict, lang: str, rows: list, atlas: Atlas | None) -> bytes:
+    p = Painter(atlas or Atlas(), lang, 2 * PAD_Y + HEAD + len(rows) * ROW_H)
+    p.logo("menu", PAD_X, PAD_Y)
+    for i, (icon, key, pieces, color) in enumerate(rows):
+        p.row(PAD_Y + HEAD + i * ROW_H, icon, [Seg("slab", GRAY, [_p(tx, key)])],
+              [Seg("sval", color, pieces)], icon_color=color if icon == "online" else BLUE)
+    return p.cv.png()
+
+
+def clients(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
+    return _client_rows(tx, lang, [
+        ("users", "pc_clients", [("a", str(d["total"]))], INK),
+        ("online", "pc_online", [("a", str(d["online"]))], GREEN_TEXT),
+        ("shield", "pc_clients_off", [("a", str(d["disabled"]))], GRAY),
+    ], atlas)
+
+
+def month(tx: dict, lang: str, period: str, volumes: list[tuple], atlas: Atlas | None = None) -> bytes:
+    total, down, up = volumes
+    return _client_rows(tx, lang, [
+        ("clock", "pc_period", [("a", _ascii(period))], INK),
+        ("traffic", "pc_traffic", _size(tx, total), INK),
+        ("traffic", "pc_download", _size(tx, down), BLUE),
+        ("traffic", "pc_upload", _size(tx, up), GREEN_TEXT),
+    ], atlas)
+
+
+def client(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
+    state = d["status"]
+    color = {"online": GREEN_TEXT, "expired": RED, "quota": RED}.get(state, GRAY)
+    rows = [("online", "pc_access", [_p(tx, "pc_access_" + state)], color)]
+    if d["expires"]:
+        rows.append(("clock", "pc_access_until", [("a", _ascii(d["expires"]))], RED if state == "expired" else INK))
+    rows.extend([
+        ("traffic", "ps_month", _size(tx, d["month"]), INK),
+        ("traffic", "pc_traffic", _size(tx, d["total"]), INK),
+    ])
+    if remaining := d.get("remaining"):
+        rows.append(("tag", "pc_access_left", _size(tx, remaining), RED if state == "quota" else INK))
+    return _client_rows(tx, lang, rows, atlas)
 
 
 def status(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:

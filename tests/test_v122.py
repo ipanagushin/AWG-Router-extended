@@ -181,7 +181,8 @@ class ClientBotTest(unittest.TestCase):
         self.bot.poll_once(self.c, timeout=0)
 
     def to(self, chat):
-        return [p for m, p in self.tg.calls if m in ("sendMessage", "editMessageText", "sendPhoto", "sendDocument")
+        return [{**p, "text": p.get("text") or p.get("caption") or ""} for m, p in self.tg.calls
+                if m in ("sendMessage", "editMessageText", "sendPhoto", "sendDocument")
                 and str(p.get("chat_id")) == chat]
 
     def test_invite_binds_chat_and_shows_card(self):
@@ -189,15 +190,15 @@ class ClientBotTest(unittest.TestCase):
         start["message"]["from"]["language_code"] = "ru"
         self.send(start)
         out = self.to("5005")
-        self.assertIn("Ваш доступ", out[-1]["text"])
+        self.assertIn("Мой VPN", out[-1]["text"])
         self.assertNotIn("bot-client", out[-1]["text"])
-        self.assertIn("Трафик", out[-1]["text"])                         # язык — как у Telegram клиента
+        self.assertIn("multipart", out[-1])
         data = [b["callback_data"] for row in out[-1]["reply_markup"]["inline_keyboard"] for b in row]
-        self.assertEqual(data, ["me:r", "me:c"])
+        self.assertEqual(data, ["me:c", "me:r"])
         self.assertEqual(self.bot._st["links"]["5005"]["pk"], self.pk)
         # обычная фраза — снова карточка; команда панели — тоже только карточка
         self.send(msg("/clients", chat="5005", uid=2))
-        self.assertIn("Your access", self.to("5005")[-1]["text"])
+        self.assertIn("My VPN", self.to("5005")[-1]["text"])
         self.assertFalse(any("👥" in p.get("text", "") for p in self.to("5005")))
 
     def test_bad_and_renewed_invitation(self):
@@ -210,6 +211,28 @@ class ClientBotTest(unittest.TestCase):
         self.send(msg("hi", chat="5008", uid=4))
         self.assertIn("no longer works", self.to("5008")[-1]["text"])
         self.assertNotIn("5008", self.bot._st["links"])
+
+    def test_owner_chat_can_also_open_the_client_card(self):
+        self.send(msg("/start " + self.tok, chat=CHAT))
+        self.assertIn("My VPN", self.to(CHAT)[-1]["text"])
+        self.assertIn("multipart", self.tg.last("sendPhoto"))
+        mid = self.tg.next_id
+        query = {"id": "client-refresh", "data": "me:r", "from": {"id": int(CHAT)},
+                 "message": {"message_id": mid, "chat": {"id": int(CHAT), "type": "private"},
+                             "photo": [{"file_id": "client-card"}]}}
+        self.send({"update_id": 2, "callback_query": query})
+        edited = self.tg.last("editMessageMedia")
+        self.assertEqual(int(edited["message_id"]), mid)
+        self.assertIn("My VPN", json.loads(edited["media"])["caption"])
+        self.assertFalse(self.bot._panel_msgs)
+
+    def test_client_picture_send_failure_keeps_text_and_buttons(self):
+        self.tg.fail["sendPhoto"] = notify.NotifyError("Bad Request: photo is invalid")
+        self.send(msg("/start " + self.tok, chat="5005"))
+        screen = self.tg.last("sendMessage")
+        self.assertIn("My VPN", screen["text"])
+        self.assertIn("Traffic", screen["text"])
+        self.assertEqual(screen["reply_markup"]["inline_keyboard"][0][0]["callback_data"], "me:c")
 
     def test_stranger_told_once_in_10_minutes(self):
         """Проверка 1.22.0 (Н8): незнакомцу (чат без приглашения) бот отвечает не чаще раза в 10 минут, как «нет
@@ -256,7 +279,7 @@ class ClientBotTest(unittest.TestCase):
         with mock.patch.object(notify, "_post", post), mock.patch.object(self.bot.wake, "wait"):
             self.bot._loop()
         self.assertIn("getUpdates", self.tg.methods())
-        self.assertIn("Your access", self.to("5011")[-1]["text"])
+        self.assertIn("My VPN", self.to("5011")[-1]["text"])
         self.assertNotIn("bot-client", self.to("5011")[-1]["text"])     # имя клиента в его чате не нужно
         self.assertNotIn("setMyCommands", self.tg.methods())             # без управления — меню панели нет
         self.assertEqual(self.bot.username(), "awgr_test_bot")
@@ -342,6 +365,79 @@ class ConflictTest(unittest.TestCase):
             self.bot._loop()
         self.assertEqual(self.bot.state, "error")
         self.assertEqual(self.bot.error.key, "err.tg_conflict")
+
+
+class RoleCommandHintsTest(unittest.TestCase):
+    def setUp(self):
+        bot_setup(self, clients=True)
+        directory = self.enterContext(tempfile.TemporaryDirectory())
+        self.bot.store = Store(os.path.join(directory, "state.json"))
+        self.bot.group_links = True
+        bot_id = self.c["token"].partition(":")[0]
+
+        def seed(st):
+            st["panel_accounts"] = {name: {"enabled": name != "off", "generation": name}
+                                    for name in ("team", "dual", "off", "different")}
+            st["telegram_groups"] = {
+                name: {"link": {"chat": chat, "bot": "99" if name == "different" else bot_id,
+                                "generation": name, "id": name, "lang": "ru"}}
+                for name, chat in (("team", "80"), ("dual", CHAT), ("off", "81"), ("different", "82"))
+            }
+        self.bot.store.mutate(seed)
+
+    def test_initial_poll_registers_safe_localized_hints_and_scoped_group_commands(self):
+        self.bot.poll_once(self.c, timeout=0)
+        menus = [p for method, p in self.tg.calls if method == "setMyCommands"]
+        private = [p for p in menus if p["scope"]["type"] == "all_private_chats"]
+        chats = {p["scope"]["chat_id"]: p for p in menus if p["scope"]["type"] == "chat"}
+        self.assertEqual({p["language_code"] for p in private}, {"", "ru", "en", "zh", "fa"})
+        for p in private:
+            self.assertEqual([cmd["command"] for cmd in p["commands"]], ["start", "id", "me"])
+        ru = next(p for p in private if p["language_code"] == "ru")
+        self.assertEqual(ru["commands"][-1]["description"], "Мой доступ к VPN")
+        self.assertEqual(set(chats), {int(CHAT), 80})
+        self.assertIn("backup", {cmd["command"] for cmd in chats[int(CHAT)]["commands"]})
+        self.assertEqual([cmd["command"] for cmd in chats[80]["commands"]],
+                         ["group", "clients", "add", "exits", "month", "panel", "help"])
+        self.assertEqual(chats[80]["commands"][0]["description"], "Моя группа")
+
+        restored = tgbot.Bot(self.bot.store, self.bot.ops)
+        restored.group_links = True
+        self.tg.calls.clear()
+        restored.poll_once(self.c, timeout=0)
+        self.assertNotIn("setMyCommands", self.tg.methods())
+
+    def test_unlink_and_disabled_client_access_refresh_only_relevant_scopes(self):
+        self.bot.poll_once(self.c, timeout=0)
+        self.tg.calls.clear()
+        self.bot.store.mutate(lambda st: st["telegram_groups"].pop("team"))
+        self.bot.poll_once(self.c | {"clients": False}, timeout=0)
+        deleted = [p for method, p in self.tg.calls if method == "deleteMyCommands"]
+        self.assertEqual(deleted, [{"scope": {"type": "chat", "chat_id": 80}}])
+        private = [p for method, p in self.tg.calls if method == "setMyCommands"]
+        self.assertEqual(len(private), 5)
+        for p in private:
+            self.assertEqual([cmd["command"] for cmd in p["commands"]], ["start", "id"])
+        self.tg.calls.clear()
+        self.bot._sync_role_commands(self.c | {"enabled": False}, running=False)
+        deleted = [p for method, p in self.tg.calls if method == "deleteMyCommands"]
+        self.assertEqual(len(deleted), 5)
+        self.assertTrue(all(p["scope"]["type"] == "all_private_chats" for p in deleted))
+
+    def test_hints_rate_limit_keeps_polling_and_retries_after_delay(self):
+        config = self.c | {"control": False}
+        self.tg.fail["setMyCommands"] = notify.NotifyError("Rate limited", net=True, code=429, retry_after=45)
+        with mock.patch.object(tgbot.time, "monotonic", return_value=100):
+            self.bot.poll_once(config, timeout=0)
+        self.assertIn("getUpdates", self.tg.methods())
+        self.tg.calls.clear()
+        with mock.patch.object(tgbot.time, "monotonic", return_value=144):
+            self.bot.poll_once(config, timeout=0)
+        self.assertNotIn("setMyCommands", self.tg.methods())
+        self.tg.fail.clear()
+        with mock.patch.object(tgbot.time, "monotonic", return_value=145):
+            self.bot.poll_once(config, timeout=0)
+        self.assertEqual(self.tg.methods().count("setMyCommands"), 5)
 
 
 class BotPhrasesTest(unittest.TestCase):
@@ -550,6 +646,30 @@ class ClientReminderTest(unittest.TestCase):
         self.assertIn("9 ГБ из 10 ГБ", out[1][1])
         markup = [p["reply_markup"] for m, p in self.tg.calls if m == "sendMessage"][0]
         self.assertEqual(markup["inline_keyboard"][0][0]["callback_data"], "me:r")
+
+    def test_group_client_receives_first_connection_only_when_group_opts_in(self):
+        state = self.bot.store.snapshot()
+        generation = "active"
+        state["client_owners"] = {self.PK: "team"}
+        state["panel_accounts"] = {"team": {"enabled": True, "generation": generation}}
+        state["telegram_groups"] = {"team": {"events": {"client_first": False}}}
+        self.bot.group_links = True
+        self.bot.store.snapshot = lambda: state
+        self.bot.store.peek = lambda read: read(state)
+        bot_id = self.tg_cfg["token"].partition(":")[0]
+        self.bot._st["links"]["7001"]["bot"] = bot_id
+        self.bot._st["links"]["7004"] = {"pk": self.PK, "tok": self.TOK, "lang": "en", "t": 4, "bot": "99"}
+        self.assertTrue(self.flush("ev.client_first"))
+        self.assertEqual(self.sent(), [])
+        state["telegram_groups"]["team"]["events"]["client_first"] = True
+        self.assertTrue(self.flush("ev.client_first"))
+        self.assertEqual(self.sent(), [("7001", "Ваше первое подключение к VPN прошло успешно.")])
+        self.tg.calls.clear()
+        self.bot.remind("ev.client_quota_warn", self.PK)
+        self.assertFalse(self.bot._remind_q.empty())
+        self.tg_cfg["group_events"]["clients"] = False
+        self.assertTrue(self.flush())
+        self.assertEqual(self.sent(), [])
 
     def test_stale_reminder_not_sent(self):
         """Пока ждали связи, клиента продлили или снова включили — устаревшее не уходит."""

@@ -19,10 +19,11 @@ import math
 import os
 import queue
 import re
+import secrets
 import threading
 import time
 
-from . import config, limits, notify, qr, tgcard, uitext
+from . import config, limits, notify, qr, tgcard, tggroups, uitext
 from .i18n import Msg
 
 log = logging.getLogger("awgr.tgbot")
@@ -50,6 +51,9 @@ def logo_sum() -> str:
 CAPTION_MAX = 1024         # длиннее подпись к фото Telegram не примет — такой экран идёт текстом
 GB = 1024 ** 3
 COMMANDS = ("status", "clients", "add", "exits", "route", "backup", "panel", "help")
+GROUP_COMMANDS = ("group", "clients", "add", "exits", "month", "panel", "help")
+PRIVATE_COMMANDS = ("start", "id")
+COMMAND_SYNC_BATCH = 8
 
 TEXTS = {
     "ru": {
@@ -64,12 +68,23 @@ TEXTS = {
         "cmd_status": "Сервер, клиенты и выходы", "cmd_clients": "Клиенты", "cmd_add": "Новый клиент",
         "cmd_exits": "Выходы", "cmd_route": "Куда пойдёт трафик до адреса",
         "cmd_backup": "Резервная копия сейчас", "cmd_help": "Что умеет бот",
+        "cmd_group": "Моя группа", "cmd_system": "Системное управление", "cmd_month": "Итоги месяца",
+        "cmd_start": "Открыть бота", "cmd_id": "Узнать номер своего чата", "cmd_me": "Мой доступ к VPN",
+        "scope_group": "👥 Моя группа · {name}", "scope_system": "🛠 Системное управление",
+        "scope_unlinked": "Привяжите Telegram в учётной записи обычного администратора. /start откроет основное меню.",
+        "chat_number": "Chat ID этого чата: <code>{chat}</code>",
         "b_status": "📊 Состояние", "b_clients": "👥 Клиенты", "b_exits": "🌐 Выходы",
         "b_route": "🧭 Маршрут", "kbd_menu": "☰ Меню",
         "kbd_off": "Управление из Telegram выключено в панели.",
         "b_add": "➕ Новый клиент", "b_backup": "💾 Копия", "b_list": "‹ Клиенты",
         "b_refresh": "🔄 Обновить", "b_on": "▶️ Включить", "b_off": "⏸ Выключить",
         "b_config": "📱 QR и файл", "b_share": "🔗 Личная ссылка", "b_days": "+30 дней",
+        "b_config_formats": "📱 Конфиг", "b_cfg_qr": "QR-код", "b_cfg_file": "Файл .conf", "b_cfg_vpn": "Строка vpn://",
+        "cfg_title": "<b>Конфиг клиента «{name}»</b>",
+        "cfg_choose": "Выберите, что отправить в этот чат.",
+        "cfg_panel_hint": "Можно открыть <a href=\"{url}\">«Клиенты» в панели</a> и выбрать вкладку «Подключение».",
+        "cfg_panel_local": "В открытой панели конфиг есть в разделе «Клиенты» на вкладке «Подключение».",
+        "cfg_no_vpn": "Строка vpn:// недоступна для выдачи в чате. Используйте файл .conf.",
         "b_gb": "+10 ГБ", "b_client": "👤 Клиент", "b_check": "🔍 Проверить «{name}»",
         "b_update": "⬆️ Обновить до {version}", "b_update_go": "✅ Да, обновить", "b_cancel": "Отмена",
         "st_default": "⭐ Основной выход: {out}",
@@ -117,12 +132,14 @@ TEXTS = {
         "up_failed": "⚠️ Обновление не удалось, работает версия {version}. Подробности — в панели, «Система».",
         "deny": "⛔ Нет доступа: бот выполняет команды только из чата, указанного в его панели.\nChat ID этого чата: <code>{chat}</code>. Если бот ваш, впишите этот номер в панели: «Система» → «Уведомления в Telegram» → Chat ID.", "deny_toast": "⛔ Нет доступа",
         "gone": "Такого клиента больше нет.", "gone_exit": "Такого выхода больше нет.",
+        "stale_confirm": "Подтверждение устарело. Откройте действие заново.",
         "fail": "⚠️ Не получилось: {error}",
         "unknown": "Не знаю такой команды. /help — что я умею.",
         "start": "🌍 VPN-сервер: <code>{host}</code>\n🌐 Выходы онлайн: {exits}\n🏷 Версия панели: {version}\n👥 Клиенты: {clients}\n🟢 Клиенты онлайн: {online}\n📶 Общий трафик: {traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN-сервер", "pc_exits": "Выходы онлайн", "pc_version": "Версия панели",
         "pc_clients": "Клиенты", "pc_online": "Клиенты онлайн", "pc_traffic": "Общий трафик",
+        "pc_group_traffic": "Трафик группы",
         "pc_of": "{n} из {total}", "pc_none": "нет", "ps_awg": "Версия AWG", "ps_engine": "Движок",
         "ps_kernel": "модуль ядра {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "определяется…",
         "ps_v4_fail": "не определён", "ps_v6_none": "на сервере нет", "ps_dns": "DNS на сервере",
@@ -131,7 +148,7 @@ TEXTS = {
         "ps_uptime": "Время работы сервера", "ps_ram": "RAM", "ps_online": "Клиентов онлайн",
         "ps_month": "Трафик за месяц", "ps_ok": "Работает", "ps_bad": "Сервер AmneziaWG недоступен",
         "ps_upd": "доступна {version}",
-        "b_menu": "‹ Меню", "bk_done": "💾 Копия отправлена (файл выше).", "cfg_done": "📱 Конфиг отправлен (QR и файл выше).",
+        "b_menu": "‹ Меню", "bk_done": "💾 Копия отправлена (файл выше).", "cfg_done": "Выбранный формат отправлен выше.",
         "cmd_panel": "Ссылка на панель", "b_panel": "🖥 Панель", "b_open": "🖥 Открыть панель",
         "pn_text": "🖥 <b>Панель AWG Router</b>\n{url}",
         "pn_ssh": "🖥 Панель открывается только через SSH-туннель. Запустите на своём компьютере\n"
@@ -165,7 +182,15 @@ TEXTS = {
         "me_need_link": "🤖 Это бот VPN-сервера. Чтобы смотреть здесь свой доступ (состояние, трафик, срок и конфиг), откройте приглашение, которое вам прислали.\n\nНомер этого чата: <code>{chat}</code> — он нужен только владельцу сервера.",
         "me_bad_link": "Приглашение не подошло: оно устарело или скопировано не целиком. Попросите новое у того, кто выдал вам доступ.",
         "me_gone": "🚫 Это приглашение больше не действует: доступ удалили или выдали новое приглашение. Попросите новое у того, кто выдал вам доступ.",
-        "cd_title": "🔐 <b>Ваш доступ</b>", "cfg_caption_me": "📲 Отсканируйте QR в AmneziaWG или AmneziaVPN или импортируйте файл.", "cfg_file_me": "📄 Файл конфига для приложения",
+        "cd_title": "🔐 <b>Мой VPN</b>", "cd_remaining": "Осталось {size}",
+        "pc_clients_off": "Выключены", "pc_access": "Доступ к VPN", "pc_access_until": "Действует до",
+        "pc_access_left": "Остаток лимита", "pc_access_online": "В сети", "pc_access_offline": "Не в сети",
+        "pc_access_new": "Без подключений", "pc_access_off": "Выключен", "pc_access_expired": "Срок истёк",
+        "pc_access_quota": "Лимит исчерпан",
+        "pc_period": "Период", "pc_download": "Скачано", "pc_upload": "Отправлено",
+        "month_by_client": "👥 По клиентам", "month_back": "‹ Итоги месяца",
+        "month_clients_empty": "В группе пока нет клиентов.",
+        "cfg_caption_me": "📲 Отсканируйте QR в AmneziaWG или AmneziaVPN или импортируйте файл.", "cfg_file_me": "📄 Файл конфига для приложения",
         "me_hint": "🔄 «Обновить» — свежие данные\n📱 «QR и файл» — конфиг для приложения",
         "me_cfg_wait": "Конфиг только что отправлен — подождите полминуты",
         "share_bot": "🤖 Приглашение в бота (там клиент сам смотрит свой доступ):\n{url}",
@@ -188,12 +213,23 @@ TEXTS = {
         "cmd_status": "Server, clients and exits", "cmd_clients": "Clients", "cmd_add": "New client",
         "cmd_exits": "Exits", "cmd_route": "Where traffic to an address goes",
         "cmd_backup": "Backup now", "cmd_help": "What the bot can do",
+        "cmd_group": "My group", "cmd_system": "System administration", "cmd_month": "Monthly totals",
+        "cmd_start": "Open the bot", "cmd_id": "Show my chat ID", "cmd_me": "My VPN access",
+        "scope_group": "👥 My group · {name}", "scope_system": "🛠 System administration",
+        "scope_unlinked": "Link Telegram in your group administrator account. Use /start to open the main menu.",
+        "chat_number": "Chat ID for this chat: <code>{chat}</code>",
         "b_status": "📊 Status", "b_clients": "👥 Clients", "b_exits": "🌐 Exits",
         "b_route": "🧭 Route", "kbd_menu": "☰ Menu",
         "kbd_off": "Control from Telegram is turned off in the panel.",
         "b_add": "➕ New client", "b_backup": "💾 Backup", "b_list": "‹ Clients",
         "b_refresh": "🔄 Refresh", "b_on": "▶️ Turn on", "b_off": "⏸ Turn off",
         "b_config": "📱 QR and file", "b_share": "🔗 Personal link", "b_days": "+30 days",
+        "b_config_formats": "📱 Config", "b_cfg_qr": "QR code", "b_cfg_file": ".conf file", "b_cfg_vpn": "vpn:// link",
+        "cfg_title": "<b>Config for “{name}”</b>",
+        "cfg_choose": "Choose what to send to this chat.",
+        "cfg_panel_hint": "You can also open <a href=\"{url}\">Clients in the panel</a> and select the Connect tab.",
+        "cfg_panel_local": "If the panel is open, find the config under Clients → Connect.",
+        "cfg_no_vpn": "The vpn:// link is unavailable in this chat. Use the .conf file.",
         "b_gb": "+10 GB", "b_client": "👤 Client", "b_check": "🔍 Check “{name}”",
         "b_update": "⬆️ Update to {version}", "b_update_go": "✅ Yes, update", "b_cancel": "Cancel",
         "st_default": "⭐ Default exit: {out}",
@@ -241,12 +277,14 @@ TEXTS = {
         "up_failed": "⚠️ The update failed; version {version} keeps running. Details are in the panel, System.",
         "deny": "⛔ No access: the bot runs commands only from the chat set in its panel.\nThis chat's Chat ID: <code>{chat}</code>. If the bot is yours, put this number in the panel: System → Telegram notifications → Chat ID.", "deny_toast": "⛔ No access",
         "gone": "This client no longer exists.", "gone_exit": "This exit no longer exists.",
+        "stale_confirm": "This confirmation has expired. Open the action again.",
         "fail": "⚠️ That didn't work: {error}",
         "unknown": "I don't know this command. /help — what I can do.",
         "start": "🌍 VPN server: <code>{host}</code>\n🌐 Exits online: {exits}\n🏷 Panel version: {version}\n👥 Clients: {clients}\n🟢 Clients online: {online}\n📶 Total traffic: {traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN server", "pc_exits": "Exits online", "pc_version": "Panel version",
         "pc_clients": "Clients", "pc_online": "Clients online", "pc_traffic": "Total traffic",
+        "pc_group_traffic": "Group traffic",
         "pc_of": "{n} of {total}", "pc_none": "none", "ps_awg": "AWG version", "ps_engine": "Engine",
         "ps_kernel": "kernel module {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "detecting…",
         "ps_v4_fail": "not detected", "ps_v6_none": "none on the server", "ps_dns": "DNS on the server",
@@ -254,7 +292,7 @@ TEXTS = {
         "ps_dns_upfail": "DNS servers don't answer", "ps_uptime": "Server uptime", "ps_ram": "RAM",
         "ps_online": "Clients online", "ps_month": "Traffic this month", "ps_ok": "Running",
         "ps_bad": "AmneziaWG server unavailable", "ps_upd": "{version} available",
-        "b_menu": "‹ Menu", "bk_done": "💾 Backup sent (the file is above).", "cfg_done": "📱 Config sent (QR and file above).",
+        "b_menu": "‹ Menu", "bk_done": "💾 Backup sent (the file is above).", "cfg_done": "The selected format is above.",
         "cmd_panel": "Link to the panel", "b_panel": "🖥 Panel", "b_open": "🖥 Open the panel",
         "pn_text": "🖥 <b>AWG Router panel</b>\n{url}",
         "pn_ssh": "🖥 The panel opens only through an SSH tunnel. Run on your computer\n"
@@ -288,7 +326,15 @@ TEXTS = {
         "me_need_link": "🤖 This is a VPN server's bot. To see your access here (status, traffic, expiry and config), open the invitation you were sent.\n\nThis chat's number: <code>{chat}</code> — only the server's owner needs it.",
         "me_bad_link": "This invitation didn't work: it is outdated or wasn't copied whole. Ask the person who gave you access for a new one.",
         "me_gone": "🚫 This invitation no longer works: the access was removed or a new invitation was issued. Ask the person who gave you access for a new one.",
-        "cd_title": "🔐 <b>Your access</b>", "cfg_caption_me": "📲 Scan the QR code in AmneziaWG or AmneziaVPN, or import the file.", "cfg_file_me": "📄 Config file for the app",
+        "cd_title": "🔐 <b>My VPN</b>", "cd_remaining": "{size} remaining",
+        "pc_clients_off": "Disabled", "pc_access": "VPN access", "pc_access_until": "Valid until",
+        "pc_access_left": "Quota remaining", "pc_access_online": "Online", "pc_access_offline": "Offline",
+        "pc_access_new": "Never connected", "pc_access_off": "Disabled", "pc_access_expired": "Expired",
+        "pc_access_quota": "Quota used up",
+        "pc_period": "Period", "pc_download": "Downloaded", "pc_upload": "Uploaded",
+        "month_by_client": "👥 By client", "month_back": "‹ Monthly totals",
+        "month_clients_empty": "There are no clients in this group yet.",
+        "cfg_caption_me": "📲 Scan the QR code in AmneziaWG or AmneziaVPN, or import the file.", "cfg_file_me": "📄 Config file for the app",
         "me_hint": "🔄 “Refresh” — fresh data\n📱 “QR and file” — the config for the app",
         "me_cfg_wait": "The config was just sent — wait half a minute",
         "share_bot": "🤖 Invitation to the bot (the client checks their own access there):\n{url}",
@@ -311,12 +357,23 @@ TEXTS = {
         "cmd_status": "服务器、客户端和出口", "cmd_clients": "客户端", "cmd_add": "新建客户端",
         "cmd_exits": "出口", "cmd_route": "访问某地址的流量走哪里",
         "cmd_backup": "立即备份", "cmd_help": "机器人能做什么",
+        "cmd_group": "我的组", "cmd_system": "系统管理", "cmd_month": "月度统计",
+        "cmd_start": "打开机器人", "cmd_id": "查看我的聊天 ID", "cmd_me": "我的 VPN 访问权限",
+        "scope_group": "👥 我的组 · {name}", "scope_system": "🛠 系统管理",
+        "scope_unlinked": "请在组管理员账户中关联 Telegram。使用 /start 打开主菜单。",
+        "chat_number": "此聊天的 Chat ID：<code>{chat}</code>",
         "b_status": "📊 状态", "b_clients": "👥 客户端", "b_exits": "🌐 出口",
         "b_route": "🧭 路由", "kbd_menu": "☰ 菜单",
         "kbd_off": "已在面板中关闭通过 Telegram 控制。",
         "b_add": "➕ 新建客户端", "b_backup": "💾 备份", "b_list": "‹ 客户端",
         "b_refresh": "🔄 刷新", "b_on": "▶️ 启用", "b_off": "⏸ 停用",
         "b_config": "📱 二维码和文件", "b_share": "🔗 个人链接", "b_days": "+30 天",
+        "b_config_formats": "📱 配置", "b_cfg_qr": "二维码", "b_cfg_file": ".conf 文件", "b_cfg_vpn": "vpn:// 链接",
+        "cfg_title": "<b>「{name}」的配置</b>",
+        "cfg_choose": "请选择要发送到此聊天的格式。",
+        "cfg_panel_hint": "也可以打开<a href=\"{url}\">面板中的客户端</a>，然后选择「连接」。",
+        "cfg_panel_local": "如果已打开面板，可在「客户端」的「连接」标签页中查看配置。",
+        "cfg_no_vpn": "此聊天无法发送 vpn:// 链接。请使用 .conf 文件。",
         "b_gb": "+10 GB", "b_client": "👤 客户端", "b_check": "🔍 检查“{name}”",
         "b_update": "⬆️ 更新到 {version}", "b_update_go": "✅ 是的，更新", "b_cancel": "取消",
         "st_default": "⭐ 默认出口：{out}",
@@ -362,18 +419,20 @@ TEXTS = {
         "up_failed": "⚠️ 更新失败，仍在运行 {version} 版本。详情见面板的“系统”。",
         "deny": "⛔ 无权访问：机器人只执行其面板中所设置聊天的命令。\n此聊天的 Chat ID：<code>{chat}</code>。如果这是你的机器人，请在面板中填写该号码：系统 → Telegram 通知 → Chat ID。", "deny_toast": "⛔ 无权访问",
         "gone": "该客户端已不存在。", "gone_exit": "该出口已不存在。",
+        "stale_confirm": "此确认已过期。请重新打开该操作。",
         "fail": "⚠️ 操作失败：{error}",
         "unknown": "不认识这个命令。/help — 我能做什么。",
         "start": "🌍 VPN 服务器：<code>{host}</code>\n🌐 在线出口：{exits}\n🏷 面板版本：{version}\n👥 客户端：{clients}\n🟢 在线客户端：{online}\n📶 总流量：{traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "VPN 服务器", "pc_exits": "在线出口", "pc_version": "面板版本", "pc_clients": "客户端", "pc_online": "在线客户端",
         "pc_traffic": "总流量", "pc_of": "{n} / {total}", "pc_none": "无", "ps_awg": "AWG 版本", "ps_engine": "引擎",
+        "pc_group_traffic": "本组流量",
         "ps_kernel": "内核模块 {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "正在检测…", "ps_v4_fail": "未检测到",
         "ps_v6_none": "服务器上没有", "ps_dns": "服务器上的 DNS", "ps_dns_off": "已关闭", "ps_dns_err": "未运行",
         "ps_dns_err_sub": "详情见面板的「服务器」选项卡", "ps_dns_upfail": "DNS 服务器无响应", "ps_uptime": "服务器运行时间", "ps_ram": "内存",
         "ps_online": "在线客户端", "ps_month": "本月流量", "ps_ok": "运行中", "ps_bad": "AmneziaWG 服务器不可用",
         "ps_upd": "可更新至 {version}",
-        "b_menu": "‹ 菜单", "bk_done": "💾 备份已发送（文件在上方）。", "cfg_done": "📱 配置已发送（二维码和文件在上方）。",
+        "b_menu": "‹ 菜单", "bk_done": "💾 备份已发送（文件在上方）。", "cfg_done": "所选格式已发送到上方。",
         "cmd_panel": "面板链接", "b_panel": "🖥 面板", "b_open": "🖥 打开面板",
         "pn_text": "🖥 <b>AWG Router 面板</b>\n{url}",
         "pn_ssh": "🖥 面板只能通过 SSH 隧道打开。请在您的电脑上运行\n"
@@ -406,7 +465,15 @@ TEXTS = {
         "me_need_link": "🤖 这是 VPN 服务器的机器人。要在这里查看你的访问（状态、流量、到期时间和配置），请打开发给你的邀请。\n\n本聊天的编号：<code>{chat}</code> —— 只有服务器所有者需要它。",
         "me_bad_link": "邀请无效：它已过期或没有完整复制。请向给你访问权限的人索取新的邀请。",
         "me_gone": "🚫 此邀请已失效：访问已被删除或已发出新的邀请。请向给你访问权限的人索取新的邀请。",
-        "cd_title": "🔐 <b>你的访问</b>", "cfg_caption_me": "📲 在 AmneziaWG 或 AmneziaVPN 中扫描二维码，或导入文件。", "cfg_file_me": "📄 应用的配置文件",
+        "cd_title": "🔐 <b>我的 VPN</b>", "cd_remaining": "剩余 {size}",
+        "pc_clients_off": "已停用", "pc_access": "VPN 访问", "pc_access_until": "有效期至",
+        "pc_access_left": "剩余额度", "pc_access_online": "在线", "pc_access_offline": "离线",
+        "pc_access_new": "从未连接", "pc_access_off": "已停用", "pc_access_expired": "已过期",
+        "pc_access_quota": "额度已用完",
+        "pc_period": "统计周期", "pc_download": "下载", "pc_upload": "上传",
+        "month_by_client": "👥 按客户端", "month_back": "‹ 月度统计",
+        "month_clients_empty": "此组还没有客户端。",
+        "cfg_caption_me": "📲 在 AmneziaWG 或 AmneziaVPN 中扫描二维码，或导入文件。", "cfg_file_me": "📄 应用的配置文件",
         "me_hint": "🔄「刷新」——最新数据\n📱「二维码和文件」——应用的配置",
         "me_cfg_wait": "配置刚刚发送过——请等半分钟",
         "share_bot": "🤖 机器人邀请（客户端可在其中查看自己的访问）：\n{url}",
@@ -429,12 +496,23 @@ TEXTS = {
         "cmd_status": "سرور، کلاینت‌ها و خروجی‌ها", "cmd_clients": "کلاینت‌ها", "cmd_add": "کلاینت تازه",
         "cmd_exits": "خروجی‌ها", "cmd_route": "ترافیک به یک نشانی از کجا می‌رود",
         "cmd_backup": "پشتیبان‌گیری همین حالا", "cmd_help": "ربات چه کارهایی می‌کند",
+        "cmd_group": "گروه من", "cmd_system": "مدیریت سامانه", "cmd_month": "گزارش ماهانه",
+        "cmd_start": "باز کردن ربات", "cmd_id": "نمایش شناسهٔ گفت‌وگو", "cmd_me": "دسترسی VPN من",
+        "scope_group": "👥 گروه من · {name}", "scope_system": "🛠 مدیریت سامانه",
+        "scope_unlinked": "تلگرام را در حساب مدیر گروه پیوند دهید. برای باز کردن منوی اصلی /start را بزنید.",
+        "chat_number": "شناسهٔ این گفت‌وگو: <code>{chat}</code>",
         "b_status": "📊 وضعیت", "b_clients": "👥 کلاینت‌ها", "b_exits": "🌐 خروجی‌ها",
         "b_route": "🧭 مسیر", "kbd_menu": "☰ منو",
         "kbd_off": "کنترل از تلگرام در پنل خاموش شد.",
         "b_add": "➕ کلاینت تازه", "b_backup": "💾 پشتیبان", "b_list": "کلاینت‌ها ›",
         "b_refresh": "🔄 تازه‌سازی", "b_on": "▶️ فعال کردن", "b_off": "⏸ غیرفعال کردن",
         "b_config": "📱 QR و فایل", "b_share": "🔗 پیوند شخصی", "b_days": "+۳۰ روز",
+        "b_config_formats": "📱 پیکربندی", "b_cfg_qr": "کد QR", "b_cfg_file": "فایل .conf", "b_cfg_vpn": "پیوند vpn://",
+        "cfg_title": "<b>پیکربندی «{name}»</b>",
+        "cfg_choose": "قالبی را برای ارسال به این گفت‌وگو انتخاب کنید.",
+        "cfg_panel_hint": "می‌توانید <a href=\"{url}\">کلاینت‌ها در پنل</a> را باز کنید و زبانهٔ اتصال را انتخاب کنید.",
+        "cfg_panel_local": "اگر پنل باز است، پیکربندی را در بخش کلاینت‌ها و زبانهٔ اتصال پیدا کنید.",
+        "cfg_no_vpn": "پیوند vpn:// در این گفت‌وگو در دسترس نیست. از فایل .conf استفاده کنید.",
         "b_gb": "+۱۰ گیگابایت", "b_client": "👤 کلاینت", "b_check": "🔍 بررسی «{name}»",
         "b_update": "⬆️ به‌روزرسانی به {version}", "b_update_go": "✅ بله، به‌روزرسانی کن", "b_cancel": "لغو",
         "st_default": "⭐ خروجی اصلی: {out}",
@@ -482,12 +560,14 @@ TEXTS = {
         "up_failed": "⚠️ به‌روزرسانی انجام نشد؛ نسخهٔ {version} همچنان کار می‌کند. جزئیات در پنل، بخش سیستم.",
         "deny": "⛔ دسترسی ندارید: ربات فقط از چتی که در پنلش تعیین شده فرمان می‌برد.\nChat ID این چت: <code>{chat}</code>. اگر ربات مال شماست، این عدد را در پنل وارد کنید: سیستم ← اعلان‌های تلگرام ← Chat ID.", "deny_toast": "⛔ دسترسی ندارید",
         "gone": "این کلاینت دیگر وجود ندارد.", "gone_exit": "این خروجی دیگر وجود ندارد.",
+        "stale_confirm": "این تأیید منقضی شده است. عملیات را دوباره باز کنید.",
         "fail": "⚠️ انجام نشد: {error}",
         "unknown": "این دستور را نمی‌شناسم. ‎/help — کارهایی که می‌کنم.",
         "start": "🌍 سرور VPN: <code>{host}</code>\n🌐 خروجی‌های آنلاین: {exits}\n🏷 نسخهٔ پنل: {version}\n👥 کلاینت‌ها: {clients}\n🟢 کلاینت‌های آنلاین: {online}\n📶 ترافیک کل: {traffic}",
         # картинки меню и «Состояния» (1.24.0, app/tgcard.py): после правки — python3 tools/tgcard_atlas.py
         "pc_server": "سرور VPN", "pc_exits": "خروجی‌های آنلاین", "pc_version": "نسخهٔ پنل",
         "pc_clients": "کلاینت‌ها", "pc_online": "کلاینت‌های آنلاین", "pc_traffic": "ترافیک کل",
+        "pc_group_traffic": "ترافیک گروه",
         "pc_of": "{n} از {total}", "pc_none": "ندارد", "ps_awg": "نسخهٔ AWG", "ps_engine": "موتور",
         "ps_kernel": "ماژول هسته {version}", "ps_v4": "IPv4", "ps_v6": "IPv6", "ps_v4_wait": "در حال تشخیص…",
         "ps_v4_fail": "تشخیص داده نشد", "ps_v6_none": "روی سرور نیست", "ps_dns": "DNS روی سرور",
@@ -495,7 +575,7 @@ TEXTS = {
         "ps_dns_upfail": "سرورهای DNS پاسخ نمی‌دهند", "ps_uptime": "مدت کارکرد سرور", "ps_ram": "RAM",
         "ps_online": "کلاینت‌های آنلاین", "ps_month": "ترافیک این ماه", "ps_ok": "در حال کار",
         "ps_bad": "سرور AmneziaWG در دسترس نیست", "ps_upd": "نسخهٔ {version} موجود است",
-        "b_menu": "منو ›", "bk_done": "💾 پشتیبان فرستاده شد (فایل بالاتر است).", "cfg_done": "📱 پیکربندی فرستاده شد (QR و فایل بالاتر است).",
+        "b_menu": "منو ›", "bk_done": "💾 پشتیبان فرستاده شد (فایل بالاتر است).", "cfg_done": "قالب انتخاب‌شده بالاتر است.",
         "cmd_panel": "پیوند پنل", "b_panel": "🖥 پنل", "b_open": "🖥 باز کردن پنل",
         "pn_text": "🖥 <b>پنل AWG Router</b>\n{url}",
         "pn_ssh": "🖥 پنل فقط از طریق تونل SSH باز می‌شود. روی رایانهٔ خود اجرا کنید\n"
@@ -529,7 +609,15 @@ TEXTS = {
         "me_need_link": "🤖 این ربات متعلق به یک سرور VPN است. برای دیدن دسترسی خود در اینجا (وضعیت، ترافیک، مهلت و پیکربندی) دعوتی را که برایتان فرستاده‌اند باز کنید.\n\nشمارهٔ این چت: <code>{chat}</code> — فقط مالک سرور به آن نیاز دارد.",
         "me_bad_link": "این دعوت کار نکرد: قدیمی است یا کامل کپی نشده. از کسی که به شما دسترسی داده دعوت تازه بخواهید.",
         "me_gone": "🚫 این دعوت دیگر معتبر نیست: دسترسی حذف شده یا دعوت تازه‌ای صادر شده است. از کسی که به شما دسترسی داده دعوت تازه بخواهید.",
-        "cd_title": "🔐 <b>دسترسی شما</b>", "cfg_caption_me": "📲 QR را در AmneziaWG یا AmneziaVPN اسکن کنید یا فایل را وارد کنید.", "cfg_file_me": "📄 فایل پیکربندی برای برنامه",
+        "cd_title": "🔐 <b>VPN من</b>", "cd_remaining": "{size} باقی مانده",
+        "pc_clients_off": "غیرفعال", "pc_access": "دسترسی VPN", "pc_access_until": "معتبر تا",
+        "pc_access_left": "سهمیهٔ باقی‌مانده", "pc_access_online": "آنلاین", "pc_access_offline": "آفلاین",
+        "pc_access_new": "بدون اتصال", "pc_access_off": "غیرفعال", "pc_access_expired": "منقضی شده",
+        "pc_access_quota": "سهمیه تمام شده",
+        "pc_period": "دوره", "pc_download": "دریافت‌شده", "pc_upload": "ارسال‌شده",
+        "month_by_client": "👥 به تفکیک کلاینت", "month_back": "جمع‌بندی ماهانه ›",
+        "month_clients_empty": "هنوز کلاینتی در این گروه نیست.",
+        "cfg_caption_me": "📲 QR را در AmneziaWG یا AmneziaVPN اسکن کنید یا فایل را وارد کنید.", "cfg_file_me": "📄 فایل پیکربندی برای برنامه",
         "me_hint": "🔄 «تازه‌سازی» — داده‌های تازه\n📱 «QR و فایل» — پیکربندی برای برنامه",
         "me_cfg_wait": "پیکربندی همین الان فرستاده شد — نیم دقیقه صبر کنید",
         "share_bot": "🤖 دعوت به ربات (کلاینت دسترسی خود را آنجا می‌بیند):\n{url}",
@@ -578,6 +666,21 @@ def fmt_size(n: int | float, lang: str) -> str:
     return f"{s} {tr(lang, u)}"
 
 
+def _client_status(enabled, handshake, limits, now):
+    if not enabled:
+        reason = limits.get("auto_off") or ""
+        return "expired" if reason == "exp" else "quota" if reason.startswith("quota:") else "off"
+    if not handshake:
+        return "new"
+    return "online" if now - handshake < ONLINE else "offline"
+
+
+def _client_status_text(lang, state, handshake, now):
+    key = {"online": "cd_online", "offline": "cd_seen", "new": "cd_never", "off": "cd_off",
+           "expired": "cd_off_exp", "quota": "cd_off_quota"}[state]
+    return (tr(lang, key, ago=fmt_ago(now - handshake, lang)) if state == "offline" else tr(lang, key))
+
+
 def fmt_ago(sec: float, lang: str) -> str:
     sec = max(0, sec)
     if sec < 3600:
@@ -607,8 +710,8 @@ MENU = (("b_status", "status"), ("b_clients", "clients"), ("b_exits", "exits"), 
         ("b_panel", "panel"), ("b_backup", "backup"))
 OLD_MENU = (("kbd_menu", "menu"), ("b_route", "route"))
 DENY_EVERY = 600          # «нет доступа» в один и тот же чужой чат — не чаще раза в 10 минут
-# клиенты по приглашению (1.22.0): чат → {pk, tok, lang, t} в tgbot.json (не в state.json и не в копиях: чат
-# подключён к этому боту, а не к панели). Ключ сверяется со «shares» на каждое сообщение.
+# Привязка клиента хранится с ID бота. Старые привязки читаются из tgbot.json.
+# Ключ сверяется со «shares» на каждое сообщение.
 LINKS_MAX = 5000
 CLIENT_EVERY = 1.0        # запросов клиента — не чаще раза в секунду на чат
 CFG_EVERY = 30            # конфиг в чат клиента — не чаще раза в 30 с
@@ -617,6 +720,8 @@ CLIENT_LANGS = ("ru", "zh", "fa")   # язык Telegram клиента → яз�
 # и уведомления владельцу о клиенте (limits.py ставит их один раз на срок или лимит), кроме «подключился впервые».
 REMIND = {"ev.client_expiring": "rm_expiring", "ev.client_quota_warn": "rm_quota_warn",
           "ev.client_expired": "rm_expired", "ev.client_quota": "rm_quota", "ev.client_quota_reset": "rm_quota_reset"}
+REMIND["ev.client_first"] = "rm_first"
+REMIND_EVENTS = {value: key.removeprefix("ev.") for key, value in REMIND.items()}
 REMIND_MAX = 1000                     # напоминаний в очереди (больше — старые выбрасываются)
 REMIND_AGE = 86400                    # не дошедшее за сутки — уже не новость
 REMIND_PAUSES = (30, 60, 120, 300)    # повтор, когда Telegram недоступен
@@ -693,14 +798,18 @@ class Bot:
     def __init__(self, store, ops, stop_ev: threading.Event | None = None):
         self.store = store
         self.ops = ops
+        self.group_links = False
+        self.group_control = None
         self.stop_ev = stop_ev or threading.Event()
         self.wake = threading.Event()
         self.state = "off"                     # off | ok | error
         self.error = None                      # str | Msg — последняя ошибка опроса
         self.last_cmd: float | None = None
         self._ask: dict | None = None          # ждём ответа: {"kind": add|route, "msg": id, "t": …}
+        self._delete_pending: tuple | None = None
         self._denied: dict[str, float] = {}       # чужой чат → когда ответили «нет доступа»
-        self._webhook_dropped = False
+        self._webhook_dropped: str | None = None
+        self._command_retry = ("", 0.0)
         self.last_chat: dict | None = None        # последний чат, написавший боту ({id, title, bot, t})
         self._client_t: dict[str, float] = {}     # чат клиента → время последнего ответа (CLIENT_EVERY)
         self._cfg_t: dict[str, float] = {}        # чат клиента → когда отправили конфиг (CFG_EVERY)
@@ -728,19 +837,38 @@ class Bot:
         except OSError as e:
             log.warning("tgbot state: %s", e)
 
+    def client_links(self, st=None) -> dict:
+        if getattr(self, "group_links", False):
+            saved = (st.get("telegram_client_links") if st is not None
+                     else self.store.peek(lambda state: state.get("telegram_client_links")))
+            if isinstance(saved, dict):
+                return {cid: link.copy() for cid, link in saved.items()}
+        return {cid: link.copy() for cid, link in (self._st.get("links") or {}).items()}
+
+    def _edit_client_links(self, edit):
+        old = self.client_links()
+        if self.group_links:
+            self.store.mutate(lambda st: edit(st.setdefault("telegram_client_links", old)))
+        else:
+            edit(self._st.setdefault("links", {}))
+            self._save()
+
     def view(self) -> dict:
         skew = notify.clock_skew
         return {"state": self.state, "error": self.error, "last": self.last_cmd,
                 # часы сервера сбиты: на это стоит обратить внимание (вход по коду тоже от них зависит)
                 "skew": round(skew) if abs(skew) >= 120 else None,
-                "username": self.username(), "linked": len(self._st.get("links") or {})}
+                "username": self.username(), "linked": len(self.client_links())}
 
     def username(self) -> str | None:
         """Имя бота для приглашений клиентов — только пока бот работает для клиентов (его опрос идёт)."""
-        me = self._st.get("me") or {}
         c = notify.cfg_of(self.store.peek(lambda st: {"settings": {"telegram": dict(
             (st.get("settings") or {}).get("telegram") or {})}}))
-        if not clients_on(c) or me.get("bot") != c["token"].split(":", 1)[0]:
+        return self.link_username(c) if clients_on(c) else None
+
+    def link_username(self, c: dict) -> str | None:
+        me = self._st.get("me") or {}
+        if not (c["enabled"] and c["token"]) or me.get("bot") != c["token"].split(":", 1)[0]:
             return None
         name = me.get("username")
         return name if isinstance(name, str) and re.fullmatch(r"[A-Za-z0-9_]{3,64}", name) else None
@@ -752,6 +880,13 @@ class Bot:
             return
         me = notify._call(c["token"], "getMe", {}, via=c["via"])
         if isinstance(me, dict) and me.get("username"):
+            previous = (self._st.get("me") or {}).get("bot", bot_id)
+            if any(not link.get("bot") for link in self.client_links().values()):
+                def set_bot(links):
+                    for link in links.values():
+                        if not link.get("bot"):
+                            link["bot"] = previous
+                self._edit_client_links(set_bot)
             self._st["me"] = {"bot": bot_id, "username": str(me["username"])}
             self._save()
 
@@ -773,9 +908,11 @@ class Bot:
 
     # ------------------------------------------------------------- клиенты по приглашению
     def _client_send(self, c: dict, cid: str, text: str, markup: dict | None = None,
-                     msg: dict | None = None) -> None:
+                     msg: dict | None = None, *, png: bytes | None = None, caption: str = "") -> None:
         """Ответ в чат клиента: по кнопке — правкой того же сообщения, иначе новым."""
         mid = (msg or {}).get("message_id")
+        if png and self._client_photo(c, cid, png, caption, markup, msg):
+            return
         if mid and not self._is_photo(msg):
             try:
                 notify._call(c["token"], "editMessageText",
@@ -787,6 +924,24 @@ class Bot:
                 if "not modified" in str(e):
                     return
         notify.send(c["token"], cid, text, c["via"], markup, html=True)
+
+    def _client_photo(self, c, cid, png, caption, markup, msg) -> bool:
+        mid = (msg or {}).get("message_id")
+        if mid and self._is_photo(msg):
+            try:
+                notify.edit_photo(c["token"], cid, mid, png, caption, markup, c["via"], filename="awg-router-client.png")
+                return True
+            except notify.NotifyError as e:
+                if "not modified" in str(e):
+                    return True
+        try:
+            notify.send_photo(c["token"], cid, png, caption, c["via"], html=True, markup=markup,
+                              filename="awg-router-client.png")
+        except notify.NotifyError:
+            return False
+        if mid:
+            self._delete({**c, "chat_id": cid}, mid)
+        return True
 
     def on_client(self, c: dict, chat: dict, frm: dict | None, text: str | None = None, data: str | None = None,
                   qid: str = "", msg: dict | None = None) -> None:
@@ -802,7 +957,7 @@ class Bot:
         self._client_t[cid] = now
         if len(self._client_t) > LINKS_MAX:
             self._client_t = {k: v for k, v in self._client_t.items() if now - v < 60}
-        links = self._st.setdefault("links", {})
+        links = self.client_links()
         if text is not None:
             cmd, _, arg = text.partition(" ")
             if cmd.split("@", 1)[0].lower() == "/start" and arg.strip():
@@ -812,20 +967,25 @@ class Bot:
                     if self._may_tell(cid, now):
                         self._client_send(c, cid, tr(L, "me_bad_link"))
                     return
-                links.pop(cid, None)
-                links[cid] = {"pk": pk, "tok": tok, "lang": L, "t": now}
-                while len(links) > LINKS_MAX:                       # самые давние привязки — первыми
-                    links.pop(min(links, key=lambda k: links[k].get("t") or 0))
-                self._save()
+                def link_client(current):
+                    current[cid] = {"pk": pk, "tok": tok, "lang": L, "t": now,
+                                    "bot": c.get("token", "").partition(":")[0]}
+                    while len(current) > LINKS_MAX:
+                        current.pop(min(current, key=lambda k: current[k].get("t") or 0))
+                self._edit_client_links(link_client)
                 name = (getattr(self.ops, "client_name", None) or (lambda _: ""))(pk) or pk[:8]
                 self.ops.audit(Msg("ev.tg_client_linked", name=name))
                 self.client_card(c, cid, L, tok)
                 return
         link = links.get(cid)
-        if not link or self.ops.share_pk(link.get("tok")) != link.get("pk"):
+        bot_id = c.get("token", "").partition(":")[0]
+        if (not link or self.ops.share_pk(link.get("tok")) != link.get("pk")
+                or self.group_links and link.get("bot", bot_id) != bot_id):
             if link:                    # приглашение обновили или клиента удалили
-                links.pop(cid, None)
-                self._save()
+                def remove_invalid(current):
+                    if current.get(cid) == link:
+                        current.pop(cid)
+                self._edit_client_links(remove_invalid)
             if qid:
                 self._toast(c, qid)
             if link or self._may_tell(cid, now):      # «приглашение не действует» — один раз, при отвязке
@@ -861,32 +1021,34 @@ class Bot:
         lim = d.get("limits") or {}
         tv = d.get("traffic") or {}
         now = time.time()
-        lines = [tr(L, "cd_title")]                   # без имени: его дал клиенту владелец панели, клиенту оно ни к чему
+        title = tr(L, "cd_title")
         hs = d.get("handshake") or 0
-        if not d.get("enabled"):
-            ao = lim.get("auto_off") or ""
-            lines.append(tr(L, "cd_off_exp" if ao == "exp" else "cd_off_quota" if ao.startswith("quota:")
-                            else "cd_off"))
-        elif hs and now - hs < ONLINE:
-            lines.append(tr(L, "cd_online"))
-        else:
-            lines.append(tr(L, "cd_seen", ago=fmt_ago(now - hs, L)) if hs else tr(L, "cd_never"))
-        lines.append(tr(L, "cd_traffic", month=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L),
-                        total=fmt_size(tv.get("total_rx", 0) + tv.get("total_tx", 0), L)))
+        state = _client_status(d.get("enabled"), hs, lim, now)
+        status = _client_status_text(L, state, hs, now)
+        lines, caption = [title, status], [title]
+        if state == "offline":
+            caption.append(status)
+        month = tv.get("month_rx", 0) + tv.get("month_tx", 0)
+        total = tv.get("total_rx", 0) + tv.get("total_tx", 0)
         if lim.get("expires"):
             lines.append(tr(L, "cd_until", date=fmt_date(lim["expires"])))
+        remaining = None
         if lim.get("quota"):
             period = lim.get("period") or "month"
-            used = (tv.get("month_rx", 0) + tv.get("month_tx", 0)) if period == "month" \
-                else (tv.get("total_rx", 0) + tv.get("total_tx", 0))
-            lines.append(tr(L, "cd_quota_" + period, used=fmt_size(used, L), quota=fmt_size(lim["quota"], L)))
+            used = month if period == "month" else total
+            quota = tr(L, "cd_quota_" + period, used=fmt_size(used, L), quota=fmt_size(lim["quota"], L))
+            remaining = max(0, lim["quota"] - used)
+            lines.extend((quota, tr(L, "cd_remaining", size=fmt_size(remaining, L))))
+            caption.append(quota)
+        else:
+            lines.append(tr(L, "cd_traffic", month=fmt_size(month, L), total=fmt_size(total, L)))
         if not d.get("has_config"):
             lines += ["", tr(L, "cd_app")]
-        lines += ["", tr(L, "me_hint")]
-        row = [(tr(L, "b_refresh"), "me:r")]
-        if d.get("has_config"):
-            row.append((tr(L, "b_config"), "me:c"))
-        self._client_send(c, cid, "\n".join(lines), kb(row), msg)
+            caption += ["", tr(L, "cd_app")]
+        row = [(tr(L, "b_config"), "me:c")] if d.get("has_config") else []
+        row.append((tr(L, "b_refresh"), "me:r"))
+        picture = self._client_picture(L, state, lim, month, total, remaining)
+        self._client_send(c, cid, "\n".join(lines), kb(row), msg, png=picture, caption="\n".join(caption))
 
     def client_config(self, c: dict, cid: str, L: str, tok: str) -> None:
         d = self.ops.share_info(tok, True) or {}
@@ -911,10 +1073,13 @@ class Bot:
         """Событие движка о клиенте (Notifier.client_fn) → напоминание в чаты, привязанные к нему приглашением.
         Только ставит в очередь: событие приходит из прохода движка, а сеть — в потоке tgbot-remind."""
         rk = REMIND.get(key)
-        if not rk or not pk:
+        if not rk or not pk or rk == "rm_first" and not self.group_links:
+            return
+        if self.group_links and not self.store.peek(
+                lambda st: tggroups.client_allowed(st, pk, REMIND_EVENTS[rk], notify.cfg_of(st))):
             return
         try:            # у клиента нет чата с ботом — напоминать некому: тысяча клиентов с одним сроком не займёт очередь
-            if not any(l.get("pk") == pk for l in list((self._st.get("links") or {}).values())):
+            if not any(l.get("pk") == pk for l in self.client_links().values()):
                 return
         except RuntimeError:            # чаты меняет поток опроса — тогда просто в очередь
             pass
@@ -954,17 +1119,30 @@ class Bot:
         """Отправить накопленные напоминания. False — Telegram недоступен, остаток ждёт повтора. Каждое — по
         настройкам и состоянию клиента сейчас: напоминания выключили, срок продлили или клиента снова включили,
         пока ждали связи, — устаревшее не отправляется."""
-        c = notify.cfg_of(self.store.snapshot())
-        if not clients_on(c):          # напоминания — та же галочка, что и клиенты в боте (1.23.0)
-            self._reminders.clear()
-            return True
         while self._reminders:
+            st = self.store.snapshot()
+            c = notify.cfg_of(st)
+            if not clients_on(c):
+                self._reminders.clear()
+                return True
             rk, pk, ts, done = self._reminders[0]
+            if self.group_links and not tggroups.client_allowed(st, pk, REMIND_EVENTS[rk], c):
+                self._reminders.popleft()
+                continue
             t = time.time() if now is None else now
             if t - ts <= REMIND_AGE:
-                for cid, link in list((self._st.get("links") or {}).items()):
+                for cid, link in self.client_links(st).items():
                     if cid in done or link.get("pk") != pk or self.ops.share_pk(link.get("tok")) != pk:
                         continue
+                    if self.group_links:
+                        st = self.store.snapshot()
+                        c = notify.cfg_of(st)
+                        if not clients_on(c) or not tggroups.client_allowed(st, pk, REMIND_EVENTS[rk], c):
+                            break
+                        if link.get("bot", tggroups.bot_id(c)) != tggroups.bot_id(c):
+                            continue
+                        if self.client_links(st).get(cid) != link:
+                            continue
                     L = link.get("lang") or "en"
                     text = self._remind_text(rk, L, link["tok"], t)
                     if text:
@@ -1009,6 +1187,8 @@ class Bot:
             return None if on or not quota else tr(L, "rm_quota_" + period, quota=fmt_size(quota, L))
         if rk == "rm_quota_reset":
             return tr(L, rk) if on else None
+        if rk == "rm_first":
+            return notify.group_text(L, "first") if on else None
         return None
 
     def start(self) -> None:
@@ -1021,17 +1201,20 @@ class Bot:
             c = notify.cfg_of(self.store.snapshot())
             # бот выключен — молчит совсем (1.23.0); включён — управление и клиенты по своим галочкам: клиенты по
             # приглашению работают и без управления (тогда команды панели не принимаются ни из какого чата)
-            if not (c["enabled"] and c["token"] and ((c["chat_id"] and c["control"]) or c.get("clients"))):
+            if not (c["enabled"] and c["token"] and ((c["chat_id"] and c["control"]) or c.get("clients")
+                                                   or self._group_links_on(c))):
                 self.state, self.error = "off", None
                 try:
                     self._drop_commands(c)
+                    if self.group_links:
+                        self._sync_role_commands(c, running=False)
                 except Exception:  # noqa: BLE001  — поток бота не должен умирать из-за меню команд
                     log.exception("telegram bot: commands")
                 self.wake.wait(10)
                 self.wake.clear()
                 continue
             try:
-                self.poll_once(c, fresh=lambda: notify.cfg_of(self.store.snapshot()))
+                self.poll_once(c, fresh=lambda: self.store.peek(notify.cfg_of))
                 if c["control"] and c["chat_id"].startswith("@"):     # настройка до 1.21.0: команды не принимаются
                     self.state, self.error = "error", Msg("err.tg_control_id")
                 else:
@@ -1055,28 +1238,36 @@ class Bot:
 
     def poll_once(self, c: dict, timeout: int = POLL, fresh=None) -> None:
         """fresh — настройки после ожидания getUpdates (поток бота: notify.cfg_of из состояния)."""
+        bot_id = tggroups.bot_id(c)
+        if self._st.get("offset_bot") != bot_id:
+            previous = self._st.get("offset_bot") or (self._st.get("me") or {}).get("bot")
+            if previous and previous != bot_id:
+                self._st.pop("offset", None)
+            self._st["offset_bot"] = bot_id
+            self._save()
         self._set_commands(c)
+        if self.group_links:
+            self._sync_role_commands(c, running=True)
         if admin_on(c):
             self._announce_update(c)
-        if c.get("clients"):
+        if c.get("clients") or self._group_links_on(c):
             self._learn_name(c)
         ups = notify._call(c["token"], "getUpdates",
                            {"offset": int(self._st.get("offset") or 0), "timeout": timeout,
                             "allowed_updates": ["message", "callback_query"]},
                            timeout=timeout + 15, via=c["via"])
-        # пока ждали (до POLL секунд), управление могли выключить или сменить чат: команды — по настройкам сейчас
-        now = fresh() if fresh else c
-        same = now["token"] == c["token"]
-        now = {**now, "_admin": bool(same and admin_on(now) and now["chat_id"] == c["chat_id"]),
-               "_clients": bool(same and clients_on(now))}
-        live = now["_admin"] or now["_clients"]
         for u in ups if isinstance(ups, list) else []:
+            now = fresh() if fresh else c
+            if now["token"] != c["token"]:
+                break
+            now = {**now, "_admin": admin_on(now) and now["chat_id"] == c["chat_id"],
+                   "_clients": clients_on(now), "_groups": self._group_links_on(now)}
             # отметку сохраняем до выполнения: после перезапуска команда не повторится
             self._st["offset"] = int(u.get("update_id", 0)) + 1
             self._save()
             if ch := self._seen(u):         # для «Найти» Chat ID: бот сам забирает сообщения раньше кнопки
                 self.last_chat = {**ch, "bot": c["token"].split(":", 1)[0], "t": time.time()}
-            if not live:
+            if not (now["_admin"] or now["_clients"] or now["_groups"]):
                 continue
             try:
                 self.handle(u, now)
@@ -1087,14 +1278,15 @@ class Bot:
         """На токене висит webhook (бота раньше подключали к другому сервису): пока он есть,
         Telegram не отдаёт команды через getUpdates. Управление включили в панели — значит,
         бот теперь её: снимаем webhook один раз. True — сняли, можно опрашивать снова."""
-        if self._webhook_dropped:
+        bot_id = tggroups.bot_id(c)
+        if self._webhook_dropped == bot_id:
             return False
-        self._webhook_dropped = True
         try:
             notify._call(c["token"], "deleteWebhook", {"drop_pending_updates": False}, via=c["via"])
         except notify.NotifyError as e:
             log.warning("telegram: deleteWebhook: %s", e)
             return False
+        self._webhook_dropped = bot_id
         log.warning("telegram: the bot had a webhook set by another service; removed it to receive commands")
         return True
 
@@ -1105,20 +1297,34 @@ class Bot:
         if "callback_query" in u:
             return None
         ch = notify.chat_of(u)
-        if not ch or ch["id"] in (self._st.get("links") or {}):
+        if not ch or ch["id"] in self.client_links():
+            return None
+        if self.group_links and self.store.peek(lambda st: tggroups.known_chat(st, ch["id"], notify.cfg_of(st))):
             return None
         cmd, _, arg = str((u.get("message") or {}).get("text") or "").strip().partition(" ")
         if cmd.split("@", 1)[0].lower() == "/start" and arg.strip():
             return None
         return ch
 
+    def _group_links_on(self, c: dict) -> bool:
+        return (self.group_links and tggroups.enabled(c)
+                and self.store.peek(lambda st: any(a.get("enabled") for a in st.get("panel_accounts", {}).values())))
+
     def _set_commands(self, c: dict) -> None:
-        """Меню команд панели — только в чате панели (1.22.0). Раньше оно стояло у всех личных чатов бота, а
-        теперь в бота пишут и клиенты: им команды панели ни к чему."""
+        """Меню команд системного чата с учётом выбранной роли."""
         if not admin_on(c):
             self._drop_commands(c)
             return
         sig = f'v2|{c["token"][:12]}|{c["lang"]}|{c["chat_id"]}'
+        commands = COMMANDS
+        if self._group_selected(c):
+            sig += "|group-2"  # обновить ранее зарегистрированное меню с /system
+            commands = GROUP_COMMANDS if self._system_group(c) else ("start", "group")
+            if commands != GROUP_COMMANDS:
+                sig += "|unlinked"
+        elif self._system_group(c):
+            sig += "|dual"
+            commands = (*COMMANDS, "group")
         old = self._st.get("cmds") or ""
         if old == sig:
             return
@@ -1126,7 +1332,7 @@ class Bot:
             notify._call(c["token"], "deleteMyCommands", {}, via=c["via"])        # меню до 1.22.0 — у всех
         elif old.startswith("v2|") and old.split("|")[3] != c["chat_id"]:
             self._drop_chat_commands(c, old.split("|")[3])
-        cmds = [{"command": k, "description": tr(c["lang"], "cmd_" + k, False)} for k in COMMANDS]
+        cmds = [{"command": k, "description": tr(c["lang"], "cmd_" + k, False)} for k in commands]
         try:
             notify._call(c["token"], "setMyCommands",
                          {"commands": cmds, "scope": {"type": "chat", "chat_id": int(c["chat_id"])}}, via=c["via"])
@@ -1138,6 +1344,60 @@ class Bot:
             log.warning("telegram: no command menu for this chat: %s", e)
         self._st["cmds"] = sig
         self._save()
+
+    def _group_command_languages(self, st: dict, c: dict, system_chat: str) -> dict[str, str]:
+        return {
+            "chat:" + chat: group["link"].get("lang") or c["lang"]
+            for name, group in st.get("telegram_groups", {}).items()
+            if (chat := tggroups.binding(st, name, c)) and chat != system_chat
+        }
+
+    def _sync_role_commands(self, c: dict, *, running: bool) -> None:
+        """Безопасное меню личного чата и отдельные команды привязанных администраторов групп."""
+        bot_id = tggroups.bot_id(c)
+        if not bot_id or self._command_retry[0] == bot_id and time.monotonic() < self._command_retry[1]:
+            return
+        state = self._st.get("role_commands") or {}
+        saved = state["menus"] if state.get("bot") == bot_id else {}
+        system_chat = str(c["chat_id"]) if admin_on(c) else ""
+        # Этим чатом управляет _set_commands. Удалять прежнее меню группы из Telegram здесь нельзя.
+        changed = saved.pop("chat:" + system_chat, None) is not None
+        wanted = {}
+        if running:
+            public = (*PRIVATE_COMMANDS, "me") if clients_on(c) else PRIVATE_COMMANDS
+            wanted = {"private:" + lang: (lang or c["lang"], public) for lang in ("", *TEXTS)}
+            if c["control"]:
+                groups = self.store.peek(lambda st: self._group_command_languages(st, c, system_chat))
+                wanted.update({key: (lang, GROUP_COMMANDS) for key, lang in groups.items()})
+
+        updates = [(key, None) for key in saved if key not in wanted]
+        updates += [(key, new) for key, new in wanted.items()
+                    if saved.get(key) != "|".join((new[0], *new[1]))]
+        for key, new in updates[:COMMAND_SYNC_BATCH]:
+            scope, _, value = key.partition(":")
+            payload = {"scope": {"type": "chat", "chat_id": int(value)}} if scope == "chat" else {
+                "scope": {"type": "all_private_chats"}, "language_code": value,
+            }
+            if new is not None:
+                lang, commands = new
+                payload["commands"] = [{"command": name, "description": tr(lang, "cmd_" + name, False)}
+                                       for name in commands]
+            try:
+                notify._call(c["token"], "setMyCommands" if new is not None else "deleteMyCommands",
+                             payload, via=c["via"])
+            except notify.NotifyError as e:
+                log.info("telegram: command hints for %s: %s", scope, e)
+                if e.net or e.code in (401, 429) or e.code >= 500:
+                    self._command_retry = bot_id, time.monotonic() + max(30, e.retry_after)
+                    break
+            if new is None:
+                saved.pop(key, None)
+            else:
+                saved[key] = "|".join((new[0], *new[1]))
+            changed = True
+        if changed:
+            self._st["role_commands"] = {"bot": bot_id, "menus": saved}
+            self._save()
 
     def _drop_chat_commands(self, c: dict, chat: str) -> None:
         try:
@@ -1190,16 +1450,30 @@ class Bot:
         """Управление — в одном сообщении: новое становится меню, прежнее убираем."""
         if not (isinstance(r, dict) and r.get("message_id")):
             return
-        for mid in self._panel_msgs:
-            self._delete(c, mid)
+        scope = self._chat_scope(c)
+        if self._st.get("panel_scope", scope) == scope:
+            for mid in self._panel_msgs:
+                self._delete(c, mid)
         self._panel_msgs = [r["message_id"]]
         self._st["panel"] = self._panel_msgs
+        self._st["panel_scope"] = scope
         if photo:
             self._st["photo"] = r["message_id"]
         else:
             self._st.pop("photo", None)
             self._st.pop("pic", None)          # в сообщении-меню больше нет картинки
             self._st.pop("pic_sum", None)
+        self._save()
+
+    def _dismiss_panel(self, c):
+        self._delete_pending = None
+        if self._st.get("panel_scope") != self._chat_scope(c):
+            return
+        for mid in self._panel_msgs:
+            self._delete(c, mid)
+        self._panel_msgs = []
+        for field in ("panel", "panel_scope", "photo", "pic", "pic_sum"):
+            self._st.pop(field, None)
         self._save()
 
     def _send_logo(self, c: dict, caption: str, markup: dict | None) -> dict:
@@ -1257,12 +1531,35 @@ class Bot:
         """PNG меню или «Состояния»; не вышло (нет атласа, слова) — None, и экран уходит текстом, как до 1.24.0."""
         lang = lang if lang in TEXTS else "en"
         try:
-            if kind == "menu":
-                return tgcard.menu(TEXTS[lang], lang, {**d, "traffic": size_parts(d["bytes"], lang)})
+            if kind in ("menu", "group"):
+                return tgcard.menu(TEXTS[lang], lang, {**d, "traffic": size_parts(d["bytes"], lang)},
+                                   group=kind == "group")
+            if kind == "clients":
+                return tgcard.clients(TEXTS[lang], lang, d)
+            if kind == "client":
+                return tgcard.client(TEXTS[lang], lang, d)
+            if kind == "month":
+                return tgcard.month(TEXTS[lang], lang, d["period"], [size_parts(n, lang) for n in d["volumes"]])
             return tgcard.status(TEXTS[lang], lang, d)
         except Exception as e:  # noqa: BLE001 — картинка не должна ломать меню
             log.warning("telegram %s picture: %s", kind, e)
             return None
+
+    def _client_picture(self, lang, state, limits, month, total, remaining):
+        return self._card(lang, "client", {
+            "status": state, "expires": fmt_date(limits["expires"]) if limits.get("expires") else None,
+            "month": size_parts(month, lang), "total": size_parts(total, lang),
+            "remaining": size_parts(remaining, lang) if remaining is not None else None,
+        })
+
+    def _show_picture(self, c, kind, png, caption, markup, msg):
+        if png:
+            try:
+                self._show_card(c, kind, png, caption, markup, msg)
+                return True
+            except notify.NotifyError:
+                pass
+        return False
 
     def _got_card(self, c: dict, kind: str, total: str, r) -> None:
         """Запомнить, какая картинка в сообщении-меню; у меню — и file_id, чтобы вернуть её без загрузки."""
@@ -1278,6 +1575,7 @@ class Bot:
                    move: bool = False) -> None:
         """Экран-картинка: в сообщении-меню меняется сама картинка (editMessageMedia), иначе — новое сообщение.
         Та же картинка уже стоит — меняются только подпись и кнопки; та же картинка меню — уходит по file_id."""
+        self._delete_pending = None
         total = hashlib.sha256(png).hexdigest()[:16]
         mid = (msg or {}).get("message_id")
         bot = c["token"].split(":", 1)[0]
@@ -1344,6 +1642,7 @@ class Bot:
 
     def _show(self, c: dict, text: str, markup: dict | None, msg: dict | None) -> None:
         """Экран меню: если кнопку нажали в сообщении-меню — меняем его на месте."""
+        self._delete_pending = None
         mid = (msg or {}).get("message_id")
         photo = self._is_photo(msg)
         # меню-фото: экраны меняют подпись под логотипом; слишком длинный экран — текстом
@@ -1383,7 +1682,61 @@ class Bot:
             return False
         return str(chat.get("id")) == want
 
+    @staticmethod
+    def _chat_scope(c):
+        return [tggroups.bot_id(c), str(c["chat_id"])]
+
+    @staticmethod
+    def private_sender(chat, sender):
+        return chat.get("type") == "private" and bool(chat.get("id")) and sender.get("id") == chat["id"]
+
+    def _group_selected(self, c):
+        return self._st.get("active_group_scope") == self._chat_scope(c)
+
+    def _system_group(self, c):
+        group_control = getattr(self, "group_control", None)
+        chat = str(c.get("chat_id") or "")
+        if group_control and admin_on(c) and chat.isascii() and chat.isdecimal():
+            return group_control.resolve(chat, c)
+        return None
+
+    def _switch_role(self, c, chat, sender, *, group, msg=None, qid="", welcome=False):
+        group_control = getattr(self, "group_control", None)
+        menu, scoped = group_control.menu_for(chat, sender, c) if group_control else (None, None)
+        if msg is not None:
+            source = self if group else menu
+            if not source or msg.get("message_id") not in source._panel_msgs:
+                self._toast(c, qid, tr(c["lang"], "scope_unlinked", False) if not menu else "")
+                return False
+        if group and not menu:
+            if qid:
+                self._toast(c, qid, tr(c["lang"], "scope_unlinked", False))
+            else:
+                self._send(c, tr(c["lang"], "scope_unlinked"))
+            return False
+        if qid:
+            self._toast(c, qid)
+        self._ask = None
+        if menu:
+            menu.cancel_action(scoped)
+        dest, cfg = (menu, scoped) if group else (self, c)
+        before = tuple(dest._panel_msgs)
+        note = html.escape(notify.group_text(cfg["lang"], "linked")) if welcome else ""
+        dest._guard(cfg, dest.show_menu, None, note)
+        if not dest._panel_msgs or tuple(dest._panel_msgs) == before:
+            return False
+        if group:
+            self._st["active_group_scope"] = self._chat_scope(c)
+            self._dismiss_panel(c)
+        else:
+            self._st.pop("active_group_scope", None)
+            if menu:
+                menu._dismiss_panel(scoped)
+        self._save()
+        return True
+
     def handle(self, u: dict, c: dict) -> None:
+        group_control = getattr(self, "group_control", None)
         admin = c.get("_admin", bool(c.get("control")))
         clients = c.get("_clients", bool(c.get("clients")))
         if "callback_query" in u:
@@ -1391,11 +1744,26 @@ class Bot:
             msg = q.get("message") or {}
             chat = msg.get("chat") or {}
             data = str(q.get("data") or "")
-            if admin and self.allowed(chat, c):
+            if data in ("as_group", "g:as_system"):
+                sender = q.get("from") or {}
+                qid = q.get("id", "")
+                if admin and self.allowed(chat, c) and self.private_sender(chat, sender):
+                    self._switch_role(c, chat, sender, group=data == "as_group", msg=msg, qid=qid)
+                else:
+                    self._toast(c, qid)
+                return
+            if data.startswith("g:"):
+                if not (group_control and c.get("_groups") and group_control.callback(q, c)):
+                    self._toast(c, q.get("id", ""), tr(client_lang(q.get("from")), "stale_confirm", False))
+                return
+            if clients and chat.get("type") == "private" and data.startswith("me:"):
+                self.on_client(c, chat, q.get("from"), data=data, qid=q.get("id", ""), msg=msg)
+            elif admin and self.allowed(chat, c):
+                if self.private_sender(chat, q.get("from") or {}) and self._group_selected(c):
+                    self._toast(c, q.get("id", ""), tr(c["lang"], "stale_confirm", False))
+                    return
                 self.last_cmd = time.time()
                 self.on_button(c, data, q.get("id", ""), msg)
-            elif clients and chat.get("type") == "private" and data.startswith("me:"):
-                self.on_client(c, chat, q.get("from"), data=data, qid=q.get("id", ""), msg=msg)
             elif chat and admin:
                 self._foreign(chat, c, q.get("id", ""))
             return
@@ -1404,8 +1772,50 @@ class Bot:
             return
         if (m.get("from") or {}).get("is_bot") or not m.get("chat"):
             return
-        if not (admin and self.allowed(m["chat"], c)):
-            text = (m.get("text") or "").strip()
+        text = (m.get("text") or "").strip()
+        cmd, _, arg = text.partition(" ")
+        cmd = cmd.split("@", 1)[0].lower()
+        chat = m["chat"]
+        sender = m.get("from") or {}
+        private_sender = self.private_sender(chat, sender)
+        system_chat = bool(admin and self.allowed(chat, c))
+        if cmd == "/id" and private_sender:
+            if self._may_tell(f"id:{chat['id']}", time.time()):
+                self._send({**c, "chat_id": str(chat["id"])}, tr(client_lang(sender), "chat_number", chat=chat["id"]))
+            return
+        if self.group_links and cmd == "/start" and arg.strip().startswith(tggroups.LINK_PREFIX):
+            if c.get("_groups") and private_sender:
+                lang = client_lang(sender)
+                cid = str(chat.get("id", ""))
+                success = tggroups.consume(self.store, arg.strip(), cid, c["token"], lang)
+                opened = False
+                if success and group_control:
+                    if system_chat:
+                        opened = self._switch_role(c, chat, sender, group=True, welcome=True)
+                    else:
+                        opened = group_control.welcome(chat, sender, c)
+                if not opened:
+                    notify.send(c["token"], cid, notify.group_text(lang, "linked" if success else "link_failed"), c["via"])
+            return
+        if clients and chat.get("type") == "private" and (cmd == "/me" or cmd == "/start" and arg.strip()):
+            self.on_client(c, chat, m.get("from"), text=text)
+            return
+        if system_chat and private_sender and cmd in ("/group", "/system"):
+            if not m.get("date") or time.time() - notify.clock_skew - m["date"] <= OLD:
+                self._switch_role(c, chat, sender, group=cmd == "/group")
+            return
+        prefer_group = system_chat and private_sender and self._group_selected(c)
+        if (group_control and c.get("_groups")
+                and group_control.message(m, c, system_chat=system_chat and not prefer_group)):
+            return
+        if prefer_group:
+            if cmd == "/start" and not arg.strip():
+                if not m.get("date") or time.time() - notify.clock_skew - m["date"] <= OLD:
+                    self._switch_role(c, chat, sender, group=False)
+            elif text:
+                self._send(c, tr(c["lang"], "scope_unlinked"))
+            return
+        if not system_chat:
             if clients and m["chat"].get("type") == "private":
                 if text:
                     self.on_client(c, m["chat"], m.get("from"), text=text)
@@ -1524,6 +1934,8 @@ class Bot:
     def on_button(self, c: dict, data: str, qid: str, msg: dict) -> None:
         L = c["lang"]
         op, _, arg = data.partition(":")
+        if op != "dlgo":
+            self._delete_pending = None
         toast = ""
         try:
             if op in ("m", "x"):
@@ -1551,16 +1963,23 @@ class Bot:
                 toast = self.do_gb(c, arg)
                 self.show_client(c, arg, msg)
             elif op == "cfg":
+                self.show_config(c, arg, msg)
+            elif op in ("cq", "cf", "cv"):
                 self._toast(c, qid)
                 qid = ""
-                self.send_config(c, arg)
-                self.show_client(c, arg, None, tr(L, "cfg_done"))      # меню — под файлами
+                name = self.send_config(c, arg, op)
+                self.show_config(c, arg, None, tr(L, "cfg_done"), name=name)
             elif op == "sh":
                 self.show_client(c, arg, msg, self.do_share(c, arg))
             elif op == "dl":
                 self.ask_delete(c, arg, msg)
             elif op == "dlgo":
-                toast = self.do_delete(c, arg)
+                pending = self._delete_pending
+                if (not pending or pending[:3] != (arg, self._chat_scope(c), msg.get("message_id"))
+                        or time.monotonic() >= pending[4]):
+                    raise BotError("stale_confirm")
+                self._delete_pending = None
+                toast = self.do_delete(c, pending[3])
                 self.show_clients(c, 0, msg)
             elif op == "add":
                 self.ask(c, "add")
@@ -1626,15 +2045,19 @@ class Bot:
         panel = ({"text": tr(L, "b_panel", False), "url": p["url"]} if p and not p.get("ssh")
                  else b("b_panel", "pn"))
         # «Обновить» — заново читает цифры в шапке меню
-        return {"inline_keyboard": [[b("b_server", "sv"), b("b_clients", "cl:0")],
-                                    [panel, b("b_backup", "bk")],
-                                    [b("b_refresh", "m")]]}
+        rows = [[b("b_server", "sv"), b("b_clients", "cl:0")], [panel, b("b_backup", "bk")], [b("b_refresh", "m")]]
+        if group := self._system_group(c):
+            rows.append([{"text": tr(L, "scope_group", False, name=group[0]), "callback_data": "as_group"}])
+        return {"inline_keyboard": rows}
 
     def show_menu(self, c: dict, msg: dict | None, note: str = "", move: bool = False) -> None:
         """Главное меню. Кнопка «Панель» — сразу ссылка; если Telegram её не примет (адрес ему
         не нравится), — экран со ссылкой."""
         # адрес сервера — видно, какой это сервер, если ботов несколько
         L = c["lang"]
+        if self._system_group(c):
+            heading = f"<b>{tr(L, 'cmd_system')}</b>"
+            note = f"{heading}\n\n{note}" if note else heading
         d = self._menu_info()
         up, total = d["exits"]
         # картинка с цифрами (1.24.0), подпись — только заметка («Копия отправлена»); текст — если картинки нет
@@ -1817,7 +2240,11 @@ class Bot:
             rows.append(nav)
         rows.append(self._back(c))
         text = tr(L, "cl_title", n=len(clients)) + "\n" + tr(L, "cl_legend")
-        self._show(c, text, kb(*rows), msg)
+        markup = kb(*rows)
+        png = self._card(L, "clients", {"total": len(clients), "online": sum(self._online(x, now) for x in clients),
+                                        "disabled": sum(not x.get("enabled") for x in clients)})
+        if not self._show_picture(c, "clients", png, text, markup, msg):
+            self._show(c, text, markup, msg)
 
     def _client(self, pk: str) -> dict:
         x = next((x for x in self.ops.clients() if x["public_key"] == pk), None)
@@ -1832,34 +2259,38 @@ class Bot:
         st = self.ops.snapshot()
         lim = (st.get("limits") or {}).get(pk) or {}
         now = time.time()
-        lines = [f"<b>{html.escape(self._name(x))}</b>"]
-        if not x.get("enabled"):
-            ao = lim.get("auto_off") or ""
-            lines.append(tr(L, "cd_off_exp" if ao == "exp" else "cd_off_quota" if ao.startswith("quota:")
-                            else "cd_off"))
-        elif self._online(x, now):
-            lines.append(tr(L, "cd_online"))
-        else:
-            hs = (x.get("live") or {}).get("handshake") or 0
-            lines.append(tr(L, "cd_seen", ago=fmt_ago(now - hs, L)) if hs else tr(L, "cd_never"))
-        lines.append(tr(L, "cd_ip", ip=x.get("ip") or "—"))
+        hs = (x.get("live") or {}).get("handshake") or 0
+        state = _client_status(x.get("enabled"), hs, lim, now)
+        title = f"<b>{html.escape(self._name(x))}</b>"
+        status = _client_status_text(L, state, hs, now)
+        address = tr(L, "cd_ip", ip=x.get("ip") or "—")
+        lines, caption = [title, status, address], [title]
+        if state == "offline":
+            caption.append(status)
         tv = self.ops.traffic_view(pk)
-        lines.append(tr(L, "cd_traffic", month=fmt_size(tv.get("month_rx", 0) + tv.get("month_tx", 0), L),
-                        total=fmt_size(tv.get("total_rx", 0) + tv.get("total_tx", 0), L)))
+        month = tv.get("month_rx", 0) + tv.get("month_tx", 0)
+        total = tv.get("total_rx", 0) + tv.get("total_tx", 0)
+        lines.append(tr(L, "cd_traffic", month=fmt_size(month, L), total=fmt_size(total, L)))
         if lim.get("expires"):
             lines.append(tr(L, "cd_until", date=fmt_date(lim["expires"])))
+        remaining = None
         if lim.get("quota"):
             period = lim.get("period") or "month"
-            lines.append(tr(L, "cd_quota_" + period, used=fmt_size(self.ops.used(pk, period), L),
-                            quota=fmt_size(lim["quota"], L)))
-        lines.append(tr(L, "cd_exit_bal" if self.ops.balanced(pk) else "cd_exit",
-                        out=self.out_label(c, self.ops.client_out(pk), st)))
+            used = self.ops.used(pk, period)
+            remaining = max(0, lim["quota"] - used)
+            quota = tr(L, "cd_quota_" + period, used=fmt_size(used, L), quota=fmt_size(lim["quota"], L))
+            lines.append(quota)
+            caption.append(quota)
+        route = tr(L, "cd_exit_bal" if self.ops.balanced(pk) else "cd_exit",
+                   out=self.out_label(c, self.ops.client_out(pk), st))
+        lines.append(route)
+        caption.extend((address, route))
         if not x.get("has_config"):
-            lines.append("")
-            lines.append(tr(L, "cd_app"))
+            lines.extend(("", tr(L, "cd_app")))
+            caption.extend(("", tr(L, "cd_app")))
         row1 = [(tr(L, "b_off"), "off:" + pk) if x.get("enabled") else (tr(L, "b_on"), "on:" + pk)]
         if x.get("has_config"):
-            row1.append((tr(L, "b_config"), "cfg:" + pk))
+            row1.append((tr(L, "b_config_formats"), "cfg:" + pk))
         row2 = [(tr(L, "b_share"), "sh:" + pk), (tr(L, "b_delete"), "dl:" + pk)]
         row3 = []
         if lim.get("expires"):
@@ -1868,7 +2299,11 @@ class Bot:
             row3.append((tr(L, "b_gb"), "g10:" + pk))
         if note:
             lines += ["", note]
-        self._show(c, "\n".join(lines), kb(row1, row2, row3, [(tr(L, "b_list"), "cl:0")] + self._back(c)), msg)
+            caption += ["", note]
+        markup = kb(row1, row2, row3, [(tr(L, "b_list"), "cl:0")] + self._back(c))
+        picture = self._client_picture(L, state, lim, month, total, remaining)
+        if not self._show_picture(c, "client", picture, "\n".join(caption), markup, msg):
+            self._show(c, "\n".join(lines), markup, msg)
 
     def _exit_icon(self, u: dict) -> str:
         if not u.get("enabled", True):
@@ -1943,12 +2378,8 @@ class Bot:
     def do_add(self, c: dict, name: str) -> None:
         pk = self.ops.add_client(name.strip()[:60])
         x = self._client_wait(pk)
-        ok = tr(c["lang"], "add_ok", name=self._name(x) if x else name)
-        self.send_config(c, pk)
-        if x:                         # карточка нового клиента — меню под файлами
-            self.show_client(c, pk, None, ok)
-        else:
-            self.show_menu(c, None, ok, move=True)
+        name = self._name(x) if x else name
+        self.show_config(c, pk, None, tr(c["lang"], "add_ok", name=name), name=name)
 
     def _client_wait(self, pk: str) -> dict | None:
         """Новый клиент появляется в списке движка после следующего опроса сервера."""
@@ -1960,7 +2391,27 @@ class Bot:
             time.sleep(0.5)
         return None
 
-    def send_config(self, c: dict, pk: str) -> None:
+    def show_config(self, c: dict, pk: str, msg: dict | None, note: str = "", *, name: str | None = None) -> None:
+        lang = c["lang"]
+        if name is None:
+            client = self._client(pk)
+            if not client.get("has_config"):
+                raise BotError("cd_app")
+            name = self._name(client)
+        lines = [note or tr(lang, "cfg_title", name=name), tr(lang, "cfg_choose")]
+        panel = self.ops.panel()
+        url = panel.get("url")
+        if url:
+            if panel.get("ssh") or "SERVER_IP" in url:
+                lines.append(tr(lang, "cfg_panel_local"))
+            else:
+                lines.append(tr(lang, "cfg_panel_hint", url=url.split("#", 1)[0] + "#clients"))
+        markup = kb([(tr(lang, "b_cfg_qr"), "cq:" + pk), (tr(lang, "b_cfg_file"), "cf:" + pk)],
+                    [(tr(lang, "b_cfg_vpn"), "cv:" + pk)],
+                    [(tr(lang, "b_client"), "c:" + pk)] + self._back(c))
+        self._show(c, "\n\n".join(lines), markup, msg)
+
+    def send_config(self, c: dict, pk: str, format_action: str) -> str:
         L = c["lang"]
         try:
             cfg = self.ops.client_config(pk)
@@ -1972,17 +2423,23 @@ class Bot:
                 raise BotError("gone") from None
             raise
         name = cfg.get("name") or pk[:8]
-        caption = tr(L, "cfg_caption", name=name)
-        try:
-            notify.send_photo(c["token"], c["chat_id"], qr.png(cfg["conf"]), caption, c["via"], html=True)
-            caption = html.escape(name, quote=False)    # подпись — разметка HTML: «Мама <3» иначе не отправится
-        except qr.QRTooBig:
-            caption += "\n" + tr(L, "cfg_qr_big")
-        notify.send_document(c["token"], c["chat_id"], cfg.get("filename") or "awg.conf",
-                             cfg["conf"].encode(), caption, c["via"], html=True)
-        if cfg.get("link"):
-            self._send(c, tr(L, "cfg_link") + "\n<code>" + html.escape(cfg["link"]) + "</code>")
+        if format_action == "cq":
+            caption = tr(L, "cfg_caption", name=name)
+            try:
+                picture = qr.png(cfg["conf"])
+            except qr.QRTooBig:
+                raise BotError("cfg_qr_big") from None
+            notify.send_photo(c["token"], c["chat_id"], picture, caption, c["via"], html=True)
+        elif format_action == "cf":
+            notify.send_document(c["token"], c["chat_id"], cfg.get("filename") or "awg.conf",
+                                 cfg["conf"].encode(), html.escape(name, quote=False), c["via"], html=True)
+        else:
+            link = cfg.get("link")
+            if not link or len(link) > 4000:
+                raise BotError("cfg_no_vpn")
+            self._send(c, tr(L, "cfg_link") + "\n<code>" + html.escape(link) + "</code>")
         self.ops.audit(Msg("tg.act_config", name=name))
+        return name
 
     def do_share(self, c: dict, pk: str) -> str:
         """Личная ссылка — строкой в карточке клиента."""
@@ -1997,8 +2454,11 @@ class Bot:
         """Удаление — только после подтверждения; «Отмена» возвращает карточку клиента."""
         L = c["lang"]
         x = self._client(pk)
+        nonce = secrets.token_hex(8)
         self._show(c, tr(L, "del_ask", name=self._name(x)),
-                   kb([(tr(L, "b_delete_go"), "dlgo:" + pk), (tr(L, "b_cancel"), "c:" + pk)]), msg)
+                   kb([(tr(L, "b_delete_go"), "dlgo:" + nonce), (tr(L, "b_cancel"), "c:" + pk)]), msg)
+        if self._panel_msgs:
+            self._delete_pending = nonce, self._chat_scope(c), self._panel_msgs[-1], pk, time.monotonic() + ASK_TTL
 
     def do_delete(self, c: dict, pk: str) -> str:
         x = self._client(pk)

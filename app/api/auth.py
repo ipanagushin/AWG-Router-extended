@@ -283,6 +283,11 @@ def edit_account(req, username):
             a.update(password, generation=secrets.token_hex(16))
         if enabled is not None:
             a["enabled"] = enabled
+        link = (st.get("telegram_groups", {}).get(username) or {}).get("link") or {}
+        if link.get("pending_setup"):
+            link["generation"] = a["generation"]
+            if a["enabled"] and a.get("hash"):
+                link.pop("pending_setup")
         if allow is not None:
             a["allow_no_exit"] = allow
             if allow:
@@ -506,6 +511,9 @@ def _login(req, ip: str):
                 log.exception("record group login")
         _fails.pop(ip, None)
         _set_session(req, account_session(name, generation))
+        from .telegram import group_notifications
+
+        group_notifications.login_event(name, generation, ip)
         return {"ok": True}
     if not check_password(str(body.get("password", ""))):
         _failed(ip, "err.wrong_password")

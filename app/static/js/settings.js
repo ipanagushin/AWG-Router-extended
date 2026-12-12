@@ -2,10 +2,28 @@
 "use strict";
 
 /* ===================================================== уведомления в Telegram */
-const TG_KINDS = ["exit", "server", "system", "clients", "login", "tls", "update", "monthly"]; // monthly — 1.24.0, выключено
+const TG_KINDS = ["server", "exit", "system", "tls", "login", "update", "monthly", "clients"];
+const TG_GROUP_KINDS = ["clients", "exit", "balance", "login", "monthly", "server"];
+function telegramSwitch(id, label, checked, detail = "") {
+  return `<label class="tg-alert-row">
+    <span class="tg-alert-text"><strong id="${id}-label">${esc(label)}</strong>
+      ${detail ? `<span class="tg-alert-detail" id="${id}-detail">${esc(detail)}</span>` : ""}</span>
+    <span class="switch tg-alert-switch"><input type="checkbox" role="switch" id="${id}" aria-labelledby="${id}-label"
+      ${detail ? `aria-describedby="${id}-detail"` : ""} ${checked ? "checked" : ""}><span aria-hidden="true"></span></span>
+  </label>`;
+}
+
 function viewTelegram() {
   const c = S.settings.telegram || {};
   const ev = c.events || {};
+  const groupEvents = c.group_events || {};
+  const groupSwitch = (key) =>
+    telegramSwitch(
+      "tg-policy-" + key,
+      t(key === "clients" ? "tg.client_events" : key === "server" ? "tg.startup_events" : "tg.group_" + key),
+      groupEvents[key] ?? key !== "monthly",
+      t(["clients", "server", "login"].includes(key) ? "tg.policy_desc_" + key : "tg.group_desc_" + key)
+    );
   return `
   <section class="section">
     <div class="section-head"><div><h2>${esc(t("tg.title"))}</h2><p class="muted small">${esc(t("tg.sub"))}</p></div></div>
@@ -32,6 +50,7 @@ function viewTelegram() {
       <label class="field"><span>${esc(t("tg.via"))}</span>
         <select data-field="via" id="tg-via" style="max-width:320px">${[
           ["direct", t("out.direct")],
+          ["auto", t("tg.auto")],
           ...S.upstreams.map((u) => ["up:" + u.id, u.name])
         ]
           .map(
@@ -40,9 +59,39 @@ function viewTelegram() {
           .join("")}</select>
         <span class="hint">${esc(t("tg.via_hint"))}</span></label>
       <label class="check" style="margin:0 0 14px"><input type="checkbox" id="tg-fb" ${c.fallback !== false ? "checked" : ""}><span>${esc(t("tg.fallback"))}</span></label>
-      ${c.enabled && S.tg_path ? `<p class="small warn-text" style="margin:-6px 0 12px">${th("tg.path_now", { name: `<bdi>${esc(exitName(S.tg_path.via))}</bdi>` })}</p>` : ""}
-      </div><div class="field"><span>${esc(t("tg.events"))}</span>
-        ${TG_KINDS.map((k) => `<label class="check"><input type="checkbox" id="tg-ev-${k}" ${ev[k] !== false ? "checked" : ""}><span>${esc(t("tg.ev_" + k))}</span></label>`).join("")}</div></div>
+      ${
+        c.enabled && (S.tg_path || c.via === "auto")
+          ? `<p class="small ${c.via === "auto" ? "muted" : "warn-text"}" style="margin:-6px 0 12px">
+        ${
+          S.tg_path
+            ? th(c.via === "auto" ? "tg.auto_path" : "tg.path_now", {
+                name: `<bdi>${esc(exitName(S.tg_path.via))}</bdi>`
+              })
+            : esc(t("tg.auto_wait"))
+        }</p>`
+          : ""
+      }
+      </div>
+      <fieldset class="pgroup tg-settings-block">
+        <legend>${esc(t("tg.personal_events"))}</legend>
+        <p class="tg-settings-hint">${esc(t("tg.personal_events_hint"))}</p>
+        ${TG_KINDS.map((key) =>
+          telegramSwitch(
+            "tg-ev-" + key,
+            t(key === "clients" ? "tg.client_events" : "tg.ev_" + key),
+            ev[key] ?? !["monthly", "clients"].includes(key),
+            key === "clients" ? t("tg.ev_clients") : ""
+          )
+        ).join("")}
+      </fieldset></div>
+      <fieldset class="pgroup tg-settings-block">
+        <legend>${esc(t("tg.group_policy"))}</legend>
+        <p class="tg-settings-hint">${esc(t("tg.group_policy_hint"))}</p>
+        <div class="tg-cols">
+          <div>${TG_GROUP_KINDS.slice(0, 3).map(groupSwitch).join("")}</div>
+          <div>${TG_GROUP_KINDS.slice(3).map(groupSwitch).join("")}</div>
+        </div>
+      </fieldset>
       <fieldset class="pgroup" style="margin:4px 0 12px"><legend>${esc(t("tg.clients_title"))}</legend>
         <label class="check"><input type="checkbox" id="tg-clients" ${c.clients !== false ? "checked" : ""}><span><b>${esc(t("tg.clients"))}</b></span></label>
         <p class="small muted" style="margin:6px 0 0">${esc(t("tg.clients_hint"))}</p>
@@ -93,6 +142,11 @@ function viewBotState(b) {
   return out.join("");
 }
 function bindTelegram() {
+  const via = $("#tg-via");
+  via.onchange = () => {
+    $("#tg-fb").disabled = via.value === "auto";
+  };
+  via.onchange();
   const body = () => {
     const events = {};
     TG_KINDS.forEach((k) => {
@@ -105,6 +159,7 @@ function bindTelegram() {
       lang: $("#tg-lang").value,
       via: $("#tg-via").value,
       events,
+      group_events: Object.fromEntries(TG_GROUP_KINDS.map((key) => [key, $("#tg-policy-" + key).checked])),
       fallback: $("#tg-fb").checked,
       // напоминания клиентам — та же галочка (1.23.0); поле остаётся для отката на 1.22.0
       control: $("#tg-control").checked,
@@ -159,7 +214,6 @@ function viewSecurity() {
     <div class="section-head"><h2>${esc(t("sec.title"))}</h2></div>
     <div class="panel panel-pad">
       <div class="kv" style="margin-bottom:14px">
-        ${group ? `<div><span>${esc(t("acc.username"))}</span><b><bdi>${esc(S.account.username)}</bdi></b></div>` : ""}
         <div><span>${esc(t("sec.session"))}</span><b>${esc(t("sec.session_val", { n: hours }))}</b></div>
         <div><span>${esc(t("sec.totp"))}</span><b><span class="state"><span class="dot ${on ? "ok" : ""}"></span>${esc(t(on ? "sec.on" : "sec.off"))}</span></b></div>
       </div>
@@ -183,7 +237,42 @@ function bindSecurity() {
   $("#totp-btn").onclick = on ? totpDisable : totpEnable;
   $("#pw-btn").onclick = changePassword;
 }
-bind.security = bindSecurity;
+
+function viewGroupAccount() {
+  const sections = [
+    ["account", "security"],
+    [GROUP_NOTIFICATIONS_TAB, "notifications"]
+  ];
+  return `
+    <header class="group-account-heading">
+      <h2>${esc(t("tab.account"))}</h2>
+      <bdi class="muted">${esc(S.account.username)}</bdi>
+    </header>
+    <nav id="group-account-nav" aria-label="${esc(t("tab.account"))}">
+      ${sections
+        .map(
+          ([route, name]) =>
+            `<a href="#${route}" data-account-view="${route}" ${tab === route ? 'aria-current="page"' : ""}>
+          ${esc(t("tab." + name))}</a>`
+        )
+        .join("")}
+    </nav>
+    ${groupNotificationsOpen() ? viewGroupTelegram() : viewSecurity()}`;
+}
+
+bind.account = () => {
+  $("#group-account-nav").onclick = (event) => {
+    const link = event.target.closest("a[data-account-view]");
+    if (!link || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    event.preventDefault();
+    if (link.dataset.accountView === tab) return;
+    goTab(link.dataset.accountView);
+    $("#group-account-nav [aria-current=page]")?.focus({ preventScroll: true });
+  };
+  if (groupNotificationsOpen()) bindGroupTelegram();
+  else bindSecurity();
+};
+
 /* ====================================================== администраторы групп */
 function viewAccounts() {
   const opened = $(".pool-status-dot[aria-expanded=true]");

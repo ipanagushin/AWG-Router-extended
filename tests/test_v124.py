@@ -122,6 +122,26 @@ class CardTest(unittest.TestCase):
             w, h, _ = self.status(lang)
             self.assertEqual((w, h), (1280, 1058), lang)
 
+    def test_group_and_client_cards_render_in_every_language(self):
+        for lang in tgcard.LANGS:
+            with self.subTest(lang=lang):
+                group = tgbot.Bot._card(lang, "group", {"clients": 5, "online": 3, "exits": (2, 3), "bytes": 7 * tgbot.GB})
+                listing = tgbot.Bot._card(lang, "clients", {"total": 5, "online": 3, "disabled": 1})
+                w, h, group_rows = decode(group)
+                self.assertEqual((w, h), (1280, tgcard.MENU_H - 2 * tgcard.ROW_H))
+                self.assertGreater(count(group_rows, tgcard.INK, row_box(3)), 100)
+                self.assertEqual(decode(listing)[:2], (1280, 2 * tgcard.PAD_Y + tgcard.HEAD + 3 * tgcard.ROW_H))
+                month = tgbot.Bot._card(lang, "month", {"period": "12.2026", "volumes": (23 * tgbot.GB, 21 * tgbot.GB,
+                                                                                          2 * tgbot.GB)})
+                self.assertEqual(decode(month)[:2], (1280, 2 * tgcard.PAD_Y + tgcard.HEAD + 4 * tgcard.ROW_H))
+                sizes = {key: tgbot.size_parts(amount, lang) for key, amount in
+                         (("month", tgbot.GB), ("total", 7 * tgbot.GB), ("remaining", 0))}
+                for state in ("online", "offline", "new", "off", "expired", "quota"):
+                    with self.subTest(state=state):
+                        card = tgbot.Bot._card(lang, "client", {**sizes, "status": state, "expires": "12.12.2026"})
+                        self.assertIsNotNone(card)
+                        self.assertEqual(decode(card)[:2], (1280, 2 * tgcard.PAD_Y + tgcard.HEAD + 5 * tgcard.ROW_H))
+
     def test_fast_enough_for_one_vcpu(self):
         t = time.perf_counter()
         tgcard.menu(tgbot.TEXTS["fa"], "fa", MENU)
@@ -265,10 +285,18 @@ class BotPictureTest(unittest.TestCase):
         self.assertEqual(p["media"]["media"], fid)
         self.assertIn("Server", p["media"]["caption"])
         self.assertEqual(self.bot._st["pic"], "menu")
-        n = self.tg.methods().count("editMessageMedia")
-        self.press("cl:0")                                          # дальше — подпись под той же картинкой
-        self.assertEqual(self.tg.methods().count("editMessageMedia"), n)
-        self.assertEqual(self.tg.last("editMessageCaption")["message_id"], mid)
+        self.press("cl:0")
+        p = self.tg.last("editMessageMedia")
+        self.assertEqual(p["message_id"], str(mid))
+        self.assertEqual(decode(p["file"])[:2], (1280, 505))
+        self.assertEqual(self.bot._st["pic"], "clients")
+        client = next(b["callback_data"] for row in p["reply_markup"]["inline_keyboard"]
+                      for b in row if b["callback_data"].startswith("c:"))
+        self.press(client)
+        p = self.tg.last("editMessageMedia")
+        self.assertEqual(p["message_id"], str(mid))
+        self.assertEqual(decode(p["file"])[0], 1280)
+        self.assertEqual(self.bot._st["pic"], "client")
 
     def test_refresh_with_same_numbers_keeps_picture(self):
         self.press("m")

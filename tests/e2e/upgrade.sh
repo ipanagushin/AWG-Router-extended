@@ -152,6 +152,8 @@ wait_server || fail "after the update the panel does not see the AmneziaWG serve
 s=$(state)
 cur=$(jq_py 'd["version"]["current"]' <<<"$s")
 [ "v$cur" = "$TO" ] || fail "after the update the panel says $cur, expected $TO"
+notes_url=$(jq_py 'd["version"]["notes_url"]' <<<"$s")
+[ "$notes_url" = "https://github.com/$REPO/releases/tag/$TO" ] || fail "unexpected footer release URL: $notes_url"
 ok "version $cur"
 [ "$(jq_py "any(c['public_key'] == '$pk' for c in d['clients'])" <<<"$s")" = True ] || fail "the client disappeared"
 ok "the client is still there"

@@ -2,6 +2,7 @@
   "name": "awg-router-extended",
   "private": true,
   "scripts": {
+    "test:telegram-ui": "node --test tests/telegram-ui.test.cjs",
     "format": "prettier --write \"app/static/**/*.{js,css,html,webmanifest}\"",
     "format:check": "prettier --check \"app/static/**/*.{js,css,html,webmanifest}\""
   },

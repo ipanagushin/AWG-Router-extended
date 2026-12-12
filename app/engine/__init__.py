@@ -70,6 +70,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.applied_exit_shares: dict[str, str] = {}
         self.last_error: str | None = None
         self.last_reconcile: float | None = None
+        self.telegram_vpn_ready = False
         self.events: list[dict] = []
         self.notifier = None          # notify.Notifier, задаёт app/panel.py
         self.traffic = Traffic()
@@ -498,6 +499,12 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self.balance_journal.append(rows, now)
         except Exception:  # noqa: BLE001
             log.exception("group balance journal")
+        groups = getattr(self, "telegram_groups", None)
+        if groups and rows:
+            try:
+                groups.balance(rows)
+            except Exception:
+                log.exception("group balance notification")
         if status == "applied":
             self._group_applied = {pk: self.group_bal.get(pk) for pk in self.group_balance_owners}
             self._bal_applied = dict(self.bal)
@@ -527,6 +534,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         except Exception:  # noqa: BLE001  — тревога по ресурсам не должна мешать применению правил
             log.exception("resources")
         with self.lock, self._group_apply_attempt():
+            self.telegram_vpn_ready = False
             st = self.store.snapshot()
             try:
                 t = self._fake if config.DRY_RUN else system.discover()
@@ -620,7 +628,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 try:
                     self.traffic.update(self.clients)
                     limits.enforce(self)
-                    limits.first_seen(self)
+                    limits.first_seen(self, simulated=t.kind == "demo")
                 except Exception:  # noqa: BLE001
                     log.exception("traffic/limits")
                 try:
@@ -757,6 +765,13 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 log.exception("shaping")
                 self.shape_state = {"state": "error", "error": msg_of(e)}
             self._pass_done()
+            self.telegram_vpn_ready = bool(listed and self._srv_up and self.applied_hash)
+            groups = getattr(self, "telegram_groups", None)
+            if groups and self.telegram_vpn_ready:
+                try:
+                    groups.exit_status(st)
+                except Exception:
+                    log.exception("group exit notification")
 
     def _kernel_blames(self, t: system.Target, st: dict, sniff, quic: bool, attr: str) -> bool:
         """Набор не встал, и в ошибке есть «label» или «limit»: виноваты ли метки соединений (attr "_labels") или

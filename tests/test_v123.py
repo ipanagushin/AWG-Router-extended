@@ -141,7 +141,8 @@ class BotSwitchApiTest(unittest.TestCase):
         from app import web
         tok = "123456:" + "A" * 35
         off = {k: False for k in notify.KINDS}
-        self.put({"enabled": True, "token": tok, "chat_id": "", "clients": True, "control": False, "events": off})
+        self.put({"enabled": True, "token": tok, "chat_id": "", "clients": True, "control": False, "events": off,
+                  "group_events": {"clients": True, "server": True}})
         with self.assertRaises(web.HTTPError) as cm:                 # уведомления без чата — некуда слать
             self.put({"enabled": True, "token": tok, "chat_id": "", "clients": True, "control": False,
                       "events": {k: True for k in notify.KINDS}})
@@ -252,7 +253,9 @@ class BotPathsTest(unittest.TestCase):
         from tests import panel_js
         js = panel_js.source()
         self.assertIn('fallback: $("#tg-fb").checked', js)
-        self.assertIn('th("tg.path_now"', js)
+        self.assertIn('"tg.path_now"', js)
+        self.assertIn('"tg.auto_path"', js)
+        self.assertIn('"tg.auto_wait"', js)
 
     def test_state_says_which_path(self):
         with open(os.path.join(os.path.dirname(__file__), "..", "app", "api", "state.py"), encoding="utf-8") as f:

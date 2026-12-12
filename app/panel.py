@@ -37,6 +37,8 @@ engine.notifier = notifier
 def _tg_route(via: str):
     """Путь к api.telegram.org: напрямую или через туннель выбранного выхода (не его резервом «Напрямую»)."""
     try:
+        if via.startswith("auto:"):
+            return engine.own_route("up:" + via[5:], direct=False, pool=True)
         return engine.own_route(via, direct=False)
     except MsgError as e:
         raise notify.NotifyError(str(e.msg), e.msg, net=True) from None
@@ -44,6 +46,7 @@ def _tg_route(via: str):
 
 notify.router = _tg_route
 notify.alt_routes = engine.alt_routes
+notify.pool_routes = engine.telegram_pool_routes
 # галочка «Если не получается — пробовать другие пути» — из сохранённых настроек на каждый запрос (без копии)
 notify.fallback_on = lambda: bool(store.peek(
     lambda st: ((st.get("settings") or {}).get("telegram") or {}).get("fallback", True)))
