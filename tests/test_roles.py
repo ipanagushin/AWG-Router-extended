@@ -850,6 +850,7 @@ class GroupAccountTest(unittest.TestCase):
         with (mock.patch.object(telegram.bot, "group_control", controller),
               mock.patch.object(telegram.engine.traffic, "scoped_month", return_value=([0, 0], {}, True)) as month,
               mock.patch.object(telegram.engine.traffic, "month", return_value=[tgbot.GB, 2 * tgbot.GB]) as by_client,
+              mock.patch.object(notify, "edit_photo", return_value={"message_id": 5}) as edit,
               mock.patch.object(notify, "send", return_value={"message_id": 6}) as report,
               mock.patch("app.tgcontrol.month_key", return_value="2027-01")):
             telegram.bot.handle({"message": {"chat": chat, "text": "/month prev", "from": {"id": 123}}}, cfg)
@@ -863,14 +864,14 @@ class GroupAccountTest(unittest.TestCase):
             query["data"] = "g:mc:prev:0"
             telegram.bot.handle({"callback_query": query}, cfg)
             by_client.assert_called_once_with("own", "2026-12")
-            listing = report.call_args.args[2]
-            self.assertIn("Private laptop", listing)
-            self.assertIn("↓ 2 ГБ ↑ 1 ГБ", listing)
-            self.assertNotIn("Foreign client", listing)
-            detail = report.call_args.args[4]["inline_keyboard"][0][0]["callback_data"]
-            query.update(data=detail, message={"chat": chat, "message_id": 6})
+            self.assertTrue(edit.call_args.args[3].startswith(b"\x89PNG"))
+            listing = edit.call_args.args[5]["inline_keyboard"]
+            self.assertIn("Private laptop", str(listing))
+            self.assertNotIn("Foreign client", str(listing))
+            detail = listing[0][0]["callback_data"]
+            query.update(data=detail)
             telegram.bot.handle({"callback_query": query}, cfg)
-            self.assertIn("Private laptop", sent.call_args.args[3])
+            self.assertIn("Private laptop", edit.call_args.args[4])
             keys, period = month.call_args.args
             self.assertEqual(list(keys), ["own"])
             self.assertEqual(period, "2026-12")
@@ -991,6 +992,8 @@ class GroupAccountTest(unittest.TestCase):
         self.assertNotIn("as_group", buttons())
 
     def test_group_bot_exit_quality_and_delegation_use_the_same_access_as_the_panel(self):
+        from tests.test_v124 import FileTG
+
         auth.create_account("boris", "boris-test-password")
         auth.create_account("vera", "vera-test-password")
         cfg = notify.defaults() | {"enabled": True, "control": True, "token": "12345:t", "chat_id": "123", "_groups": True}
@@ -1018,38 +1021,43 @@ class GroupAccountTest(unittest.TestCase):
         self.enterContext(mock.patch.object(telegram.engine, "exit_availability", SimpleNamespace(
             last_hour=lambda ids, owner, now: {"exits": {ids[0]: [{"checks": [1, 0, 0]}, {"aggregated": [0, 1, 0]}]}},
         )))
-        wire = self.enterContext(mock.patch.object(notify, "_call", return_value={}))
-        self.enterContext(mock.patch.object(notify, "send", side_effect=[{"message_id": 6}, {"message_id": 7}, {"message_id": 8}]))
-        self.enterContext(mock.patch.object(notify, "send_photo", return_value={"message_id": 5}))
+        self.enterContext(mock.patch.object(telegram.engine, "acct_state", "ok"))
+        self.enterContext(mock.patch.object(telegram.engine.traffic, "out_used", return_value=tgbot.GB))
+        tg = FileTG()
+        self.enterContext(mock.patch.object(notify, "_post", tg))
         self.enterContext(mock.patch.object(telegram.bot, "_st", {}))
         self.enterContext(mock.patch.object(telegram.bot, "_panel_msgs", []))
         self.enterContext(mock.patch.object(telegram.bot, "_save"))
-        self.enterContext(mock.patch("app.tgcontrol.GroupMenu._card", return_value=b"png"))
         controller = type(telegram.bot.group_control)(telegram._group_identity, telegram._group_bot_ops)
         self.enterContext(mock.patch.object(telegram.bot, "group_control", controller))
         chat = {"id": 123, "type": "private"}
         sender = {"id": 123}
 
-        def press(data, mid=6, **message):
+        def press(data, mid=None):
+            mid = menu._panel_msgs[0] if mid is None else mid
             telegram.bot.handle({"callback_query": {"id": "callback", "data": "g:" + data, "from": sender,
-                                                    "message": {"chat": chat, "message_id": mid, **message}}}, cfg)
-
-        def screen():
-            return next(call.args[2] for call in reversed(wire.call_args_list) if call.args[1] == "editMessageText")
+                                                    "message": {"chat": chat, "message_id": mid}}}, cfg)
 
         telegram.bot.handle({"message": {"chat": chat, "text": "/group", "from": sender}}, cfg)
-        press("ex", mid=5, photo=[{"file_id": "image"}])
+        menu, scoped = controller.menu_for(chat, sender, cfg)
+        press("ex")
+        self.assertIn("g:eo:own", str(tg.screen()["reply_markup"]))
+        self.assertIn("g:eo:shared", str(tg.screen()["reply_markup"]))
+        self.assertNotIn("hidden", str(tg.screen()["reply_markup"]))
         press("eo:shared")
-        delegated_buttons = str(screen()["reply_markup"])
+        self.assertTrue(tg.last("editMessageMedia")["file"].startswith(b"\x89PNG"))
+        delegated_buttons = str(tg.screen()["reply_markup"])
         self.assertIn("g:eq:shared", delegated_buttons)
         self.assertIn("g:gd:shared", delegated_buttons)
         self.assertNotIn("g:ea:shared", delegated_buttons)
         press("eq:shared")
-        quality = screen()["text"]
+        self.assertTrue(tg.last("editMessageMedia")["file"].startswith(b"\x89PNG"))
+        quality = tg.screen()["text"]
         self.assertIn("ICMP · 3/4", quality)
         self.assertIn("TLS · 2/2 · 71 мс", quality)
         self.assertIn("UDP · 5/6", quality)
-        self.assertIn("🟩 🟨", quality)
+        self.assertIn("🟩 В норме", quality)
+        self.assertIn("🟨 Пропуски", quality)
 
         ops = telegram._group_bot_ops("anna", "123", "linked", cfg["token"])
         with self.assertRaises(HTTPError):
@@ -1064,30 +1072,28 @@ class GroupAccountTest(unittest.TestCase):
         press("ea:own")
         press("eg:own")
         telegram.bot.handle({"message": {"chat": chat, "text": "vera", "from": sender,
-                                         "reply_to_message": {"message_id": 7}}}, cfg)
+                                         "reply_to_message": {"message_id": menu._ask["msg"]}}}, cfg)
         self.assertEqual(ops.exit_sharing("own")["groups"], ["vera"])
-        press("er:own:vera", mid=8)
-        markup = screen()["reply_markup"]["inline_keyboard"]
+        press("er:own:vera")
+        markup = tg.screen()["reply_markup"]["inline_keyboard"]
         confirm = markup[0][0]["callback_data"].removeprefix("g:")
         self.assertTrue(confirm.startswith("ec:"))
         self.assertEqual(ops.exit_sharing("own")["groups"], ["vera"])
-        menu, scoped = controller.menu_for(chat, sender, cfg)
         with mock.patch.object(tgbot.time, "monotonic", return_value=menu._revoke[-1]):
             with self.assertRaises(tgbot.BotError):
-                menu.revoke_share(scoped, confirm.removeprefix("ec:"), {"message_id": 8})
+                menu.revoke_share(scoped, confirm.removeprefix("ec:"), {"message_id": menu._panel_msgs[0]})
         self.assertEqual(ops.exit_sharing("own")["groups"], ["vera"])
-        press("er:own:vera", mid=8)
-        confirm = screen()["reply_markup"]["inline_keyboard"][0][0]["callback_data"].removeprefix("g:")
-        press(confirm, mid=8)
+        press("er:own:vera")
+        confirm = tg.screen()["reply_markup"]["inline_keyboard"][0][0]["callback_data"].removeprefix("g:")
+        press(confirm)
         self.assertEqual(ops.exit_sharing("own")["groups"], [])
         action = tggroups.GroupNotifications._buttons("exit", ("shared", "boris", "unavailable", None), "linked", "ru")
         data = action["inline_keyboard"][0][0]["callback_data"].removeprefix("g:")
-        with mock.patch.object(notify, "send", return_value={"message_id": 10}) as reply:
-            press(data, mid=100)
-            self.assertIn("TLS · 2/2 · 71 мс", reply.call_args.args[2])
-            self.store.mutate(lambda st: Store.upstream(st, "shared").update(shared_groups=[]))
-            press(data, mid=100)
-            self.assertEqual(reply.call_args.args[2], tgbot.tr("ru", "gone_exit"))
+        press(data, mid=100)
+        self.assertIn("TLS · 2/2 · 71 мс", tg.last("sendPhoto")["caption"])
+        self.store.mutate(lambda st: Store.upstream(st, "shared").update(shared_groups=[]))
+        press(data, mid=100)
+        self.assertEqual(tg.last("sendMessage")["text"], tgbot.tr("ru", "gone_exit"))
 
     def test_startup_clients_require_live_access_a_current_share_and_the_same_bot(self):
         cfg = notify.defaults() | {"enabled": True, "token": "12345:test"}

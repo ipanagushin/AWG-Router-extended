@@ -1905,12 +1905,13 @@ class RecoverRenamedTest(unittest.TestCase):
 class BotLogoTest(unittest.TestCase):
     """Новая картинка меню бота: file_id прежней (сохранённый до обновления) не берётся."""
 
-    def test_logo_white_and_taller(self):
+    def test_logo_is_a_landscape_png(self):
         with open(tgbot.LOGO, "rb") as f:
             head = f.read(24)
         self.assertEqual(head[:8], b"\x89PNG\r\n\x1a\n")
-        self.assertEqual(int.from_bytes(head[16:20], "big"), 1200)
-        self.assertEqual(int.from_bytes(head[20:24], "big"), 780)
+        width, height = int.from_bytes(head[16:20], "big"), int.from_bytes(head[20:24], "big")
+        self.assertGreater(width, height)
+        self.assertGreater(height, 0)
 
     def test_cached_id_of_old_picture_not_used(self):
         src = read("app", "tgbot.py")

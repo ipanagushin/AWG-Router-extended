@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 import zlib
+from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
 
@@ -89,6 +90,16 @@ class AtlasTest(unittest.TestCase):
     def test_atlas_is_small(self):
         self.assertLess(os.path.getsize(tgcard.ATLAS), 1024 * 1024)
 
+    def test_brand_matches_panel_and_the_fallback_photo(self):
+        index = tgcard.BRAND_SVG.parent.parent / "index.html"
+        markup = index.read_text(encoding="utf-8")
+        self.assertIn(f"<title>{tgcard.BRAND}</title>", markup)
+        self.assertIn(f'src="static/icons/{tgcard.BRAND_SVG.name}"', markup)
+        self.assertEqual(decode(tgcard.brand()), decode(Path(tgbot.LOGO).read_bytes()))
+        _, _, rows = decode(tgcard.brand())
+        mark = (tgcard.PAD_X, tgcard.PAD_Y, tgcard.PAD_X + tgcard.LOGO_SIZE, tgcard.PAD_Y + tgcard.LOGO_SIZE)
+        self.assertGreater(count(rows, (87, 218, 192), mark), 50)
+
     def test_picture_texts_in_every_language(self):
         keys = [k for k in tgbot.TEXTS["en"] if k.startswith(("pc_", "ps_"))]
         self.assertGreaterEqual(len(keys), 25)
@@ -120,7 +131,7 @@ class CardTest(unittest.TestCase):
             w, h, _ = self.menu(lang)
             self.assertEqual((w, h), (1280, 800), lang)
             w, h, _ = self.status(lang)
-            self.assertEqual((w, h), (1280, 1058), lang)
+            self.assertEqual((w, h), (1280, tgcard.STATUS_H), lang)
 
     def test_group_and_client_cards_render_in_every_language(self):
         for lang in tgcard.LANGS:
@@ -147,6 +158,28 @@ class CardTest(unittest.TestCase):
         tgcard.menu(tgbot.TEXTS["fa"], "fa", MENU)
         tgcard.status(tgbot.TEXTS["fa"], "fa", STATUS)
         self.assertLess(time.perf_counter() - t, 2.0)              # здесь ~50 мс; запас на медленный CI
+
+    def test_stats_cards_and_availability_history_in_every_language(self):
+        for lang in tgcard.LANGS:
+            with self.subTest(lang=lang):
+                sizes = ("10", "u_gb"), ("0", "u_mb")
+                for kind, data in (
+                    ("exits", {"up": 0, "total": 2, "disabled": 1}),
+                    ("exit", {"active": 0, "speed": ("0.0", "0.0"), "month": sizes[0],
+                              "remaining": sizes[1], "quota_reached": True, "cap": (200, "—")}),
+                    ("month-clients", {"rows": [("Клиент Москва", *sizes, 1.0), ("#2", *sizes[::-1], 0.1)]}),
+                ):
+                    self.assertEqual(decode(tgbot.Bot._card(lang, kind, data))[0], tgcard.W)
+                data = {"probes": {"ICMP": None, "TLS": [2, 2], "UDP": None}, "udp_enabled": False,
+                        "timeline": [0, 1, 2, 3]}
+                w, h, rows = decode(tgbot.Bot._card(lang, "quality", data))
+                for color in tgcard.HISTORY_COLORS:
+                    self.assertGreater(count(rows, color, (0, h - tgcard.PAD_Y - 36, w, h - tgcard.PAD_Y), tol=0), 100)
+        self.assertIsNone(tgbot.Bot._card("en", "quality", {"probes": {}, "timeline": [0] * 12, "udp_enabled": True}))
+        self.assertIsNone(tgbot.Bot._card("en", "exit", {"active": None, "month": None}))
+        current = tgbot.Bot._card("en", "quality", {"probes": {"TLS": [1, 2]}, "timeline": [0] * 12,
+                                                    "udp_enabled": True})
+        self.assertEqual(decode(current)[1], 2 * tgcard.PAD_Y + tgcard.HEAD + tgcard.ROW_H)
 
     def test_icons_and_values_mirror_in_persian(self):
         """fa — справа налево: значки у правого края, значения у левого; en — наоборот."""
@@ -201,13 +234,14 @@ class CardTest(unittest.TestCase):
         """«Работает» — зелёная пометка; сервер недоступен — красная; есть новая версия и DNS не отвечает — строки
         под названиями, синяя и оранжевая."""
         _, _, ok = self.status()
-        head = (tgcard.W // 2, tgcard.PAD_Y, tgcard.W - tgcard.PAD_X, tgcard.PAD_Y + 64)
+        pill_top = tgcard.PAD_Y + tgcard.HEAD - 6
+        head = (tgcard.PAD_X, pill_top, tgcard.W - tgcard.PAD_X, pill_top + 64)
         self.assertGreater(count(ok, tgcard.PILL[True][0], head, tol=6), 2000)
         _, _, bad = self.status(ok=False, latest="1.25.0", engine=("go",),
                                 dns={"state": "on", "listen": "10.8.1.1", "encrypt": "doh", "upstream_error": True})
         self.assertGreater(count(bad, tgcard.PILL[False][0], head, tol=6), 2000)
         self.assertEqual(count(bad, tgcard.PILL[True][0], head, tol=6), 0)
-        top = tgcard.PAD_Y + tgcard.HEAD
+        top = tgcard.PAD_Y + tgcard.STATUS_HEAD
         sub = lambda i: row_box(i, tgcard.PAD_X + 40, 700, top)
         self.assertGreater(count(bad, tgcard.BLUE, sub(0)), 100)      # «available 1.25.0»
         self.assertGreater(count(bad, tgcard.ORANGE, sub(4)), 100)    # «DNS servers don't answer»
@@ -276,7 +310,7 @@ class BotPictureTest(unittest.TestCase):
         p = self.tg.last("editMessageMedia")
         self.assertEqual(p["message_id"], str(mid))
         self.assertEqual(json.loads(p["media"])["media"], "attach://card")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1058))
+        self.assertEqual(decode(p["file"])[:2], (1280, tgcard.STATUS_H))
         self.assertEqual(self.bot._st["pic"], "status")
         self.assertEqual(self.bot._panel_msgs, [mid])
         self.press("sv")
@@ -303,6 +337,15 @@ class BotPictureTest(unittest.TestCase):
         self.assertNotIn("editMessageMedia", self.tg.methods())
         self.assertEqual(self.tg.methods()[-2], "editMessageCaption")
 
+    def test_old_menu_photo_is_replaced_on_a_text_screen(self):
+        self.bot._st.pop("pic_brand")
+        self.bot._st["menu_pic"].pop("brand")
+        self.press("sv")
+        p = self.tg.last("editMessageMedia")
+        self.assertIn("Server", json.loads(p["media"])["caption"])
+        self.assertEqual(decode(p["file"])[:2], (1280, tgcard.MENU_H))
+        self.assertEqual(self.bot._st["pic_brand"], tgbot.logo_sum())
+
     def test_refresh_after_status_draws_menu(self):
         self.press("st")
         self.press("m")
@@ -317,7 +360,7 @@ class BotPictureTest(unittest.TestCase):
     def test_status_command_sends_picture(self):
         self.upd(msg("/status", uid=40))
         p = self.tg.last("sendPhoto")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1058))
+        self.assertEqual(decode(p["file"])[:2], (1280, tgcard.STATUS_H))
         self.assertEqual(self.bot._st["pic"], "status")
         self.assertEqual(self.bot._panel_msgs, [self.tg.next_id])
 
@@ -339,7 +382,7 @@ class BotPictureTest(unittest.TestCase):
         with mock.patch.object(notify, "_post", tg):
             self.press("st")
         p = self.tg.last("sendPhoto")
-        self.assertEqual(decode(p["file"])[:2], (1280, 1058))
+        self.assertEqual(decode(p["file"])[:2], (1280, tgcard.STATUS_H))
 
 
 class MenuInfoTest(unittest.TestCase):
