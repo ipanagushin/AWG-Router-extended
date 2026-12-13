@@ -260,9 +260,39 @@ function viewTelegramCampaigns() {
         <button class="btn" type="submit" disabled>${esc(t("btn.save"))}</button>
       </form>
       <form class="panel panel-pad tg-compose" id="tg-campaign-form">
-        <div class="tg-compose-fields">
-        <label class="field"><span>${esc(t("tg.message"))}</span>
-          <textarea id="tg-message" name="text" data-field="text" rows="4" maxlength="4096"></textarea></label>
+        <div class="tg-compose-message">
+        <div class="field tg-editor">
+          <div class="tg-editor-head">
+            <label for="tg-message">${esc(t("tg.message"))}</label>
+            <select id="tg-format" name="format" aria-label="${esc(t("tg.format"))}">
+              <option value="markdown">Markdown</option>
+              <option value="plain">${esc(t("tg.plain"))}</option>
+            </select>
+          </div>
+          <div class="tg-editor-tools" id="tg-editor-tools" role="group" aria-label="${esc(t("tg.format"))}">
+            ${[
+              ["bold", "<b>B</b>"],
+              ["italic", "<i>I</i>"],
+              ["strike", "<s>S</s>"],
+              ["code", "<code>&lt;/&gt;</code>"],
+              ["link", "↗"],
+              ["list", "• ≡"]
+            ]
+              .map(([style, label]) => {
+                const name = esc(t("tg.mark_" + style));
+                return `<button class="btn" type="button" data-mark="${style}" aria-label="${name}" title="${name}">${label}</button>`;
+              })
+              .join("")}
+          </div>
+          <textarea id="tg-message" name="text" data-field="text" rows="5" maxlength="16384"
+            dir="auto" aria-describedby="tg-message-count"></textarea>
+          <div class="tg-link-editor" id="tg-link-editor" hidden>
+            <input id="tg-link-url" aria-label="${esc(t("tg.link_url"))}" type="url" dir="ltr" placeholder="https://" disabled>
+            <button type="button" class="btn" id="tg-cancel-link">${esc(t("btn.cancel"))}</button>
+            <button type="button" class="btn primary" id="tg-insert-link">${esc(t("tg.link_insert"))}</button>
+          </div>
+          <span class="hint tg-message-count" id="tg-message-count" dir="ltr"></span>
+        </div>
         <div class="tg-attachment">
           <label class="field"><span>${esc(t("tg.photo"))}</span>
             <input id="tg-photo" name="photo" data-field="photo" type="file" accept="image/png,image/jpeg">
@@ -270,6 +300,17 @@ function viewTelegramCampaigns() {
           </label>
           <button type="button" class="btn" id="tg-remove-photo" hidden>${esc(t("tg.photo_remove"))}</button>
         </div>
+        </div>
+        <aside class="tg-preview" aria-labelledby="tg-preview-title">
+        <h3 id="tg-preview-title">${esc(t("tg.preview"))}</h3>
+        <div class="tg-preview-message">
+          <img id="tg-preview-photo" alt="${esc(t("tg.photo"))}" hidden>
+          <div id="tg-preview-text">${esc(t("tg.preview_empty"))}</div>
+        </div>
+        <p id="tg-preview-audience" class="muted small" aria-live="polite"></p>
+        <p id="tg-preview-time" class="muted small" hidden></p>
+        </aside>
+        <div class="tg-compose-delivery">
         <label class="field"><span>${esc(t("tg.audience"))}</span>
           <select id="tg-audience" name="audience"><option value="all">${esc(t("tg.all_admins"))}</option>
           <option value="selected">${esc(t("tg.selected_admins"))}</option></select></label>
@@ -297,15 +338,6 @@ function viewTelegramCampaigns() {
           </div>
         </div>
         </div>
-        <aside class="tg-preview" aria-labelledby="tg-preview-title">
-        <h3 id="tg-preview-title">${esc(t("tg.preview"))}</h3>
-        <div class="tg-preview-message">
-          <img id="tg-preview-photo" alt="${esc(t("tg.photo"))}" hidden>
-          <div id="tg-preview-text">${esc(t("tg.preview_empty"))}</div>
-        </div>
-        <p id="tg-preview-audience" class="muted small" aria-live="polite"></p>
-        <p id="tg-preview-time" class="muted small" hidden></p>
-        </aside>
         <div class="tg-compose-submit"><button type="submit" class="btn primary" disabled>${esc(t("tg.send_now"))}</button></div>
       </form>
       <div class="panel panel-pad">
@@ -316,6 +348,130 @@ function viewTelegramCampaigns() {
     </section>`;
 }
 
+function renderCampaignPreview(node, { text, entities }) {
+  const fragment = document.createDocumentFragment();
+  const tags = { bold: "strong", italic: "em", strikethrough: "s", code: "code", pre: "pre", text_link: "a" };
+  let end = 0;
+  for (let i = 0; i < entities.length;) {
+    const { offset, length } = entities[i];
+    fragment.append(text.slice(end, offset));
+    let parent = fragment;
+    do {
+      const { type, url } = entities[i++];
+      if (!Object.hasOwn(tags, type)) continue;
+      const element = document.createElement(tags[type]);
+      if (type === "text_link" && /^https?:\/\//i.test(url)) {
+        element.href = url;
+        element.target = "_blank";
+        element.rel = "noopener noreferrer";
+      }
+      parent.append(element);
+      parent = element;
+    } while (entities[i]?.offset === offset && entities[i].length === length);
+    end = offset + length;
+    parent.append(text.slice(offset, end));
+  }
+  fragment.append(text.slice(end));
+  node.replaceChildren(fragment);
+}
+
+function bindCampaignTools(input, toolbar, changed) {
+  const linkEditor = $("#tg-link-editor"),
+    address = $("#tg-link-url"),
+    addLink = $("#tg-insert-link");
+  const hideLink = () => {
+    linkEditor.hidden = address.disabled = true;
+    address.value = "";
+    address.setCustomValidity("");
+  };
+  const cancelLink = () => {
+    hideLink();
+    input.focus();
+  };
+  $("#tg-cancel-link").onclick = cancelLink;
+  address.oninput = () => address.setCustomValidity("");
+  address.onkeydown = (event) => {
+    if (event.key === "Enter" || event.key === "Escape") {
+      event.preventDefault();
+      if (event.key === "Enter") addLink.click();
+      else cancelLink();
+    }
+  };
+  input.addEventListener("input", hideLink);
+  const insert = (style) => {
+    hideLink();
+    const start = input.selectionStart,
+      end = input.selectionEnd;
+    const selected = input.value.slice(start, end);
+    const replace = (value, from, to = from) => {
+      if (input.value.length - (end - start) + value.length > input.maxLength) return;
+      input.setRangeText(value, start, end);
+      input.focus();
+      input.setSelectionRange(start + from, start + to);
+      changed();
+    };
+    if (style === "link") {
+      linkEditor.hidden = address.disabled = false;
+      addLink.onclick = () => {
+        let url;
+        try {
+          url = new URL(address.value);
+        } catch {
+          // reportValidity below will focus the invalid address.
+        }
+        address.setCustomValidity(
+          url && ["http:", "https:"].includes(url.protocol) && !url.username && !url.password ? "" : t("tg.link_error")
+        );
+        if (!address.reportValidity()) return;
+        hideLink();
+        const label = (selected.trim().replace(/\s+/g, " ") || url.hostname).replace(/[\\\[\]]/g, "\\$&");
+        const href = url.href.replace(/[()]/g, (char) => (char === "(" ? "%28" : "%29"));
+        replace(`[${label}](${href})`, 1, 1 + label.length);
+      };
+      address.focus();
+    } else if (style === "list") {
+      const prefix = start && input.value[start - 1] !== "\n" ? "\n" : "";
+      const value =
+        prefix +
+        selected
+          .split("\n")
+          .map((line) => "- " + line)
+          .join("\n");
+      replace(value, value.length);
+    } else {
+      const marker = { bold: "**", italic: "*", strike: "~~", code: "`" }[style];
+      if (marker) {
+        const value = selected
+          ? selected
+              .split("\n")
+              .map((line) => {
+                const trimmed = line.trim();
+                return trimmed ? line.replace(trimmed, marker + trimmed + marker) : line;
+              })
+              .join("\n")
+          : marker + marker;
+        replace(value, selected ? value.length : marker.length);
+      }
+    }
+  };
+  toolbar.onpointerdown = (event) => {
+    if (event.target.closest("[data-mark]")) event.preventDefault();
+  };
+  toolbar.onclick = (event) => {
+    const button = event.target.closest("[data-mark]");
+    if (button) insert(button.dataset.mark);
+  };
+  input.onkeydown = (event) => {
+    if (toolbar.hidden || !(event.ctrlKey || event.metaKey) || event.altKey || event.shiftKey) return;
+    const key = event.key.toLowerCase();
+    if (key === "b" || key === "i") {
+      event.preventDefault();
+      insert(key === "b" ? "bold" : "italic");
+    }
+  };
+  return hideLink;
+}
+
 function bindTelegramCampaigns() {
   const root = $("#tg-campaigns");
   if (!root) return;
@@ -323,6 +479,10 @@ function bindTelegramCampaigns() {
     form = $("#tg-campaign-form"),
     accounts = $("#tg-campaign-accounts");
   const list = $("#tg-campaign-list");
+  const format = $("#tg-format"),
+    toolbar = $("#tg-editor-tools"),
+    counter = $("#tg-message-count"),
+    message = form.elements.text;
   const photo = $("#tg-photo"),
     previewPhoto = $("#tg-preview-photo"),
     previewText = $("#tg-preview-text"),
@@ -333,12 +493,54 @@ function bindTelegramCampaigns() {
     photoRead = 0,
     linkedCount = 0,
     campaignZone = "UTC";
-  const preview = () => {
-    const text = form.elements.text;
-    if (previewText && text) {
-      previewText.textContent = text.value.trim() || (photoData ? "" : t("tg.preview_empty"));
-      previewText.hidden = !!photoData && !text.value.trim();
+  let lastPreview = "",
+    previewTimer,
+    previewRevision = 0;
+  const showText = (data) => {
+    previewText.hidden = !!photoData && !data.text;
+    if (data.entities.length) renderCampaignPreview(previewText, data);
+    else previewText.textContent = data.text || (photoData ? "" : t("tg.preview_empty"));
+    message.setCustomValidity(data.length > data.limit ? t(photoData ? "err.tg_caption" : "err.tg_message_limit") : "");
+    if (counter) {
+      counter.textContent = `${data.length} / ${data.limit}`;
+      counter.classList.toggle("warn-text", data.length > data.limit);
     }
+  };
+  const previewMessage = () => {
+    const text = message.value.trim();
+    const mode = format?.value || "plain";
+    const limit = photoData ? 1000 : 4096;
+    const key = JSON.stringify([text, mode, limit]);
+    if (lastPreview === key) return;
+    lastPreview = key;
+    if (previewTimer) clearTimeout(previewTimer);
+    const revision = ++previewRevision;
+    const literal = { text, entities: [], length: text.length, limit };
+    if (mode === "plain" || !text) {
+      showText(literal);
+      return;
+    }
+    message.setCustomValidity("");
+    if (counter) {
+      counter.textContent = `… / ${limit}`;
+      counter.classList.remove("warn-text");
+    }
+    previewTimer = setTimeout(async () => {
+      if (!root.isConnected) return;
+      try {
+        const data = await api("POST", "telegram/campaigns/preview", { text, format: mode, has_photo: !!photoData });
+        if (root.isConnected && revision === previewRevision) showText(data);
+      } catch (e) {
+        if (root.isConnected && revision === previewRevision && !(e instanceof AuthError)) {
+          lastPreview = "";
+          showText(literal);
+          if (counter) counter.textContent = t("tg.preview_error");
+        }
+      }
+    }, 140);
+  };
+  const preview = () => {
+    if (previewText && message) previewMessage();
     if (previewPhoto) {
       previewPhoto.hidden = !photoData;
       if (photoData) previewPhoto.src = photoData;
@@ -357,10 +559,17 @@ function bindTelegramCampaigns() {
   };
   const setPhoto = (value) => {
     photoData = value;
-    form.elements.text.maxLength = value ? 1000 : 4096;
-    form.elements.text.setCustomValidity(value && form.elements.text.value.length > 1000 ? t("err.tg_caption") : "");
+    message.maxLength = format?.value === "markdown" ? 16384 : value ? 1000 : 4096;
     preview();
   };
+  const hideLink = format && toolbar ? bindCampaignTools(message, toolbar, preview) : null;
+  if (hideLink) {
+    format.onchange = () => {
+      toolbar.hidden = format.value === "plain";
+      hideLink();
+      setPhoto(photoData);
+    };
+  }
   if (photo) {
     photo.onchange = () => {
       const request = ++photoRead;
@@ -388,7 +597,7 @@ function bindTelegramCampaigns() {
       photo.value = "";
       photo.onchange();
     };
-    form.elements.text.oninput = () => setPhoto(photoData);
+    message.oninput = preview;
     form.elements.anchor.oninput = preview;
   }
   const showError = (e) => {
@@ -551,6 +760,7 @@ function bindTelegramCampaigns() {
       const { text, anchor, mode: frequency, audience, every, unit } = form.elements;
       await api("POST", "telegram/campaigns", {
         text: text.value,
+        ...(format ? { format: format.value } : {}),
         anchor: anchor.value,
         mode: frequency.value,
         every: Number(every.value),
@@ -559,6 +769,8 @@ function bindTelegramCampaigns() {
         ...(photoData ? { photo: photoData.split(",")[1] } : {})
       });
       form.reset();
+      if (toolbar) toolbar.hidden = false;
+      hideLink?.();
       if (photo) {
         ++photoRead;
         setPhoto("");

@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from . import notify, tggroups
+from . import notify, tgcompose, tggroups
 from .checks import bad
 
 log = logging.getLogger("awgr.telegram.schedule")
@@ -24,6 +24,8 @@ STARTUP_DELAY = 300
 PHOTO_BYTES = 2 * 1024 * 1024
 PHOTOS_TOTAL = 12 * 1024 * 1024  # base64 bytes kept in scheduled jobs and in a backup
 CAPTION_UNITS = 1000
+MESSAGE_UNITS = 4096
+SOURCE_UNITS = 16384
 
 
 def _zone(name: str):
@@ -102,7 +104,31 @@ def _state(st: dict) -> dict:
     return st.setdefault("telegram_schedule", {})
 
 
-def _content(body: dict) -> tuple[str, str | None]:
+def _message(body: dict, photo: bool) -> tuple[str, str, dict]:
+    source, mode = body.get("text", ""), body.get("format", "plain")
+    if not isinstance(source, str) or mode not in ("plain", "markdown"):
+        bad("err.bad_value", field="text")
+    try:
+        if tgcompose.units(source) <= SOURCE_UNITS:
+            source = source.strip()
+            if mode == "markdown":
+                source = source.replace("\r\n", "\n").replace("\r", "\n")
+            text, entities = tgcompose.render(source, mode)
+            return source, mode, {"text": text, "entities": entities, "length": tgcompose.units(text),
+                                  "limit": CAPTION_UNITS if photo else MESSAGE_UNITS}
+    except UnicodeEncodeError:
+        pass
+    bad("err.bad_value", field="text")
+
+
+def preview(body: dict) -> dict:
+    photo = body.get("has_photo", False)
+    if type(photo) is not bool:
+        bad("err.bad_value", field="photo")
+    return _message(body, photo)[2]
+
+
+def _content(body: dict) -> dict:
     photo = body.get("photo")
     if photo is not None:
         if not isinstance(photo, str) or not photo or len(photo) > 4 * ((PHOTO_BYTES + 2) // 3):
@@ -115,19 +141,12 @@ def _content(body: dict) -> tuple[str, str | None]:
         jpeg = data.startswith(b"\xff\xd8\xff") and data.endswith(b"\xff\xd9")
         if not (png or jpeg) or len(data) > PHOTO_BYTES:
             bad("err.tg_photo", field="photo")
-    text = body.get("text", "")
-    if not isinstance(text, str):
-        bad("err.bad_value", field="text")
-    text = text.strip()
-    try:
-        length = len(text.encode("utf-16-le")) // 2
-    except UnicodeEncodeError:
-        bad("err.bad_value", field="text")
-    if photo and length > CAPTION_UNITS:
+    source, mode, rendered = _message(body, bool(photo))
+    if photo and rendered["length"] > rendered["limit"]:
         bad("err.tg_caption", field="text")
-    if not photo and not 1 <= length <= 4096:
-        bad("err.bad_value", field="text")
-    return text, photo
+    if not photo and not 1 <= rendered["length"] <= rendered["limit"]:
+        bad("err.tg_message_limit" if rendered["length"] else "err.bad_value", field="text")
+    return {"text": source, "photo": photo, **({"format": mode} if mode != "plain" else {})}
 
 
 def _audience(value):
@@ -140,7 +159,7 @@ def _audience(value):
 def backup_schedule(st: dict) -> dict:
     state = st.get("telegram_schedule", {})
     return {"zone": state.get("zone", "UTC"), "campaigns": {
-        cid: {key: job[key] for key in ("text", "accounts", "schedule", "cursor", "photo") if key in job}
+        cid: {key: job[key] for key in ("text", "format", "accounts", "schedule", "cursor", "photo") if key in job}
         for cid, job in state.get("campaigns", {}).items()
         if job["status"] in ("active", "paused") and "at" not in job["schedule"]
         and (job["schedule"]["mode"] != "once" or job["cursor"] < 0)
@@ -161,13 +180,13 @@ def clean_schedule(raw) -> dict:
         cursor = job.get("cursor", -1)
         if not isinstance(schedule, dict) or type(cursor) is not int or not -1 <= cursor <= 6_000_000_000:
             bad("err.backup_format")
-        text, photo = _content(job)
-        size += len(photo or "")
+        content = _content(job)
+        size += len(content["photo"] or "")
         if size > PHOTOS_TOTAL:
             bad("err.tg_photo_space", field="photo")
         jobs[cid] = {"schedule": _schedule(schedule.get("anchor"), schedule.get("mode"),
                                             schedule.get("every"), schedule.get("unit")),
-                     "text": text, "photo": photo, "accounts": _audience(job.get("accounts")),
+                     **content, "accounts": _audience(job.get("accounts")),
                      "cursor": cursor, "status": "paused", "run": None, "last": None}
     return {"zone": zone, "campaigns": jobs}
 
@@ -221,7 +240,8 @@ class Scheduler:
 
     def create(self, body: dict, now: float | None = None) -> str:
         now = time.time() if now is None else now
-        text, photo = _content(body)
+        content = _content(body)
+        photo = content["photo"]
         audience = _audience(body.get("accounts"))
         schedule = ({"mode": "once", "at": now} if body.get("mode") == "now" else
                     _schedule(body.get("anchor"), body.get("mode"), body.get("every"), body.get("unit")))
@@ -240,7 +260,7 @@ class Scheduler:
             campaigns = state.setdefault("campaigns", {})
             if photo and sum(len(job.get("photo") or "") for job in campaigns.values()) + len(photo) > PHOTOS_TOTAL:
                 bad("err.tg_photo_space", field="photo")
-            campaigns[cid] = {"text": text, "photo": photo, "accounts": audience,
+            campaigns[cid] = {**content, "accounts": audience,
                               "generations": generations, "schedule": schedule,
                               "cursor": -1, "status": "active", "run": None, "last": None}
         self.store.mutate(save)
@@ -404,15 +424,17 @@ class Scheduler:
                 return
             text = (job["text"] if kind == "campaigns" else
                     notify.group_text(target.lang, "ready_clients" if clients else "ready_admins"))
+            text, entities = tgcompose.render(text, job.get("format", "plain"))
+            formatting = {"entities": entities} if entities else {}
             try:
                 if photo := job.get("photo"):
                     image = base64.b64decode(photo)
                     png = image.startswith(b"\x89PNG")
                     notify.send_photo(cfg["token"], target.chat, image, text, cfg["via"],
                                       filename="broadcast.png" if png else "broadcast.jpg",
-                                      ctype="image/png" if png else "image/jpeg")
+                                      ctype="image/png" if png else "image/jpeg", **formatting)
                 else:
-                    notify.send(cfg["token"], target.chat, text, cfg["via"])
+                    notify.send(cfg["token"], target.chat, text, cfg["via"], **formatting)
                 result = "sent"
             except notify.NotifyError as error:
                 if error.net or error.code == 401:
