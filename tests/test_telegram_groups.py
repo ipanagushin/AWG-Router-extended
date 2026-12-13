@@ -1,3 +1,4 @@
+import json
 import tempfile
 import threading
 import unittest
@@ -328,6 +329,65 @@ class TelegramGroupsTest(unittest.TestCase):
             with self.subTest(field=tuple(body)), self.assertRaises(HTTPError):
                 service.create({"mode": "now", **body}, now=1000)
         self.assertEqual(service.view(1000)["campaigns"], [])
+
+    def test_broadcast_markdown_preview_and_wire_share_the_same_utf16_entities(self):
+        from tests.test_v19 import FakeTG
+
+        self.link("alpha", "100")
+        source = "👋 **Важно** и *курсив*. [Справка](https://example.com/help)\n- \x60/status\x60"
+        message = {"text": source, "format": "markdown"}
+        preview = tgschedule.preview(message)
+        self.assertEqual(preview["text"], "👋 Важно и курсив. Справка\n• /status")
+        self.assertEqual(preview["entities"][0], {"type": "bold", "offset": 3, "length": 5})
+        self.assertEqual([e["type"] for e in preview["entities"]], ["bold", "italic", "text_link", "code"])
+        photo = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKioAAAAASUVORK5CYII="
+        tg = FakeTG()
+        with patch.object(notify, "_post", tg):
+            service = self.scheduler()
+            for body in (message, message | {"photo": photo}, {"text": source}):
+                service.create(body | {"mode": "now"}, now=1000)
+                self.assertTrue(service.tick(1000))
+                self.assertTrue(service.tick(1000))
+                self.assertTrue(service.tick(1000))
+        (_, sent), (_, attached), (_, legacy) = tg.calls
+        self.assertEqual((sent["text"], sent["entities"]), (preview["text"], preview["entities"]))
+        self.assertEqual((attached["caption"], json.loads(attached["caption_entities"])),
+                         (preview["text"], preview["entities"]))
+        self.assertNotIn("parse_mode", sent)
+        self.assertNotIn("parse_mode", attached)
+        self.assertEqual(legacy["text"], source)
+        self.assertNotIn("entities", legacy)
+
+    def test_broadcast_markup_limits_and_backup_round_trip(self):
+        self.link("alpha", "100")
+        photo = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKioAAAAASUVORK5CYII="
+        entry = {"mode": "daily", "anchor": "2027-01-05T10:00", "format": "markdown",
+                 "text": "**" + "👋" * 500 + "**", "photo": photo}
+        service = self.scheduler()
+        cid = service.create(entry, now=1000)
+        backup = tgschedule.backup_schedule(self.store.snapshot())
+        self.assertEqual(backup["campaigns"][cid]["format"], "markdown")
+        restored = tgschedule.clean_schedule(backup)["campaigns"][cid]
+        self.assertEqual((restored["format"], restored["text"], restored["status"]),
+                         ("markdown", entry["text"], "paused"))
+        with self.assertRaises(HTTPError):
+            service.create(entry | {"text": "*" + "👋" * 501 + "*"}, now=1000)
+        with self.assertRaises(HTTPError):
+            service.create(entry | {"format": "unsupported"}, now=1000)
+
+    def test_broadcast_markup_treats_invalid_links_and_unmatched_delimiters_as_text(self):
+        source = ("# **Heading**\n"
+                  "**Bold with *italic*** and **surround \x60code\x60 here**.\n"
+                  r"\*literal* ~~strike~~ [bad](ftp://example.com/path) <b>raw</b> *unfinished" "\n"
+                  "\x60\x60\x60py\nprint(1)\n\x60\x60\x60")
+        preview = tgschedule.preview({"text": source, "format": "markdown"})
+        self.assertEqual(preview["text"], ("Heading\nBold with italic and surround code here.\n"
+                                          "*literal* strike [bad](ftp://example.com/path) <b>raw</b> *unfinished\n"
+                                          "print(1)"))
+        self.assertNotIn("text_link", {e["type"] for e in preview["entities"]})
+        code = next(e for e in preview["entities"] if e["type"] == "code")
+        self.assertEqual(preview["text"][code["offset"]:code["offset"] + code["length"]], "code")
+        self.assertEqual(preview["entities"][-1]["language"], "py")
 
     def test_waiting_recurring_campaign_moves_to_latest_slot_without_resetting_retry(self):
         self.link("alpha", "100")

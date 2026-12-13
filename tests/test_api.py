@@ -3,10 +3,12 @@ import os
 import socket
 import sys
 import tempfile
+import threading
 import unittest
-from http.client import HTTPMessage
+from http.client import HTTPConnection, HTTPMessage
 from types import SimpleNamespace
 from unittest import mock
+from urllib.parse import urlsplit
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 os.environ.setdefault("DRY_RUN", "1")
@@ -14,8 +16,9 @@ os.environ.setdefault("PANEL_PASSWORD", "test-password")
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
 
 from app import awgconf, awgserver, config, panel, web  # noqa: E402
+from app.store import Store  # noqa: E402
 from app.traffic import Traffic  # noqa: E402
-from app.api import auth, backup, routing  # noqa: E402
+from app.api import auth, backup, external, routing  # noqa: E402
 
 PRIV = "yAnz5TF+lXXJte14tji3zlMNq+hd2rYUIgJBgB3fBmk="
 PUB = "HIgo9xNzJMWLKASShiTqIybxZ0U3wGLiUeJ1PKf8ykw="
@@ -111,6 +114,54 @@ class ReverseProxyTest(unittest.TestCase):
         h.client_address = ("::ffff:127.0.0.1", 1000)
         headers["X-Real-IP"] = "198.51.100.11"
         self.assertEqual(web.Request(h, "/", {}, proxy=True).client_ip, "127.0.0.1")
+
+
+class PublicReportTest(unittest.TestCase):
+    def test_csv_requires_a_live_bearer_token_and_counts_enabled_groups(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        store = Store(os.path.join(directory.name, "state.json"))
+        store.mutate(lambda st: st.update(panel_accounts={"anna": {"enabled": True}, "boris": {"enabled": False}}))
+        with mock.patch.object(external, "store", store):
+            token = external.create_token(SimpleNamespace(json=lambda **_: {"name": "Sheet"}))["token"]
+            key = token.split(".", 1)[0]
+            self.assertNotIn(token.split(".", 1)[1], repr(store.snapshot()["external_tokens"]))
+            listing = external.tokens(None)
+            self.assertEqual(listing["tokens"][0]["id"], key)
+            self.assertNotIn("digest", listing["tokens"][0])
+            other = external.create_token(SimpleNamespace(json=lambda **_: {"name": "Another sheet"}))["token"]
+            server = panel.app.serve("127.0.0.1", 0)
+            thread = threading.Thread(target=server.serve_forever)
+            thread.start()
+            client = HTTPConnection("127.0.0.1", server.server_port, timeout=5)
+            try:
+                path = urlsplit(listing["url"]).path
+                self.assertEqual(path, "/s/data/value.csv")
+                headers = {"Authorization": f"Bearer {token}"}
+                client.request("GET", path, headers=headers)
+                response = client.getresponse()
+                self.assertEqual((response.status, response.read()), (200, b"1\r\n"))
+                self.assertEqual(response.getheader("Content-Type"), "text/csv; charset=utf-8")
+                self.assertIsNone(response.getheader("Set-Cookie"))
+                store.mutate(lambda st: st["panel_accounts"]["anna"].update(enabled=False))
+                client.request("GET", path, headers=headers)
+                response = client.getresponse()
+                self.assertEqual((response.status, response.read()), (200, b"0\r\n"))
+                external.revoke_token(None, key)
+                for denied, credentials, status in ((path, {}, 404), (path, headers, 404),
+                                                    (panel.app.base + "/api/external/tokens", headers, 401)):
+                    client.request("GET", denied, headers=credentials)
+                    response = client.getresponse()
+                    self.assertEqual(response.status, status)
+                    self.assertNotIn(token.encode(), response.read())
+                client.request("GET", path, headers={"Authorization": f"Bearer {other}"})
+                response = client.getresponse()
+                self.assertEqual((response.status, response.read()), (200, b"0\r\n"))
+            finally:
+                client.close()
+                server.shutdown()
+                thread.join()
+                server.server_close()
 
 
 class UpstreamKeysTest(unittest.TestCase):

@@ -733,13 +733,15 @@ def _migrated(chat_id: str, e: NotifyError) -> str | None:
 
 
 def send(token: str, chat_id: str, text: str, via: str = "direct", markup: dict | None = None,
-         html: bool = False) -> dict:
+         html: bool = False, *, entities: list[dict] | None = None) -> dict:
     """sendMessage. markup — кнопки под сообщением (reply_markup), html — разметка HTML."""
     p = {"chat_id": chat_id, "text": text, "disable_web_page_preview": True}
     if markup:
         p["reply_markup"] = markup
     if html:
         p["parse_mode"] = "HTML"
+    elif entities:
+        p["entities"] = entities
     try:
         return _call(token, "sendMessage", p, via=via)
     except NotifyError as e:
@@ -751,15 +753,15 @@ def send(token: str, chat_id: str, text: str, via: str = "direct", markup: dict 
 
 def _send_file(method: str, field: str, token: str, chat_id: str, filename: str, data: bytes,
                caption: str, via: str, markup: dict | None = None, html: bool = False,
-               ctype: str = "application/octet-stream") -> dict:
+               ctype: str = "application/octet-stream", entities: list[dict] | None = None) -> dict:
     """Файл multipart/form-data (urllib сам этого не умеет)."""
     try:
-        return _send_file_once(method, field, token, chat_id, filename, data, caption, via, markup, html, ctype)
+        return _send_file_once(method, field, token, chat_id, filename, data, caption, via, markup, html, ctype, entities)
     except NotifyError as e:
         new = _migrated(chat_id, e)
         if not new:
             raise
-        return _send_file_once(method, field, token, new, filename, data, caption, via, markup, html, ctype)
+        return _send_file_once(method, field, token, new, filename, data, caption, via, markup, html, ctype, entities)
 
 
 def _multipart(fields: list[tuple[str, str]], field: str, filename: str, data: bytes, ctype: str) -> tuple[bytes, str]:
@@ -775,12 +777,14 @@ def _multipart(fields: list[tuple[str, str]], field: str, filename: str, data: b
 
 
 def _send_file_once(method: str, field: str, token: str, chat_id: str, filename: str, data: bytes,
-                    caption: str, via: str, markup: dict | None, html: bool, ctype: str) -> dict:
+                    caption: str, via: str, markup: dict | None, html: bool, ctype: str, entities: list[dict] | None) -> dict:
     fields = [("chat_id", chat_id), ("caption", caption[:1000])]
     if markup:
         fields.append(("reply_markup", json.dumps(markup, ensure_ascii=False)))
     if html:
         fields.append(("parse_mode", "HTML"))
+    elif entities:
+        fields.append(("caption_entities", json.dumps(entities, ensure_ascii=False)))
     body, btype = _multipart(fields, field, filename, data, ctype)
     return _post(token, method, body, btype, 120, via)
 
@@ -792,9 +796,9 @@ def send_document(token: str, chat_id: str, filename: str, data: bytes, caption:
 
 def send_photo(token: str, chat_id: str, png: bytes, caption: str, via: str = "direct",
                html: bool = False, markup: dict | None = None, filename: str = "qr.png",
-               *, ctype: str = "image/png") -> dict:
+               *, ctype: str = "image/png", entities: list[dict] | None = None) -> dict:
     return _send_file("sendPhoto", "photo", token, chat_id, filename, png, caption, via, markup, html=html,
-                      ctype=ctype)
+                      ctype=ctype, entities=entities)
 
 
 def edit_photo(token: str, chat_id: str, message_id, png: bytes | None, caption: str, markup: dict | None,

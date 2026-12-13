@@ -19,9 +19,9 @@ from app import api, panel  # noqa: E402,F401  — импорт app.api реги
 
 
 class AuthRoutesTest(unittest.TestCase):
-    def test_only_share_pages_are_public(self):
+    def test_only_share_and_external_report_routes_bypass_panel_sessions(self):
         public = sorted(rx.pattern for _, rx, fn in panel.app.routes if fn in panel.app.public)
-        self.assertEqual(public, ["^/s/(?P<token>[^/]+)$", "^/s/api/(?P<token>[^/]+)$"])
+        self.assertEqual(public, ["^/s/(?P<token>[^/]+)$", "^/s/api/(?P<token>[^/]+)$", r"^/s/data/value\.csv$"])
 
     def test_every_route_without_cookie_is_401(self):
         srv = panel.app.serve("127.0.0.1", 0)

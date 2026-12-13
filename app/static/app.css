@@ -5122,20 +5122,69 @@ bdi.mono {
 .tg-compose {
   display: grid;
   grid-template-columns: minmax(0, 3fr) minmax(0, 2fr);
+  grid-template-areas: "message preview" "delivery preview" "submit submit";
   gap: 12px 24px;
   align-items: start;
 }
 
-.tg-compose-fields {
+.tg-compose-message {
+  grid-area: message;
   min-width: 0;
 }
 
-.tg-compose textarea {
+.tg-compose-delivery {
+  grid-area: delivery;
+  min-width: 0;
+}
+
+.tg-editor textarea {
   font-family: inherit;
 }
 
+.tg-editor-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+}
+
+.tg-editor-head select {
+  width: auto;
+  max-width: 55%;
+}
+
+.tg-editor-tools:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+}
+
+.tg-editor-tools button {
+  min-width: 38px;
+  min-height: 36px;
+  padding: 5px 8px;
+}
+
+.tg-link-editor:not([hidden]) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.tg-link-editor input {
+  flex: 1 1 100%;
+}
+
+.tg-message-count {
+  align-self: end;
+}
+
+.tg-message-count.warn-text {
+  color: var(--warn);
+}
+
 .tg-compose-submit {
-  grid-column: 1 / -1;
+  grid-area: submit;
 }
 
 .tg-attachment,
@@ -5152,6 +5201,7 @@ bdi.mono {
 }
 
 .tg-preview {
+  grid-area: preview;
   min-width: 0;
   padding-inline-start: 20px;
   border-inline-start: 1px solid var(--rule);
@@ -5174,6 +5224,26 @@ bdi.mono {
   overflow-wrap: anywhere;
 }
 
+#tg-preview-text :is(code, pre) {
+  background: var(--surface);
+  border-radius: 4px;
+}
+
+#tg-preview-text code {
+  padding: 2px 4px;
+}
+
+#tg-preview-text pre {
+  padding: 8px;
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+#tg-preview-text a {
+  color: var(--primary);
+  text-decoration: underline;
+}
+
 #tg-preview-photo:not([hidden]) {
   display: block;
   width: 100%;
@@ -5189,6 +5259,7 @@ bdi.mono {
 @media (max-width: 700px) {
   .tg-compose {
     grid-template-columns: 1fr;
+    grid-template-areas: "message" "preview" "delivery" "submit";
     gap: 16px;
   }
 

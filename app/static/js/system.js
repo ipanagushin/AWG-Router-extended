@@ -25,6 +25,102 @@ function balanceQualitySettings() {
   </section>`;
 }
 
+function viewExternalTokens() {
+  return `<details class="section panel panel-pad" id="external-api">
+    <summary><b>${esc(t("sy.external_api"))}</b></summary>
+    <p class="hint">${esc(t("sy.external_hint"))}</p>
+    <form id="external-create">
+      <label class="field"><span>${esc(t("sy.token_name"))}</span>
+        <input name="name" data-field="name" maxlength="48" required></label>
+      <button class="btn primary" type="submit">${esc(t("sy.token_create"))}</button>
+    </form>
+    <div id="external-issued" hidden>
+      <label class="field"><span>${esc(t("sy.token_once"))}</span>
+        <input id="external-token" readonly dir="ltr"></label>
+      <button class="btn" type="button" id="external-copy">${esc(t("btn.copy"))}</button>
+    </div>
+    <div class="manage-row">
+      <label class="field"><span>${esc(t("sy.external_url"))}</span>
+        <input id="external-url" readonly dir="ltr"></label>
+      <button class="btn" type="button" id="external-copy-url" disabled>${esc(t("btn.copy"))}</button>
+    </div>
+    <div id="external-tokens"></div>
+  </details>`;
+}
+
+function bindExternalTokens() {
+  const section = $("#external-api");
+  const form = $("#external-create"),
+    issued = $("#external-issued"),
+    token = $("#external-token");
+  const url = $("#external-url"),
+    copyUrl = $("#external-copy-url"),
+    list = $("#external-tokens");
+  const fail = (error) => {
+    if (section.isConnected && !(error instanceof AuthError)) {
+      toast(error.message, true);
+      markField(error, section);
+    }
+  };
+  let latest = 0;
+  const load = async () => {
+    const request = ++latest;
+    const data = await api("GET", "external/tokens");
+    if (!section.isConnected || request !== latest) return;
+    url.value = data.url;
+    copyUrl.disabled = false;
+    list.innerHTML = data.tokens
+      .map(
+        (item) => `<div class="manage-row">
+      <div><bdi><b>${esc(item.name)}</b></bdi><div class="muted small">${esc(fmtTime(item.created))}</div></div>
+      <button class="btn" type="button" data-revoke="${esc(item.id)}">${esc(t("sy.token_revoke"))}</button>
+    </div>`
+      )
+      .join("");
+    for (const button of list.querySelectorAll("[data-revoke]")) {
+      button.onclick = async () => {
+        if (!confirm(t("sy.token_revoke_confirm"))) return;
+        const key = button.dataset.revoke;
+        button.disabled = true;
+        try {
+          await api("DELETE", "external/tokens/" + encodeURIComponent(key));
+          if (token.value.startsWith(key + ".")) {
+            token.value = "";
+            issued.hidden = true;
+          }
+          await load();
+        } catch (e) {
+          fail(e);
+        } finally {
+          button.disabled = false;
+        }
+      };
+    }
+  };
+  section.ontoggle = () => {
+    if (section.open) load().catch(fail);
+  };
+  $("#external-copy").onclick = () => copyText(token.value);
+  copyUrl.onclick = () => copyText(url.value);
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const button = form.querySelector("button");
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      const data = await api("POST", "external/tokens", { name: form.elements.name.value.trim() });
+      token.value = data.token;
+      issued.hidden = false;
+      form.reset();
+      await load();
+    } catch (error) {
+      fail(error);
+    } finally {
+      button.disabled = false;
+    }
+  };
+}
+
 function viewSystem() {
   const tg = S.target;
   const P = S.panel || {},
@@ -98,6 +194,7 @@ function viewSystem() {
     </section>
   </div>
   ${balanceQualitySettings()}
+  ${viewExternalTokens()}
   ${viewTelegram()}
   ${viewTelegramCampaigns()}
   <div class="grid2 pair even">
@@ -125,6 +222,7 @@ function viewSystem() {
 bind.system = () => {
   bindLang("lang-sys");
   bindUpdate();
+  bindExternalTokens();
   const qualityForm = $("#s-balance-quality");
   const initialQuality = { ...S.group_balance };
   qualityForm.onsubmit = async (e) => {

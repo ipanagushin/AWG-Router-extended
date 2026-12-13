@@ -426,6 +426,11 @@ def telegram_create_campaign(req):
     return {"id": scheduler.create(req.json())}
 
 
+@app.post("/api/telegram/campaigns/preview")
+def telegram_campaign_preview(req):
+    return tgschedule.preview(req.json(limit=128 * 1024))
+
+
 @app.delete("/api/telegram/campaigns/{cid}")
 def telegram_cancel_campaign(req, cid):
     scheduler.cancel("campaigns", cid)

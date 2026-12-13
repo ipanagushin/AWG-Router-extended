@@ -64,6 +64,7 @@ def make_backup() -> dict:
     rates = Store.group_default_rates(st)
     st.pop("telegram_groups", None)
     st.pop("telegram_client_links", None)
+    st.pop("external_tokens", None)
     if "telegram_schedule" in st:
         st["telegram_schedule"] = backup_schedule(st)
     shared = {name for u in st["upstreams"] for name in u.get("shared_groups", ())}
@@ -254,6 +255,7 @@ def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) 
     и сертификате. Адрес клиента из копии (#37) остаётся, только если он есть и у этого сервера."""
     own = {k: st["settings"].get(k) for k in ("public_host", "client_host", "awg_domain", "extra_hosts", "panel_name")}
     accounts = st.get("panel_accounts", {})
+    external_tokens = st.get("external_tokens")
     live_warnings = {name: row for name, row in st.get("group_exit_outages", {}).items() if row.get("reason") == "revoked"} \
         if keep_live_group_pauses else {}
     paused = {pk for pk, limit in st.get("limits", {}).items() if limit.get("auto_off") == group_access.AUTO_OFF} \
@@ -277,6 +279,8 @@ def restore_state(st: dict, new: dict, *, keep_live_group_pauses: bool = False) 
         restore_groups(st, accounts, exits, groups)
     if accounts:
         st["panel_accounts"] = accounts
+    if external_tokens:
+        st["external_tokens"] = external_tokens
     current_bot = notify.cfg_of(st)["token"].partition(":")[0]
     if "telegram_schedule" not in st and old_schedule and old_bot == current_bot:
         st["telegram_schedule"] = clean_schedule(old_schedule)
