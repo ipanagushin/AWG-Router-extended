@@ -18,7 +18,7 @@ curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/mai
 sudo bash install.sh
 ```
 
-要安装指定版本，请在发布页面选择标签，例如 `v2.3.2`。[按标签安装](README.md#install-a-specific-release) · [2.3.2 发布说明（英语）](release-notes/v2.3.2.md#en)
+要安装指定版本，请在发布页面选择标签，例如 `v2.3.3`。[按标签安装](README.md#install-a-specific-release) · [2.3.3 发布说明（英语）](release-notes/v2.3.3.md#en)
 
 本地体验可运行 `python3 -m app.demo --port 8080`，然后打开 [演示](http://127.0.0.1:8080/)。系统管理员账号为 `admin` / `demo`。以 `demo-admin` / `demo-admin` 登录可查看获授权的 Amsterdam 出口，其所有者账号为 `demo-partner` / `demo-partner`。演示数据存放在 `demo/showcase/`，VPN 操作以模拟方式执行。
 

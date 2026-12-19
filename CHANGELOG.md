@@ -4,6 +4,13 @@
 
 <a id="en"></a>
 
+## 2.3.3
+
+- Up to eight simultaneous exit checks share one Python process to reduce periodic CPU spikes. Each exit retains its routing mark and interface.
+- TCP DNS connections use TCP_NODELAY. The domain handler stops reading empty TLS handshake records.
+
+[Release notes and upgrade instructions](release-notes/v2.3.3.md#en)
+
 ## 2.3.2
 
 - The Telegram broadcast editor supports Markdown with formatting buttons and a live preview. Formatting also works in image captions and recurring broadcasts. Existing plain-text campaigns retain their content.
@@ -82,6 +89,13 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.3.3
+
+- До восьми одновременных проверок выходов используют один процесс Python. Это снижает пики нагрузки при запуске проверок. Каждый выход сохраняет свою метку и интерфейс.
+- Для DNS по TCP включён TCP_NODELAY. Обработчик доменных правил прекращает чтение при пустой записи рукопожатия TLS.
+
+[Заметки к выпуску и инструкция по обновлению](release-notes/v2.3.3.md#ru)
 
 ## 2.3.2
 

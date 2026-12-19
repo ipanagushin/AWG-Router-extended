@@ -7,7 +7,6 @@ import ipaddress
 import json
 import os
 import socket
-import ssl
 import struct
 import sys
 import time
@@ -19,6 +18,11 @@ UDP = False
 HOSTS: dict = {}  # адреса, которые панель разобрала сама: резолвера контейнера Amnezia может не быть
 TARGETS = ("1.1.1.1", "8.8.8.8")
 QUALITY_TIMEOUT = 1.5
+BATCH_LIMIT = 8
+
+
+class RouteError(Exception):
+    """The local socket could not be bound. No observation of the remote path."""
 
 
 def valid_reply_count(pair, maximum):
@@ -26,15 +30,25 @@ def valid_reply_count(pair, maximum):
             and 0 <= pair[0] <= pair[1] <= maximum and pair[1] > 0)
 
 
-def sock(host, port, timeout=6, kind=socket.SOCK_STREAM):
+def sock(host, port, timeout=6, kind=socket.SOCK_STREAM, *, route=None):
+    mark, iface = route if route is not None else (MARK, IFACE)
     last = None
     for fam, typ, proto, _, addr in socket.getaddrinfo(HOSTS.get(host, host), port, socket.AF_INET, kind):
-        s = socket.socket(fam, typ, proto)
         try:
-            if MARK:
-                s.setsockopt(socket.SOL_SOCKET, SO_MARK, MARK)
-            if IFACE:
-                s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, IFACE.encode() + b"\0")
+            s = socket.socket(fam, typ, proto)
+            try:
+                if mark:
+                    s.setsockopt(socket.SOL_SOCKET, SO_MARK, mark)
+                if iface:
+                    s.setsockopt(socket.SOL_SOCKET, socket.SO_BINDTODEVICE, iface.encode() + b"\0")
+            except OSError:
+                s.close()
+                raise
+        except OSError as exc:
+            if route is not None:
+                raise RouteError from exc
+            raise
+        try:
             s.settimeout(timeout)
             if kind == socket.SOCK_STREAM:
                 s.connect(addr)
@@ -56,12 +70,12 @@ def client_hello() -> bytes:
     return b"\x16\x03\x01" + struct.pack("!H", len(hs)) + hs
 
 
-def answer_ms(host, port=443, timeout=6, *, include_connect=False):
+def answer_ms(host, port=443, timeout=6, *, include_connect=False, route=None):
     """Время от отправки начала TLS до первого байта ответа. Время connect() не годится: у выхода
     SOCKS5 соединение принимает сам hev-socks5-tunnel на этом сервере (0 мс), а до прокси и цели
     он идёт уже потом. Первый байт ответа приходит только через весь путь."""
     started = time.monotonic()
-    s, _ = sock(host, port, timeout)
+    s, _ = sock(host, port, timeout, route=route)
     try:
         t0 = started if include_connect else time.monotonic()
         if include_connect:
@@ -81,6 +95,7 @@ def http_get(host, path, tls=False):
     try:
         if tls:
             # без имени (адрес 1.1.1.1): у сертификата Cloudflare адрес есть среди имён
+            import ssl
             ctx = ssl.create_default_context()
             ctx.minimum_version = ssl.TLSVersion.TLSv1_2     # и так по умолчанию; явно — для проверки кода GitHub
             s = ctx.wrap_socket(s, server_hostname=host)
@@ -193,10 +208,10 @@ def _quic_reply_key(data):
     return None
 
 
-def quic_sample(host):
+def quic_sample(host, route=None):
     packets = [quic_probe() for _ in range(3)]
     try:
-        s, addr = sock(host, 443, QUALITY_TIMEOUT, socket.SOCK_DGRAM)
+        s, addr = sock(host, 443, QUALITY_TIMEOUT, socket.SOCK_DGRAM, route=route)
         with s:
             return _reply_count(s, addr, [((p[6:14], p[15:23]), p) for p in packets], _quic_reply_key)
     except OSError:
@@ -229,18 +244,50 @@ def endpoint_sample(host):
         return None
 
 
-def path_sample(endpoint, check_udp):
+def path_sample(endpoint, check_udp, route=None):
     # Two independent resources keep one target's failure from taking an exit out of service.
     timings = []
     for host in TARGETS:
         try:
-            timings.append(answer_ms(host, timeout=QUALITY_TIMEOUT, include_connect=True))
+            timings.append(answer_ms(host, timeout=QUALITY_TIMEOUT, include_connect=True, route=route))
         except OSError:
             continue
     return {"latency_ms": round(min(timings)) if timings else None,
             "tls": [len(timings), len(TARGETS)],
-            "udp": [quic_sample(host) for host in TARGETS] if check_udp else None,
+            "udp": [quic_sample(host, route) for host in TARGETS] if check_udp else None,
             "endpoint": endpoint_sample(endpoint) if endpoint else None}
+
+
+def batch_sample(jobs):
+    """Share interpreter startup, never socket routing state. Preserve input order on partial failure."""
+    import threading
+
+    if not isinstance(jobs, list) or not 1 <= len(jobs) <= BATCH_LIMIT:
+        raise ValueError("invalid batch size")
+    results = [None] * len(jobs)
+
+    def run(i):
+        mark, iface, endpoint, udp = jobs[i]
+        if type(mark) is not int or mark <= 0 or not isinstance(iface, str) or not iface:
+            return
+        try:
+            # Spread the first packets without delaying a round past the 12 s parent timeout.
+            time.sleep(i * 0.1)
+            results[i] = path_sample(endpoint, udp, (mark, iface))
+        except (RouteError, OSError, ValueError):
+            pass
+
+    threads = []
+    for i in range(len(jobs)):
+        worker = threading.Thread(target=run, args=(i,))
+        try:
+            worker.start()
+        except RuntimeError:
+            continue
+        threads.append(worker)
+    for worker in threads:
+        worker.join()
+    return results
 
 
 def direct_sample():
@@ -263,12 +310,15 @@ def main():
     MARK = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     mode = sys.argv[2] if len(sys.argv) > 2 else ""
     IFACE = sys.argv[3] if mode in ("--health", "--interface") else ""
+    if mode == "--health-batch":
+        print(json.dumps(batch_sample(json.load(sys.stdin))))
+        return
     if mode == "--node-health":
         print(json.dumps(direct_sample()))
         return
     if mode == "--health":
         endpoint = next((arg.removeprefix("--endpoint=") for arg in sys.argv[4:] if arg.startswith("--endpoint=")), "")
-        print(json.dumps(path_sample(endpoint, "--udp" in sys.argv[4:])))
+        print(json.dumps(path_sample(endpoint, "--udp" in sys.argv[4:], (MARK, IFACE))))
         return
     UDP = "--udp" in sys.argv[2:]
     HOSTS = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)

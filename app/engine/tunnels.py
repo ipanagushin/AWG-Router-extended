@@ -690,23 +690,32 @@ class TunnelsMixin:
             self.exit_journal.append(events, wall)
         self.exit_availability.record(observations, wall, node_hold=hold, samples=snapshots)
 
-        def run(r, endpoint, udp, owner):
-            try:
-                self._probe_group_exit(t, r, endpoint, udp, owner)
-            finally:
-                self._group_probe_slots.release()
-
-        for _, uid, r, endpoint, udp, owner in sorted(pending):
+        batch = []
+        for _, _uid, r, endpoint, udp, owner in sorted(pending):
             if not self._group_probe_slots.acquire(blocking=False):
                 break
             r.group_probe_at = now
             r.group_probe_busy = True
-            try:
-                threading.Thread(target=run, args=(r, endpoint, udp, owner), name=f"exit-check-{uid}", daemon=True).start()
-            except RuntimeError:
+            batch.append((r, endpoint, udp, owner))
+        if not batch:
+            return
+
+        def release():
+            for r, *_ in batch:
                 r.group_probe_busy = False
                 self._group_probe_slots.release()
-                log.warning("could not start exit check for %s", uid)
+
+        def run():
+            try:
+                self._probe_group_batch(t, batch)
+            finally:
+                release()
+
+        try:
+            threading.Thread(target=run, name="exit-checks", daemon=True).start()
+        except RuntimeError:
+            release()
+            log.warning("could not start exit checks")
 
     def _restore_exit_incidents(self, owners: dict[str, str | None], now: float) -> None:
         seen = set()
@@ -743,64 +752,88 @@ class TunnelsMixin:
     @staticmethod
     def _probe_group_exit(t: system.Target, r: UpRT, endpoint: str = "", udp: bool = False,
                           owner: str | None = None) -> None:
+        TunnelsMixin._probe_group_batch(t, [(r, endpoint, udp, owner)])
+
+    @staticmethod
+    def _probe_group_batch(t: system.Target, batch: list) -> None:
+        now = time.monotonic()
+        jobs = []
+        for r, endpoint, udp, _ in batch:
+            if endpoint and r.group_icmp_due is None:
+                r.group_icmp_due = now + random.uniform(GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL)
+            check_icmp = endpoint and now >= r.group_icmp_due
+            jobs.append((nftgen.mark_for(r.num), r.iface, endpoint if check_icmp else "", udp))
+        try:
+            if len(jobs) == 1:
+                mark, iface, addr, udp = jobs[0]
+                extra = ([f"--endpoint={addr}"] if addr else []) + (["--udp"] if udp else [])
+                p = t.ns(["python3", PROBE, str(mark), "--health", iface, *extra], check=False, timeout=12)
+            else:
+                p = t.ns(["python3", PROBE, "0", "--health-batch"], input=json.dumps(jobs),
+                         check=False, timeout=12)
+            if p.returncode:
+                return
+            raw = json.loads(p.stdout)
+            results = [raw] if len(jobs) == 1 else raw
+            if not isinstance(results, list) or len(results) != len(jobs):
+                return
+            for (r, endpoint, _, owner), job, result in zip(batch, jobs, results):
+                if isinstance(result, dict):
+                    try:
+                        TunnelsMixin._record_probe(r, endpoint, owner, bool(job[2]), result)
+                    except (ValueError, KeyError, TypeError):
+                        continue
+        except (OSError, ValueError, subprocess.SubprocessError, system.SysError):
+            pass
+        finally:
+            for (r, *_), job in zip(batch, jobs):
+                if job[2]:
+                    r.group_icmp_due = time.monotonic() + random.uniform(GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL)
+
+    @staticmethod
+    def _record_probe(r, endpoint, owner, check_icmp, result):
         def loss_pct(pair):
             return round(100 * (pair[1] - pair[0]) / pair[1])
 
-        now = time.monotonic()
-        if endpoint and r.group_icmp_due is None:
-            r.group_icmp_due = now + random.uniform(GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL)
-        check_icmp = bool(endpoint) and r.group_icmp_due is not None and now >= r.group_icmp_due
-        try:
-            extra = ([f"--endpoint={endpoint}"] if check_icmp else []) + (["--udp"] if udp else [])
-            p = t.ns(["python3", PROBE, str(nftgen.mark_for(r.num)), "--health", r.iface, *extra],
-                     check=False, timeout=12)
-            if p.returncode == 0:
-                result = json.loads(p.stdout)
-                tls, icmp, datagrams = result["tls"], result["endpoint"], result["udp"]
-                if not check_icmp:
-                    icmp = None
-                if not valid_reply_count(tls, len(TARGETS)) or icmp is not None and not valid_reply_count(icmp, 4):
-                    return
-                if datagrams is not None and (not isinstance(datagrams, list) or len(datagrams) != len(TARGETS)
-                                              or any(pair is not None and not valid_reply_count(pair, 3)
-                                                     for pair in datagrams)):
-                    return
-                latency = result["latency_ms"]
-                if latency is not None and (type(latency) is not int or latency < 0):
-                    return
-                previous = r.group_probes[-1] if r.group_probes else None
-                new_endpoint = endpoint != r.group_endpoint or previous is not None and previous.get("_owner") != owner
-                reset = new_endpoint or previous is not None and (previous["udp"] is None) != (datagrams is None)
-                if new_endpoint:
-                    r.group_endpoint = endpoint
-                    r.group_endpoint_seen = False
-                    r.group_icmp_probes = ()
-                if reset:
-                    r.group_udp_seen.clear()
-                if icmp and icmp[0]:
-                    r.group_endpoint_seen = True
-                rates = []
-                for i, pair in enumerate(datagrams or ()):
-                    if pair and pair[0]:
-                        r.group_udp_seen.add(i)
-                    if pair and i in r.group_udp_seen:
-                        rates.append(loss_pct(pair))
-                wall = time.time()
-                sample = {"at": wall, "_owner": owner, "_endpoint": endpoint, "latency_ms": latency,
-                          "tls": tls, "endpoint": icmp, "udp": datagrams,
-                          "endpoint_loss_pct": loss_pct(icmp) if icmp and r.group_endpoint_seen else None,
-                          "udp_loss_pct": min(rates, default=None)}
-                limit = balance.GROUP_RANGES["group_samples"][1]
-                if icmp:
-                    r.group_icmp_probes = (*r.group_icmp_probes, sample)[-limit:]
-                window = () if reset else tuple(s for s in r.group_probes if 0 <= wall - s["at"] <= PROBE_STALE)
-                r.group_probes = (*window, sample)[-limit:]
-        except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError, system.SysError):
-            pass
-        finally:
-            if check_icmp:
-                r.group_icmp_due = time.monotonic() + random.uniform(GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL)
-            r.group_probe_busy = False
+        tls, icmp, datagrams = result["tls"], result["endpoint"], result["udp"]
+        if not check_icmp:
+            icmp = None
+        if not valid_reply_count(tls, len(TARGETS)) or icmp is not None and not valid_reply_count(icmp, 4):
+            return
+        if datagrams is not None and (not isinstance(datagrams, list) or len(datagrams) != len(TARGETS)
+                                      or any(pair is not None and not valid_reply_count(pair, 3)
+                                             for pair in datagrams)):
+            return
+        latency = result["latency_ms"]
+        if latency is not None and (type(latency) is not int or latency < 0):
+            return
+        previous = r.group_probes[-1] if r.group_probes else None
+        new_endpoint = endpoint != r.group_endpoint or previous is not None and previous.get("_owner") != owner
+        reset = new_endpoint or previous is not None and (previous["udp"] is None) != (datagrams is None)
+        if new_endpoint:
+            r.group_endpoint = endpoint
+            r.group_endpoint_seen = False
+            r.group_icmp_probes = ()
+        if reset:
+            r.group_udp_seen.clear()
+        if icmp and icmp[0]:
+            r.group_endpoint_seen = True
+        rates = []
+        for i, pair in enumerate(datagrams or ()):
+            if pair and pair[0]:
+                r.group_udp_seen.add(i)
+            if pair and i in r.group_udp_seen:
+                rates.append(loss_pct(pair))
+        wall = time.time()
+        sample = {"at": wall, "_owner": owner, "_endpoint": endpoint, "latency_ms": latency,
+                  "tls": tls, "endpoint": icmp, "udp": datagrams,
+                  "endpoint_loss_pct": loss_pct(icmp) if icmp and r.group_endpoint_seen else None,
+                  "udp_loss_pct": min(rates, default=None)}
+        limit = balance.GROUP_RANGES["group_samples"][1]
+        if icmp:
+            r.group_icmp_probes = (*r.group_icmp_probes, sample)[-limit:]
+        window = () if reset else tuple(s for s in r.group_probes if 0 <= wall - s["at"] <= PROBE_STALE)
+        r.group_probes = (*window, sample)[-limit:]
 
     def _watch_connecting(self) -> None:
         """Поток: выходы AWG, которые только что запущены и ещё не ответили («подключается»). Их клиенты в блоке
