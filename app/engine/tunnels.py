@@ -691,7 +691,7 @@ class TunnelsMixin:
         self.exit_availability.record(observations, wall, node_hold=hold, samples=snapshots)
 
         batch = []
-        for _, uid, r, endpoint, udp, owner in sorted(pending):
+        for _, _uid, r, endpoint, udp, owner in sorted(pending):
             if not self._group_probe_slots.acquire(blocking=False):
                 break
             r.group_probe_at = now
