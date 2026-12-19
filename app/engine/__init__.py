@@ -22,7 +22,7 @@ import threading
 import time
 from contextlib import contextmanager
 
-from .. import awgconf, balance, config, domains, group_access, hostnet, limits, lists, nftgen, system
+from .. import awgconf, balance, config, domains, group_access, hostnet, limits, lists, nftgen, probe, system
 from ..balance_journal import BalanceJournal, utc_stamp
 from ..exit_availability import ExitAvailability
 from ..i18n import Msg, msg_of
@@ -154,7 +154,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._group_pending: dict[str, dict] = {}
         self._group_failed: set[str] = set()
         self._group_plan_ready = False
-        self._group_probe_slots = threading.BoundedSemaphore(8)
+        self._group_probe_slots = threading.BoundedSemaphore(probe.BATCH_LIMIT)
         self.node_monitor = NodeMonitor()
         self.node_health: dict = {}
         self._exit_quality_since = 0.0

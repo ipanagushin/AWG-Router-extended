@@ -96,6 +96,8 @@ def tls_sni(data: bytes) -> str | None | bool:
         if data[off] != 0x16 or data[off + 1] != 0x03:
             return None
         rlen = struct.unpack("!H", data[off + 3:off + 5])[0]
+        if rlen == 0:  # an empty handshake record cannot advance ClientHello
+            raise IncompleteClientHello
         if len(data) < off + 5 + rlen:
             return False
         hs += data[off + 5:off + 5 + rlen]

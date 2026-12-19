@@ -2451,16 +2451,17 @@ class SharedPoolTest(unittest.TestCase):
             self.assertEqual(state._quality_row(u, "anna")["issues"], ["endpoint"])
             self.assertTrue(state._visible_group_exits(st, "anna")[0][0]["probe_warning"])
 
+            # Compare exactly adjacent 150 s cells even when at is the last second of its cell.
             next_at = at + 150
             r.group_probes = (measured_loss, {**probe, "at": next_at, "endpoint": None})
-            with mock.patch("app.engine.tunnels.time.time", return_value=next_at + 1):
+            with mock.patch("app.engine.tunnels.time.time", return_value=next_at):
                 e._update_group_health(None, st)
             row = state._quality_row(u, "anna")
             self.assertEqual(row["status"], "stable")
             self.assertIsNone(row["probe"]["endpoint"])
             self.assertEqual(row["icmp_probe"]["at"], at)
             self.assertEqual(row["issues"], ["endpoint"])
-            slots = e.exit_availability.view("exit", "anna", "hour", next_at + 1)["intervals"]
+            slots = e.exit_availability.view("exit", "anna", "hour", next_at)["intervals"]
             self.assertEqual(slots[-2]["signals"][1], [0, 0, 0, 1])
             self.assertEqual(slots[-1]["signals"][1], [1, 0, 0, 0])
         event, = e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row)

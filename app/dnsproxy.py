@@ -687,6 +687,8 @@ class Proxy:
         s = socket.socket(socket.AF_INET, kind)
         if mark:
             s.setsockopt(socket.SOL_SOCKET, SO_MARK, mark)
+        if kind == socket.SOCK_STREAM:
+            s.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
         s.setblocking(False)
         return s
 
