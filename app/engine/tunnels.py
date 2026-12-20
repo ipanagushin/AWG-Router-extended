@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, balance, config, cps, domains, limits, nftgen, socks, system, traffic
+from .. import awgconf, balance, config, cps, domains, limits, nftgen, shaping, socks, system, traffic
 from ..balance_journal import utc_stamp
 from ..i18n import Msg, msg_of
 from ..store import Store
@@ -44,13 +44,30 @@ CLIENT_SPEED_PAUSE = 10  # с: замер не удался (сервер пер
 _speed_lock = threading.Lock()
 
 
+def _missed_reply(probe: dict, name: str) -> bool:
+    if name == "udp":
+        return any(pair and pair[0] < pair[1] for pair in probe.get("udp") or ())
+    pair = observed_icmp(probe) if name == "endpoint" else probe.get(name)
+    return bool(pair and pair[0] < pair[1])
+
+
 def _probe_issues(probe: dict, latency_threshold: int) -> list[str]:
-    pairs = (("endpoint", (observed_icmp(probe),)),
-             ("tls", (probe.get("tls"),)), ("udp", probe.get("udp") or ()))
-    issues = [name for name, samples in pairs if any(pair and pair[0] < pair[1] for pair in samples)]
+    issues = [name for name in ("endpoint", "tls", "udp") if _missed_reply(probe, name)]
     if (probe.get("latency_ms") or 0) > latency_threshold:
         issues.append("latency")
     return issues
+
+
+def _probe_load(probe, upstream):
+    load = probe.get("_load")
+    if not load:
+        return None
+    # Without a configured cap, bitrate alone cannot establish saturation.
+    near_limit = any(cap and load.get(key, 0) >= 0.85 * cap for key, cap in (
+        ("rx_mbps", shaping.mbit(upstream.get("rate_down"))),
+        ("tx_mbps", shaping.mbit(upstream.get("rate_up")))))
+    high = load["cpu"] >= 80 if "cpu" in load else None
+    return {**load, "high": True if near_limit else high}
 
 
 class TunnelsMixin:
@@ -619,7 +636,8 @@ class TunnelsMixin:
                 if last_icmp and wall - last_icmp["at"] > 2 * GROUP_ICMP_MIN_INTERVAL:
                     last_icmp = None
                 icmp_probe = (
-                    {key: last_icmp[key] for key in ("at", "endpoint", "endpoint_loss_pct")} if last_icmp else None
+                    {key: last_icmp[key] for key in ("at", "endpoint", "endpoint_loss_pct", "endpoint_ms")
+                     if key in last_icmp} if last_icmp else None
                 )
                 if config.DRY_RUN:
                     demo_probe = t.probe_samples.get(uid, {}) if isinstance(t, system.DemoTarget) else {}
@@ -651,6 +669,9 @@ class TunnelsMixin:
                 elif probe:
                     # A late check cannot disconnect clients on a transport that still works.
                     path_state = r.group_quality
+                # Keep host statistics out of group health, routing journals and shared exit views.
+                load = _probe_load(probe, u) if fresh else None
+                r.probe_load = (probe.get("at"), load)
                 probe = {key: value for key, value in probe.items() if not key.startswith("_")}
                 current = probe if fresh else None
                 recent_icmp = tuple(s for s in icmp_window if s["at"] >= self._exit_quality_since)
@@ -666,6 +687,8 @@ class TunnelsMixin:
                               "udp_enabled": health.get("kind") != "socks5" or bool(u.get("quic"))}
                     if icmp_probe and icmp_probe["at"] <= current["at"]:
                         detail["icmp_probe"] = icmp_probe
+                    if load:
+                        detail["load"] = load
                     snapshots.append((current["at"], uid, owner, detail))
                 direct = observed_icmp(icmp_probe or {})
                 if direct and direct[0] < direct[1] and "endpoint" not in issues:
@@ -767,9 +790,9 @@ class TunnelsMixin:
             if len(jobs) == 1:
                 mark, iface, addr, udp = jobs[0]
                 extra = ([f"--endpoint={addr}"] if addr else []) + (["--udp"] if udp else [])
-                p = t.ns(["python3", PROBE, str(mark), "--health", iface, *extra], check=False, timeout=12)
+                p = t.ns(["python3", "-IS", PROBE, str(mark), "--health", iface, *extra], check=False, timeout=12)
             else:
-                p = t.ns(["python3", PROBE, "0", "--health-batch"], input=json.dumps(jobs),
+                p = t.ns(["python3", "-IS", PROBE, "0", "--health-batch"], input=json.dumps(jobs),
                          check=False, timeout=12)
             if p.returncode:
                 return
@@ -829,6 +852,18 @@ class TunnelsMixin:
                   "tls": tls, "endpoint": icmp, "udp": datagrams,
                   "endpoint_loss_pct": loss_pct(icmp) if icmp and r.group_endpoint_seen else None,
                   "udp_loss_pct": min(rates, default=None)}
+        if icmp and icmp[0] and type(result.get("endpoint_ms")) in (float, int) and 0 <= result["endpoint_ms"] <= 12000:
+            sample["endpoint_ms"] = result["endpoint_ms"]
+        load = result.get("load")
+        if isinstance(load, dict):
+            sample["_load"] = {k: v for k, v in load.items() if k in
+                               ("cpu", "softirq", "steal", "rx_mbps", "tx_mbps", "duration_ms")
+                               and type(v) in (float, int) and 0 <= v <= 1e9}
+        sample["repeated"] = []
+        if not reset and previous and 0 <= wall - previous["at"] <= 2 * GROUP_PROBE_EVERY + 15:
+            for name in ("udp", "tls"):
+                if _missed_reply(sample, name) and _missed_reply(previous, name):
+                    sample["repeated"].append(name)
         limit = balance.GROUP_RANGES["group_samples"][1]
         if icmp:
             r.group_icmp_probes = (*r.group_icmp_probes, sample)[-limit:]

@@ -649,7 +649,8 @@ class MssOutputTest(unittest.TestCase):
         gp = {"rules": [], "default": 1, "domain": [(["ld"], "up:x")]}
         text = nftgen.generate("awg0", {}, ups, gp, {}, 10443)
         self.assertIn("type filter hook postrouting priority mangle", text)
-        self.assertIn('oifname "awgr1" tcp flags & (syn | rst) == syn tcp option maxseg size > 1240', text)
+        self.assertIn("tcp flags & (syn | rst) == syn jump mss_local", text)
+        self.assertIn('oifname "awgr1" tcp option maxseg size > 1240', text.split("chain mss_local {")[1].split("}")[0])
         self.assertNotIn("c_mss_out", nftgen.generate("awg0", {}, ups, gp, {}, None))   # без sniproxy не нужно
 
 

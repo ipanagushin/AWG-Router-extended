@@ -747,6 +747,34 @@ function qualityTopology(row, tls, udp) {
   </ol>`;
 }
 
+function qualityLoad(load) {
+  if (!load) return "";
+  const parts = [];
+  for (const [label, value] of [
+    ["CPU", load.cpu],
+    ["softirq", load.softirq],
+    ["steal", load.steal]
+  ]) {
+    if (Number.isFinite(value)) parts.push(`${label} ${fmtNum(value)}%`);
+  }
+  for (const [label, value] of [
+    ["RX", load.rx_mbps],
+    ["TX", load.tx_mbps]
+  ]) {
+    if (Number.isFinite(value)) parts.push(`${label} ${fmtNum(value)} ${t("u.mbps")}`);
+  }
+  if (!parts.length) return "";
+  return `<div class="quality-load" title="${esc(t("quality.load_help"))}">
+    ${typeof load.high === "boolean" ? `<strong>${esc(t(load.high ? "quality.loaded" : "quality.normal_load"))}</strong>` : ""}
+    ${parts.map((v) => `<bdi>${esc(v)}</bdi>`).join("")}
+  </div>`;
+}
+
+function qualityReplyLabel(probe, protocol, state) {
+  if (state[1] !== t("quality.partial_reply") || !probe?.repeated) return state;
+  return ["warn", t(probe?.repeated?.includes(protocol) ? "quality.repeat_miss" : "quality.single_miss")];
+}
+
 function openNodeHealth() {
   const node = S.node_health || {};
   const service = node.service || "starting";
@@ -767,9 +795,10 @@ function openNodeHealth() {
       </div>
       ${status === "ok" ? "" : `<p>${esc(t("node_health.reason_" + status))}</p>`}
       ${node.hold ? `<p class="warn-text"><strong>${esc(t("node_health.hold"))}</strong>${node.affected ? ` · ${esc(t("node_health.affected", { n: fmtNum(node.affected) }))}` : ""}</p>` : ""}
+      ${qualityLoad(node.load)}
       <div class="node-health-readings">
         ${qualityProbe("AWG", [serviceTone, t("node_health.service_" + service)], "")}
-        ${qualityProbe(t("node_health.direct_tls_label"), qualityReading([node.tls]), (node.tls ? qualityReplies(node.tls) : "") + qualityLatency(node.max_latency_ms, "node_health.slowest_latency"))}
+        ${qualityProbe(t("node_health.direct_tls_label"), qualityReplyLabel({ repeated: node.repeated ? ["tls"] : [] }, "tls", qualityReading([node.tls])), (node.tls ? qualityReplies(node.tls) : "") + qualityLatency(node.max_latency_ms, "node_health.slowest_latency"))}
       </div>
       ${targets.length ? `<section class="node-health-targets quality-stage"><h4>${esc(t("node_health.direct_targets"))}</h4>${targets.join("")}</section>` : ""}
       <details class="node-health-method">
@@ -802,7 +831,10 @@ function qualityChecks(row, historical = false) {
 
   const loss = (percent) => (percent > 0 ? `<small>${esc(qualityLoss(percent))}</small>` : "");
   const icmpDetails = endpoint
-    ? qualityReplies(endpoint) + loss(direct.endpoint_loss_pct) + (direct.at ? sampleTimestamp(direct.at) : "")
+    ? qualityReplies(endpoint) +
+      qualityLatency(direct.endpoint_ms, "quality.icmp") +
+      loss(direct.endpoint_loss_pct) +
+      (direct.at ? sampleTimestamp(direct.at) : "")
     : "";
   const udpDetails =
     udp
@@ -815,8 +847,13 @@ function qualityChecks(row, historical = false) {
     udp_loss_pct > 0
       ? `<small title="${esc(t("quality.udp_best_loss", { n: fmtNum(udp_loss_pct) }))}">${esc(t("quality.udp_min_loss", { n: fmtNum(udp_loss_pct) }))}</small>`
       : "";
+  const node = historical ? null : S.node_health;
+  const nodeState = node?.tls
+    ? qualityReplyLabel({ repeated: node.repeated ? ["tls"] : [] }, "tls", qualityReading([node.tls]))
+    : null;
   return `${historical ? "" : qualityTopology(row, tlsState[0], udpState[0])}
   <div class="quality-stage-deck">
+    ${nodeState ? qualityProbe(t("node_health.direct_tls_label"), nodeState, qualityLatency(node.latency_ms, "quality.direct_fastest") + sampleTimestamp(node.at)) : ""}
     <section class="quality-stage">
       <h4>${esc(t("quality.to_exit"))}</h4>
       ${qualityTransport(row.transport, historical)}
@@ -824,9 +861,10 @@ function qualityChecks(row, historical = false) {
     </section>
     <section class="quality-stage">
       <h4>${esc(t("quality.through_exit"))}</h4>
-      ${qualityProbe("TLS", tlsState, (tls ? qualityReplies(tls) : "") + latency)}
-      ${qualityProbe("UDP", udpState, udpDetails + udpLoss)}
+      ${qualityProbe("TLS", qualityReplyLabel(row.probe, "tls", tlsState), (tls ? qualityReplies(tls) : "") + latency)}
+      ${qualityProbe("UDP", qualityReplyLabel(row.probe, "udp", udpState), udpDetails + udpLoss)}
     </section>
+    ${qualityLoad(row.load)}
   </div>`;
 }
 
@@ -886,7 +924,13 @@ function qualityIntervalCauses(entry) {
   const causes = new Map();
   for (const [i, signal] of (entry.signals || []).entries()) {
     if (signal < 2) continue;
-    const label = qualityIntervalSignal(entry, i, signal);
+    const protocol = i === 2 ? "tls" : i === 3 ? "udp" : null;
+    const label =
+      protocol && signal === 2 && !entry.slow && !entry.summary && entry.sample?.probe?.repeated
+        ? entry.sample.probe.repeated.includes(protocol)
+          ? "quality.repeat_miss"
+          : "quality.single_miss"
+        : qualityIntervalSignal(entry, i, signal);
     const names = causes.get(label) || [];
     names.push(protocols[i]);
     causes.set(label, names);
@@ -932,7 +976,7 @@ function qualityIntervalLog(body, entries, period, limit, retainOpen = true) {
     const latencyKey = period === "hour" ? entry.latency_ms : measured;
     const previous = rows.at(-1);
     const key = JSON.stringify([entry.state, !!entry.summary, causes, latencyKey, overLimit]);
-    if (entry.state < 2 && key === previous?.key) {
+    if (!entry.sample?.load && !previous?.sample?.load && entry.state < 2 && key === previous?.key) {
       previous.until = entry.until ?? entry.at;
       if (measured) {
         previous.minLatency = Math.min(previous.minLatency, entry.latency_ms);
@@ -940,7 +984,15 @@ function qualityIntervalLog(body, entries, period, limit, retainOpen = true) {
       }
     } else rows.push({ ...entry, causes, key, overLimit, minLatency: entry.latency_ms, maxLatency: entry.latency_ms });
   }
-  body.innerHTML = `<ol class="quality-interval-log">${rows
+  const byLoad = [false, true]
+    .map((high) => {
+      const checks = entries.filter((entry) => entry.sample?.load?.high === high && entry.state);
+      if (!checks.length) return "";
+      const ok = checks.filter((entry) => entry.state === 1).length;
+      return `<span>${esc(t(high ? "quality.loaded" : "quality.normal_load"))} · ${esc(t("quality.timeline_normal"))} <bdi>${fmtNum(ok)}/${fmtNum(checks.length)}</bdi></span>`;
+    })
+    .join("");
+  body.innerHTML = `${byLoad ? `<div class="quality-load" title="${esc(t("quality.load_help"))}">${byLoad}</div>` : ""}<ol class="quality-interval-log">${rows
     .slice(0, limit)
     .map((row) => {
       const { at, until, state, causes, summary, minLatency, maxLatency, overLimit } = row;
@@ -965,7 +1017,7 @@ function qualityIntervalLog(body, entries, period, limit, retainOpen = true) {
           <span class="quality-interval-causes">${causes.length ? `<span class="sr-only">${esc(label)} </span>${causes.map((cause) => `<span>${esc(cause)}</span>`).join("")}` : esc(label)}${summary ? ` <small>${esc(t("quality.timeline_recorded_signals"))}</small>` : ""}</span>
         </span>
         ${delay ? `<bdi class="quality-interval-latency${overLimit ? " warn-text" : ""}" title="${esc(latencyHint)}">${esc(delay)}</bdi>` : ""}`;
-      if (state < 2) return `<li><div class="quality-interval-row">${heading}</div></li>`;
+      if (state < 2 && !row.sample?.load) return `<li><div class="quality-interval-row">${heading}</div></li>`;
       const id = `${at}:${state}:${summary ? "summary" : "sample"}`;
       return `<li><details data-interval-row="${esc(id)}" ${open.has(id) ? "open" : ""}>
         <summary class="quality-interval-row">${heading}<i class="quality-interval-chevron" aria-hidden="true"></i></summary>

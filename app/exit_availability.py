@@ -89,7 +89,7 @@ class ExitAvailability:
                     state = _overall(*probe_signals(probe, "latency" in (sample.get("issues") or ())))
                     if state and now - KEEP <= at <= now:
                         payload = sample
-                        if state == 1:
+                        if state == 1 and not sample.get("load"):
                             latency = probe.get("latency_ms")
                             payload = {"probe": {"latency_ms": latency}} if latency is not None else None
                         rounds[round_key] = (key[0], state, payload)

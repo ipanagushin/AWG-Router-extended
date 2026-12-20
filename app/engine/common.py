@@ -57,6 +57,7 @@ class UpRT:
         self.group_probes: tuple[dict, ...] = ()
         self.group_probe_at = float("-inf")
         self.group_probe_busy = False
+        self.probe_load: tuple[float | None, dict | None] = (None, None)
         self.group_quality = "checking"
         self.beyond_down = False
         self.group_udp_seen: set[int] = set()

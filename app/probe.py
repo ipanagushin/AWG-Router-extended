@@ -180,25 +180,35 @@ def udp_ok(timeout=3):
     return False
 
 
-def _reply_count(s, addr, packets, reply_key):
-    sent = set()
+def _reply_count(s, addr, packets, reply_key, timings=None):
+    sent = {}
+    expected = 0
+
+    def receive(deadline):
+        while sent and (remaining := deadline - time.monotonic()) > 0:
+            s.settimeout(remaining)
+            try:
+                data, source = s.recvfrom(2048)
+            except OSError:
+                break
+            if source[0] == addr[0] and (not addr[1] or source[1] == addr[1]):
+                started = sent.pop(reply_key(data), None)
+                if started is not None and timings is not None:
+                    timings.append(round((time.monotonic() - started) * 1000, 1))
+
     for key, packet in packets:
+        started = time.monotonic()
         try:
             s.sendto(packet, addr)
-            sent.add(key)
+            sent[key] = started
+            expected += 1
         except OSError:
             continue
-        time.sleep(0.12)
-    expected = len(sent)
-    deadline = time.monotonic() + QUALITY_TIMEOUT
-    while sent and (remaining := deadline - time.monotonic()) > 0:
-        s.settimeout(remaining)
-        try:
-            data, source = s.recvfrom(2048)
-        except OSError:
-            break
-        if source[0] == addr[0] and (not addr[1] or source[1] == addr[1]):
-            sent.discard(reply_key(data))
+        # Read echoes during the inter-packet pause so the pause isn't counted as RTT.
+        if timings is not None:
+            receive(started + 0.12)
+        time.sleep(max(0, started + 0.12 - time.monotonic()))
+    receive(time.monotonic() + QUALITY_TIMEOUT)
     return [expected - len(sent), expected] if expected else None
 
 
@@ -233,29 +243,75 @@ def _echo_reply_key(data):
     return None
 
 
-def endpoint_sample(host):
+def endpoint_sample(host, timings=None):
     try:
         addr = str(ipaddress.IPv4Address(host)), 0
         # No mark or tunnel binding. This is the route used by the outer AWG or SOCKS transport.
         with socket.socket(socket.AF_INET, socket.SOCK_RAW, socket.IPPROTO_ICMP) as s:
             payloads = [os.urandom(16) for _ in range(4)]
-            return _reply_count(s, addr, [(p, _echo_request(p)) for p in payloads], _echo_reply_key)
+            return _reply_count(s, addr, [(p, _echo_request(p)) for p in payloads], _echo_reply_key, timings)
     except (OSError, ValueError):
         return None
 
 
+def _counters(iface):
+    # The probe runs in the target network namespace. /proc/net/dev reflects that
+    # namespace, while /proc/stat describes the entire host.
+    cpu = traffic = None
+    try:
+        with open("/proc/stat") as f:
+            cpu = tuple(map(int, f.readline().split()[1:9]))
+    except (OSError, ValueError):
+        pass
+    if iface:
+        try:
+            with open("/proc/net/dev") as f:
+                for line in f:
+                    name, _, values = line.partition(":")
+                    if name.strip() == iface:
+                        fields = values.split()
+                        traffic = int(fields[0]), int(fields[8])
+                        break
+        except (OSError, ValueError, IndexError):
+            pass
+    return time.monotonic(), cpu, traffic
+
+
+def _load(before, after):
+    elapsed = after[0] - before[0]
+    if elapsed <= 0:
+        return {}
+    result = {"duration_ms": round(elapsed * 1000)}
+    if before[1] and after[1] and len(before[1]) == len(after[1]) == 8:
+        d = [v - u for u, v in zip(before[1], after[1])]
+        total = sum(d)
+        if total >= 10 and min(d) >= 0:
+            result.update(cpu=round(100 * (total - d[3] - d[4] - d[7]) / total, 1),
+                          softirq=round(100 * d[6] / total, 1), steal=round(100 * d[7] / total, 1))
+    if before[2] and after[2]:
+        for key, old, new in zip(("rx_mbps", "tx_mbps"), before[2], after[2]):
+            if new >= old:
+                result[key] = round((new - old) * 8e-6 / elapsed, 2)
+    return result
+
+
 def path_sample(endpoint, check_udp, route=None):
     # Two independent resources keep one target's failure from taking an exit out of service.
+    iface = route[1] if route else IFACE
+    before = _counters(iface)
     timings = []
     for host in TARGETS:
         try:
             timings.append(answer_ms(host, timeout=QUALITY_TIMEOUT, include_connect=True, route=route))
         except OSError:
             continue
+    datagrams = [quic_sample(host, route) for host in TARGETS] if check_udp else None
+    echoes = []
+    icmp = endpoint_sample(endpoint, echoes) if endpoint else None
     return {"latency_ms": round(min(timings)) if timings else None,
             "tls": [len(timings), len(TARGETS)],
-            "udp": [quic_sample(host, route) for host in TARGETS] if check_udp else None,
-            "endpoint": endpoint_sample(endpoint) if endpoint else None}
+            "udp": datagrams, "endpoint": icmp, "endpoint_ms": min(echoes, default=None),
+            "load": _load(before, _counters(iface))}
 
 
 def batch_sample(jobs):
@@ -291,6 +347,7 @@ def batch_sample(jobs):
 
 
 def direct_sample():
+    before = _counters(None)
     tls_ms = []
     missing_routes = 0
     for host in TARGETS:
@@ -302,7 +359,7 @@ def direct_sample():
     timings = [ms for ms in tls_ms if ms is not None]
     return {"tls": [len(timings), len(TARGETS)], "tls_ms": tls_ms,
             "latency_ms": min(timings, default=None), "max_latency_ms": max(timings, default=None),
-            "route_missing": missing_routes == len(TARGETS)}
+            "route_missing": missing_routes == len(TARGETS), "load": _load(before, _counters(None))}
 
 
 def main():

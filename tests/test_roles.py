@@ -2137,7 +2137,7 @@ class SharedPoolTest(unittest.TestCase):
         result = {"latency_ms": 123, "tls": [2, 2], "udp": [[2, 3], [0, 3]], "endpoint": [0, 4]}
         target.ns.return_value = SimpleNamespace(returncode=0, stdout=json.dumps(result))
         TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
-        self.assertEqual(target.ns.call_args.args[0][2:],
+        self.assertEqual(target.ns.call_args.args[0][3:],
                          [str(nftgen.mark_for(3)), "--health", r.iface, "--endpoint=192.0.2.2", "--udp"])
         sample, = r.group_probes
         self.assertEqual(sample["latency_ms"], 123)
@@ -2149,7 +2149,7 @@ class SharedPoolTest(unittest.TestCase):
         next_round = r.group_icmp_due
         with mock.patch("app.engine.tunnels.time.monotonic", return_value=next_round - 1):
             TunnelsMixin._probe_group_exit(target, r, "192.0.2.2", True)
-        self.assertEqual(target.ns.call_args.args[0][2:], [str(nftgen.mark_for(3)), "--health", r.iface, "--udp"])
+        self.assertEqual(target.ns.call_args.args[0][3:], [str(nftgen.mark_for(3)), "--health", r.iface, "--udp"])
         self.assertEqual(r.group_probes[-1]["udp_loss_pct"], 100)
         self.assertIsNone(r.group_probes[-1]["endpoint"])
         self.assertEqual(r.group_icmp_probes, (first_icmp,))

@@ -158,8 +158,11 @@ def _quality_row(u: dict, account: str | None) -> dict:
     else:
         status = health.get("group_quality") or "checking"
     measured = status not in ("disabled", "monitor_unavailable")
+    at, load = getattr(engine.rt.get(uid), "probe_load", (None, None))
+    current = measured and at is not None and (health.get("path_probe") or {}).get("at") == at
     return {"id": uid, "name": u["name"], "scope": _quality_scope(u, account), "status": status,
             "probe": health.get("path_probe") if measured else None,
+            **({"load": load} if account is None and current and load else {}),
             "icmp_probe": health.get("icmp_probe") if measured else None,
             "transport": transport_observation(health) if measured else None,
             "udp_enabled": health.get("kind") != "socks5" or bool(u.get("quic")),
@@ -184,6 +187,8 @@ def _node_view(target, phase: str | None, account: str | None) -> dict:
             **({key: sample[key] for key in keys} if fresh else {"status": "checking"}),
             **({"max_latency_ms": sample.get("max_latency_ms")} if fresh else {}),
             **({"tls_ms": sample["tls_ms"]} if fresh and "tls_ms" in sample else {}),
+            **({"repeated": True} if fresh and sample.get("repeated") else {}),
+            **({"load": sample["load"]} if fresh and account is None and sample.get("load") else {}),
             **({"affected": sample.get("affected", 0)} if fresh and account is None else {})}
 
 
@@ -264,7 +269,17 @@ def _availability_owner(req, uid, period):
 @app.get("/api/exit-availability/{uid}/{period}", scope="session")
 def exit_availability(req, uid, period):
     owner = _availability_owner(req, uid, period)
-    return engine.exit_availability.view(uid, owner, period, time.time())
+    result = engine.exit_availability.view(uid, owner, period, time.time())
+    if auth.request_account(req) is not None:
+        _hide_host_load(result["intervals"])
+    return result
+
+
+def _hide_host_load(entries):
+    for entry in entries:
+        for key in ("sample", "example"):
+            if isinstance(entry.get(key), dict):
+                entry[key].pop("load", None)
 
 
 @app.get("/api/exit-availability/{uid}/{period}/{stamp}", scope="session")
@@ -276,7 +291,10 @@ def exit_availability_details(req, uid, period, stamp):
     step = AVAILABILITY_PERIODS[period]
     if start % step or not now - AVAILABILITY_KEEP <= start <= now:
         checks.bad("err.bad_value")
-    return engine.exit_availability.interval_details(uid, owner, start, step, now)
+    entries = engine.exit_availability.interval_details(uid, owner, start, step, now)
+    if auth.request_account(req) is not None:
+        _hide_host_load(entries)
+    return entries
 
 
 @app.get("/api/exit-availability-preview", scope="session")

@@ -13,6 +13,7 @@ from .diag import PROBE
 
 EVERY = 30
 MAX_AGE = 100
+EXIT_OFFSET = 5  # seconds after reconciliation, outside the usual exit check burst
 
 
 class NodeMonitor:
@@ -26,13 +27,22 @@ class NodeMonitor:
         self.hold = False
 
     def _publish(self, sample: dict, now: float) -> None:
-        self.samples.append({**sample, "at": now})
+        previous = self.samples[-1] if self.samples else None
+        partial = 0 < sample["tls"][0] < sample["tls"][1]
+        repeated = bool(partial and previous and 0 <= now - previous["at"] <= 2 * EVERY
+                        and 0 < previous["tls"][0] < previous["tls"][1])
+        self.samples.append({**sample, "at": now, "repeated": repeated})
         if sample["tls"][0]:
             self.known_path = True
 
-    def _run(self, target: system.Target, key: str) -> None:
+    def _run(self, target: system.Target, key: str, delay: int = 0) -> None:
         try:
-            p = target.ns(["python3", PROBE, "0", "--node-health"], check=False, timeout=7)
+            if delay:
+                time.sleep(delay)
+                with self.lock:
+                    if self.key != key or target.key != key:
+                        return
+            p = target.ns(["python3", "-IS", PROBE, "0", "--node-health"], check=False, timeout=7)
             if p.returncode == 0:
                 sample = json.loads(p.stdout)
                 latency = sample["latency_ms"]
@@ -51,7 +61,7 @@ class NodeMonitor:
             with self.lock:
                 self.running = False
 
-    def update(self, target: system.Target, exits: list[dict], *, demo: bool = False) -> dict:
+    def update(self, target: system.Target, exits: list[dict], *, demo: bool = False, stagger: bool = False) -> dict:
         now, elapsed = time.time(), time.monotonic()
         with self.lock:
             if self.key != target.key:
@@ -68,7 +78,8 @@ class NodeMonitor:
                 self.started = elapsed
                 self.running = True
                 try:
-                    threading.Thread(target=self._run, args=(target, self.key), name="node-health", daemon=True).start()
+                    delay = EXIT_OFFSET if stagger else 0
+                    threading.Thread(target=self._run, args=(target, self.key, delay), name="node-health", daemon=True).start()
                 except RuntimeError:
                     self.running = False
             return self._view(exits, now)
