@@ -930,6 +930,10 @@ function renderTitle() {
 }
 function renderStatus() {
   renderTitle();
+  const network = $("#host-network");
+  if (network) network.innerHTML = hostNetworkHtml();
+  const quotaOverride = $("#s-quota-override");
+  if (quotaOverride) quotaOverride.hidden = !S.rule_traffic?.quota_override;
   const tg = S.target;
   const online =
     !groupAdmin() && Number.isInteger(S.client_online)

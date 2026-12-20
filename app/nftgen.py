@@ -96,13 +96,14 @@ def parse_acct(data: dict, wg_iface: str) -> dict[tuple[str, str], list[int]] | 
 
 RACCT_TABLE = "awgr_racct"
 RACCT_VER = 1
+RACCT_BLOCK = 8
 
 
 def racct_marker(wg_iface: str) -> str:
     return f"awgr-racct {RACCT_VER} {wg_iface}"
 
 
-def racct_ruleset(wg_iface: str, slots) -> str:
+def racct_ruleset(wg_iface: str, slots, *, grouped: bool = True) -> str:
     """Учёт трафика по правилам (1.24.0): счётчик на пару «адрес клиента + номер правила» по метке соединения
     (ct label), которую ставят цепочки политик (_policy_chain с labels). Отдельная таблица, как awgr_acct: основная
     пересоздаётся при каждой правке, а эта — никогда. Строки по номерам правил меняются (их столько, сколько
@@ -116,11 +117,42 @@ def racct_ruleset(wg_iface: str, slots) -> str:
     for c in ("c_racct", "r_up", "r_down"):
         out.append(f"add chain ip {T} {c}")
         out.append(f"flush chain ip {T} {c}")
+    numbers = sorted({int(x) for x in slots})
+    if not numbers:
+        # Пауза без потери наборов и отметки для чтения накопленных счётчиков.
+        out.append(f'add rule ip {T} c_racct return comment "{racct_marker(w)}"')
+        return "\n".join(out) + "\n"
     out.append(f'add rule ip {T} c_racct iifname "{w}" oifname != "{w}" jump r_up comment "{racct_marker(w)}"')
     out.append(f'add rule ip {T} c_racct oifname "{w}" iifname != "{w}" jump r_down')
-    for k in sorted({int(x) for x in slots}):
-        out.append(f"add rule ip {T} r_up ct label {k} update @up {{ ip saddr . {k:#x} counter }} return")
-        out.append(f"add rule ip {T} r_down ct label {k} update @down {{ ip daddr . {k:#x} counter }} return")
+    for direction, addr in (("up", "saddr"), ("down", "daddr")):
+        root = f"r_{direction}"
+        prefix = f"add rule ip {T}"
+
+        def branch(parent, child, keys):
+            # ct label a,b проверяет пересечение с маской. goto исключает двойной учёт
+            # при нескольких метках. Как и в линейной цепочке, побеждает младшая.
+            out.extend([f"add chain ip {T} {child}", f"flush chain ip {T} {child}",
+                        f"{prefix} {parent} ct label {','.join(map(str, keys))} goto {child}"])
+
+        def count(chain, k):
+            out.append(f"{prefix} {chain} ct label {k} update @{direction} {{ ip {addr} . {k:#x} counter }} return")
+
+        regular = [k for k in numbers if k < config.RULE_DEFAULT_SLOT]
+        if not grouped or len(regular) <= RACCT_BLOCK:
+            for k in numbers:
+                count(root, k)
+            continue
+        # У первого правила сохраняем одну проверку, у маршрута по умолчанию их три.
+        count(root, regular[0])
+        branch(root, root + "_rules", regular[1:])
+        for i in range(1, len(regular), RACCT_BLOCK):
+            block = regular[i:i + RACCT_BLOCK]
+            chain = f"{root}_{i // RACCT_BLOCK}"
+            branch(root + "_rules", chain, block)
+            for k in block:
+                count(chain, k)
+        if config.RULE_DEFAULT_SLOT in numbers:
+            count(root, config.RULE_DEFAULT_SLOT)
     return "\n".join(out) + "\n"
 
 
@@ -279,7 +311,27 @@ table ip {DOM_TABLE} {{
 EXIT_MASK = 0xFFFFFF00
 
 
-def _policy_chain(name: str, policy: dict, available: set[str], sniff: bool = False,
+def _ip_sets(policies: dict, lists: dict) -> tuple[dict, dict]:
+    """Объединяем списки, только если во всех политиках они встречаются в одних и тех же строках.
+    Каждая сеть попадает в один набор, даже если у клиентов разные сочетания списков."""
+    usage = {}
+    for name, policy in policies.items():
+        for i, (ids, _) in enumerate(policy["rules"]):
+            for lid in set(ids):
+                if lists.get(lid):
+                    usage.setdefault(lid, []).append((name, i))
+    groups = {}
+    for lid in sorted(usage):
+        groups.setdefault(tuple(usage[lid]), []).append(lid)
+    names, sets = {}, {}
+    for index, ids in enumerate(groups.values()):
+        key = f"l_{ids[0]}" if len(ids) == 1 else f"union_{index}"
+        names.update(dict.fromkeys(ids, key))
+        sets[key] = lists[ids[0]] if len(ids) == 1 else list(dict.fromkeys(c for lid in ids for c in lists[lid]))
+    return names, sets
+
+
+def _policy_chain(name: str, policy: dict, available: dict, sniff: bool = False,
                   outs=None, dom: bool = False, quic: bool = False, labels: bool = False, group_tcp: bool = False) -> str:
     """Цепочка политики. sniff — у политики есть правила по доменам: её TCP 80/443 идёт в
     sniproxy.py, а QUIC (UDP 443) блокируется — кроме пакетов, которые разобрала по имени очередь
@@ -303,11 +355,10 @@ def _policy_chain(name: str, policy: dict, available: set[str], sniff: bool = Fa
         lab = f"ct label set {int(slots[i])} " if slots is not None else ""
         if i < len(lims) and lims[i] is not None:
             lab += f"ct label set {config.RULE_LIM_BASE + int(lims[i])} ct label set {config.RULE_LIM_ANY} "
-        for lid in list_ids:
-            if lid in available:
-                if group_tcp and isinstance(out, GroupSticky):
-                    lines.append(f"\t\tip daddr @l_{lid} meta l4proto tcp {lab}ip saddr vmap @group_tcp")
-                lines.append(f"\t\tip daddr @l_{lid} {lab}goto {oc(out)}")
+        for key in dict.fromkeys(available[lid] for lid in list_ids if lid in available):
+            if group_tcp and isinstance(out, GroupSticky):
+                lines.append(f"\t\tip daddr @{key} meta l4proto tcp {lab}ip saddr vmap @group_tcp")
+            lines.append(f"\t\tip daddr @{key} {lab}goto {oc(out)}")
     dlab = f"ct label set {config.RULE_DEFAULT_SLOT} " if slots is not None else ""
     if group_tcp:
         lines.append(f"\t\tmeta l4proto tcp {dlab}ip saddr vmap @group_tcp")
@@ -469,8 +520,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
                              [p["default"], *(out for _, out in p["rules"])] if isinstance(o, DefaultSticky)})
     marks = sniff_marks(policies, slots) if sniff_port else {}
 
-    used_lists = sorted({lid for p in policies.values() for l, _ in p["rules"] for lid in l})
-    available = {lid for lid in used_lists if lists.get(lid)}
+    available, ip_sets = _ip_sets(policies, lists)
 
     dom_filter = bool(dom_filter and marks)
     quic = bool(quic and marks)
@@ -481,8 +531,8 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         out.append(_set_block(f"exit_clients_{num}", ips))
     if quic and fixed_ips:
         out.append(_set_block("fixed_clients", sorted(fixed_ips)))
-    for lid in sorted(available):
-        out.append(_set_block(f"l_{lid}", lists[lid]))
+    for key, cidrs in ip_sets.items():
+        out.append(_set_block(key, cidrs))
     limits = {int(j): v for j, v in (limits or {}).items() if 0 <= int(j) < config.RULE_LIM_MAX} if labels else {}
     for j, pair in sorted(limits.items()):
         for d, bps in zip("du", pair):

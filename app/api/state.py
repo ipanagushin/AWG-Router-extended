@@ -664,8 +664,9 @@ def _state_view(account: str | None = None, *, local_day: int | None = None, pea
                        "forced": None if config.EXIT_ENGINE == "auto" else config.EXIT_ENGINE,
                        "old": engine.module_warn, "min": KERNEL_MIN, **server.engine_offer(t)},
         "acct": {"state": engine.acct_state, "error": engine.acct_error},
-        # трафик по правилам за месяц (1.24.0): {id правила | "_default": [rx, tx]}; state — ok | off | None
+        # трафик по правилам за месяц (1.24.0): {id правила | "_default": [rx, tx]}; state — ok | light | off | None
         "rule_traffic": {"state": engine.racct_state, "rules": engine.traffic.rules_month(),
+                         "quota_override": bool(st["settings"].get("light_stats")) and not engine._light_stats(st),
                          "limits": engine.limits_on()},       # ограничение скорости правил действует (1.24.0)
         # балансировка в правилах (1.24.0): {правило | «клиент|правило»: {id выхода: сколько клиентов на нём}}
         "rule_balance": {g: _counts(p) for g, p in (engine.rbal_plan or {}).items()},
@@ -695,6 +696,8 @@ def put_settings(req):
             s["group_exit_days"] = checks.group_exit_days(body["group_exit_days"])
         if "on_stop" in body:
             s["on_stop"] = checks.on_stop(body["on_stop"])
+        if "light_stats" in body:
+            s["light_stats"] = checks.flag(body["light_stats"])
         if "panel_name" in body:
             if v := checks.panel_name(body["panel_name"]):
                 s["panel_name"] = v
@@ -720,7 +723,7 @@ def put_settings(req):
             domain_changed = store.mutate(fn)
     else:
         domain_changed = store.mutate(fn)
-    if quality or "shaping" in body or "group_exit_days" in body:
+    if quality or "shaping" in body or "group_exit_days" in body or "light_stats" in body:
         engine.trigger()
     if "awg_domain" in body:
         return {"ok": True, "awg_domain_changed": domain_changed}
