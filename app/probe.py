@@ -270,7 +270,7 @@ def _counters(iface):
                     name, _, values = line.partition(":")
                     if name.strip() == iface:
                         fields = values.split()
-                        traffic = int(fields[0]), int(fields[8])
+                        traffic = int(fields[0]), int(fields[8]), int(fields[1]), int(fields[9])
                         break
         except (OSError, ValueError, IndexError):
             pass
@@ -292,6 +292,9 @@ def _load(before, after):
         for key, old, new in zip(("rx_mbps", "tx_mbps"), before[2], after[2]):
             if new >= old:
                 result[key] = round((new - old) * 8e-6 / elapsed, 2)
+        for key, old, new in zip(("rx_pps", "tx_pps"), before[2][2:], after[2][2:]):
+            if new >= old:
+                result[key] = round((new - old) / elapsed)
     return result
 
 
@@ -314,7 +317,7 @@ def path_sample(endpoint, check_udp, route=None):
             "load": _load(before, _counters(iface))}
 
 
-def batch_sample(jobs):
+def batch_sample(jobs, *, spread=False):
     """Share interpreter startup, never socket routing state. Preserve input order on partial failure."""
     import threading
 
@@ -328,7 +331,7 @@ def batch_sample(jobs):
             return
         try:
             # Spread the first packets without delaying a round past the 12 s parent timeout.
-            time.sleep(i * 0.1)
+            time.sleep(i * (0.2 if spread else 0.1))
             results[i] = path_sample(endpoint, udp, (mark, iface))
         except (RouteError, OSError, ValueError):
             pass
@@ -368,7 +371,7 @@ def main():
     mode = sys.argv[2] if len(sys.argv) > 2 else ""
     IFACE = sys.argv[3] if mode in ("--health", "--interface") else ""
     if mode == "--health-batch":
-        print(json.dumps(batch_sample(json.load(sys.stdin))))
+        print(json.dumps(batch_sample(json.load(sys.stdin), spread="--spread" in sys.argv[3:])))
         return
     if mode == "--node-health":
         print(json.dumps(direct_sample()))

@@ -4,6 +4,13 @@
 
 <a id="en"></a>
 
+## 2.3.5
+
+- Reduce per-packet accounting work with grouped counters and shared IP sets. Optional lightweight statistics pauses per-rule totals while keeping quota safeguards.
+- Show packet rates, host softirq, steal, MTU and queues. Spread exit checks under load.
+
+[Release notes and upgrade instructions](release-notes/v2.3.5.md#en)
+
 ## 2.3.4
 
 - Skip per-exit MSS lookups on data packets and stagger direct and tunnel checks.
@@ -96,6 +103,13 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.3.5
+
+- Группировка счётчиков и объединение совместимых списков IP сокращают число проверок пакета. В настройках можно приостановить учёт по правилам, если нет квот правил.
+- Панель показывает пакеты в секунду, softirq, steal, MTU и очереди. Под нагрузкой проверки выходов разнесены по времени.
+
+[Описание и обновление](release-notes/v2.3.5.md#ru)
 
 ## 2.3.4
 

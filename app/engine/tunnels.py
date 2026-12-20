@@ -780,11 +780,15 @@ class TunnelsMixin:
     @staticmethod
     def _probe_group_batch(t: system.Target, batch: list) -> None:
         now = time.monotonic()
+        wall = time.time()
+        busy = any(load and load.get("high") and at is not None and 0 <= wall - at <= PROBE_STALE
+                   for r, *_ in batch for at, load in (r.probe_load,))
         jobs = []
         for r, endpoint, udp, _ in batch:
             if endpoint and r.group_icmp_due is None:
                 r.group_icmp_due = now + random.uniform(GROUP_ICMP_MIN_INTERVAL, GROUP_ICMP_MAX_INTERVAL)
-            check_icmp = endpoint and now >= r.group_icmp_due
+            # Only the optional outer hop may wait. Never suppress the TLS/UDP failover samples.
+            check_icmp = endpoint and now >= r.group_icmp_due + (90 if busy else 0)
             jobs.append((nftgen.mark_for(r.num), r.iface, endpoint if check_icmp else "", udp))
         try:
             if len(jobs) == 1:
@@ -792,7 +796,8 @@ class TunnelsMixin:
                 extra = ([f"--endpoint={addr}"] if addr else []) + (["--udp"] if udp else [])
                 p = t.ns(["python3", "-IS", PROBE, str(mark), "--health", iface, *extra], check=False, timeout=12)
             else:
-                p = t.ns(["python3", "-IS", PROBE, "0", "--health-batch"], input=json.dumps(jobs),
+                extra = ["--spread"] if busy else []
+                p = t.ns(["python3", "-IS", PROBE, "0", "--health-batch", *extra], input=json.dumps(jobs),
                          check=False, timeout=12)
             if p.returncode:
                 return
@@ -857,7 +862,7 @@ class TunnelsMixin:
         load = result.get("load")
         if isinstance(load, dict):
             sample["_load"] = {k: v for k, v in load.items() if k in
-                               ("cpu", "softirq", "steal", "rx_mbps", "tx_mbps", "duration_ms")
+                               ("cpu", "softirq", "steal", "rx_mbps", "tx_mbps", "rx_pps", "tx_pps", "duration_ms")
                                and type(v) in (float, int) and 0 <= v <= 1e9}
         sample["repeated"] = []
         if not reset and previous and 0 <= wall - previous["at"] <= 2 * GROUP_PROBE_EVERY + 15:
@@ -1073,6 +1078,14 @@ class TunnelsMixin:
                 + [len(self.policy_for(st, c["public_key"])["rules"]) for c in self.clients if c.get("ip")])
         return [*range(min(n, config.RULE_DEFAULT_SLOT)), config.RULE_DEFAULT_SLOT]
 
+    @staticmethod
+    def _light_stats(st: dict) -> bool:
+        if st.get("settings", {}).get("light_stats") is not True:
+            return False
+        # Даже квота «только уведомить» требует полных счётчиков.
+        return not any(rule.get("quota") for policy in (st["routing"], *st["clients"].values())
+                       for rule in policy.get("rules") or ())
+
     def _account_rules(self, t: system.Target, st: dict) -> None:
         """Счётчики таблицы awgr_racct → трафик по правилам. Таблица ставится, когда её нет и когда меняется число
         номеров правил (цепочки — заново, наборы со счётчиками остаются). Ошибка не мешает маршрутизации: учёт по
@@ -1084,6 +1097,10 @@ class TunnelsMixin:
         if self.racct_state == "off" and getattr(self, "_racct_key", None) == t.key and \
                 now < getattr(self, "_racct_retry", 0):
             return
+        light = self._light_stats(st)
+        want = (t.key, t.iface, () if light else tuple(self.rule_slots(st)))
+        if light and self.racct_state == "light" and getattr(self, "_racct_slots", None) == want:
+            return
         p = t.ns(["nft", "-j", "list", "table", "ip", nftgen.RACCT_TABLE], check=False, timeout=20)
         counters = None
         if p.returncode == 0:
@@ -1091,13 +1108,19 @@ class TunnelsMixin:
                 counters = nftgen.parse_racct(json.loads(p.stdout or "{}"), t.iface)
             except ValueError:
                 counters = None
-        want = (t.key, t.iface, tuple(self.rule_slots(st)))
         fresh = p.returncode != 0               # таблицы не было: всё в её счётчиках — новый трафик
         if counters is None or getattr(self, "_racct_slots", None) != want:
             path = os.path.join(RUN_DIR, "racct.nft")
-            with open(path, "w") as f:
-                f.write(nftgen.racct_ruleset(t.iface, want[2]))
-            r = t.ns(["nft", "-f", path], check=False, timeout=60)
+            def install(grouped):
+                with open(path, "w") as f:
+                    f.write(nftgen.racct_ruleset(t.iface, want[2], grouped=grouped))
+                return t.ns(["nft", "-f", path], check=False, timeout=60)
+
+            r = install(True)
+            if r.returncode and len(want[2]) > nftgen.RACCT_BLOCK + 1:
+                # Старые версии nft могут не поддерживать несколько номеров в ct label.
+                log.warning("retrying rule accounting with linear chains")
+                r = install(False)
             if r.returncode != 0:
                 err = (r.stderr or r.stdout or "").strip()[-300:]
                 if self.racct_state != "off":
@@ -1109,7 +1132,7 @@ class TunnelsMixin:
             self._racct_slots = want
             if counters is None:
                 counters = {}
-        self.racct_state = "ok"
+        self.racct_state = "light" if light else "ok"
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
         self.traffic.update_rules(counters, self.rule_keys(st), pk_of, fresh=fresh, now=now)
 

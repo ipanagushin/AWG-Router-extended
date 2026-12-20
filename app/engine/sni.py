@@ -117,7 +117,7 @@ class SniMixin:
         u = next((x for x in st["upstreams"] if x["num"] == out), None)
         return u["id"] if u else None
 
-    def _sni_account(self) -> None:
+    def _sni_account(self, *, paused: bool | None = None) -> None:
         """Байты соединений sniproxy.py (по «клиент|выход») → трафик выходов. Через посредника
         идут TCP 80/443 клиентов с правилами по доменам: для сервера это входящие и исходящие
         соединения, а не транзит, поэтому таблица учёта nftables (hook forward) их не видит."""
@@ -131,8 +131,10 @@ class SniMixin:
         st = self.store.snapshot()
         valid = {"direct"} | {u["id"] for u in st["upstreams"]}
         pk_of = {c["ip"]: c["public_key"] for c in self.clients if c.get("ip")}
+        if paused is None:
+            paused = self.racct_state == "light"
         self.traffic.update_sni(s["pid"], s["bytes"], valid, pk_of,
-                                rule_of=self.rule_keys(st) if self.labels_on() else None)
+                                rule_of=self.rule_keys(st) if self.labels_on() and not paused else None)
 
     def _sni_shared(self, st: dict, rates: dict) -> dict:
         """Общий предел туннеля выхода SOCKS5 и соединений sniproxy.py через прокси: {id выхода:

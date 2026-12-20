@@ -121,6 +121,24 @@ function bindExternalTokens() {
   };
 }
 
+function hostNetworkHtml() {
+  const m = S.system || {};
+  const net = m.uplink;
+  const number = (v, suffix = "") => (Number.isFinite(v) ? fmtNum(v) + suffix : "—");
+  const row = (key, value) => `<div><span>${esc(key)}</span><b><bdi dir="ltr">${esc(value)}</bdi></b></div>`;
+  const rows = [row("softirq", number(m.softirq, "%")), row("steal", number(m.steal, "%"))];
+  if (net) {
+    rows.push(
+      row(t("sy.default_iface"), net.iface),
+      row("RX", number(net.rx_pps, " " + t("sy.pps"))),
+      row("TX", number(net.tx_pps, " " + t("sy.pps"))),
+      row("MTU", net.mtu ?? "—"),
+      row(t("sy.queues"), number(net.rx_queues) + " / " + number(net.tx_queues))
+    );
+  }
+  return rows.join("");
+}
+
 function viewSystem() {
   const tg = S.target;
   const P = S.panel || {},
@@ -173,6 +191,13 @@ function viewSystem() {
       </div>
     </div>
   </section>
+  <section class="section">
+    <div class="section-head"><h2>${esc(t("sy.network"))}</h2></div>
+    <div class="panel panel-pad">
+      <div class="kv" id="host-network">${hostNetworkHtml()}</div>
+      <p class="small muted" style="margin-bottom:0">${esc(t("sy.net_hint"))}</p>
+    </div>
+  </section>
   <div class="grid2 pair even">
     ${viewSecurity()}
     <section class="section">
@@ -189,6 +214,11 @@ function viewSystem() {
         <div class="field"><span>${esc(t("sy.on_stop"))}</span>
           <div class="seg" id="s-stop"><button type="button" data-v="keep">${esc(t("sy.keep"))}</button><button type="button" data-v="restore">${esc(t("sy.restore"))}</button></div>
           <span class="hint">${esc(t("sy.on_stop_hint"))}</span></div>
+        <div class="field">
+          <label class="check"><input type="checkbox" id="s-light-stats" ${S.settings.light_stats ? "checked" : ""}>${esc(t("sy.light_stats"))}</label>
+          <span class="hint">${esc(t("sy.light_hint"))}</span>
+          <span class="hint" id="s-quota-override" ${S.rule_traffic?.quota_override ? "" : "hidden"}>${esc(t("sy.full_quota"))}</span>
+        </div>
         <div class="actions"><button class="btn primary" id="s-save">${esc(t("btn.save"))}</button></div>
       </div>
     </section>
@@ -266,6 +296,8 @@ bind.system = () => {
   save.onclick = async () => {
     if (!groupDays.reportValidity()) return;
     const body = { on_stop: onStop, panel_name: $("#s-name").value.trim() };
+    const light = $("#s-light-stats").checked;
+    if (light !== !!S.settings.light_stats) body.light_stats = light;
     if (domain.value.trim() !== savedDomain) body.awg_domain = domain.value.trim();
     if (groupDays.value !== savedDays) body.group_exit_days = groupDays.valueAsNumber;
     save.disabled = true;

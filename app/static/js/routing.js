@@ -23,6 +23,8 @@ function ruleTrafficHtml(v) {
 }
 function fillRuleTraffic(root = $("#main")) {
   if (!root) return;
+  const hint = $("#rt-light", root);
+  if (hint) hint.hidden = S.rule_traffic?.state !== "light";
   const g = (S.rule_traffic && S.rule_traffic.rules) || {};
   $$("[data-rtr]", root).forEach((el) => {
     const html = ruleTrafficHtml(g[el.dataset.rtr]);
@@ -233,7 +235,7 @@ function ruleWindow(rule0, { title, okLabel, ok, del = null, at = 0, pick = null
         <select id="rw-bal-fb">${outOptions(r.balance_fb || "block")}</select><span class="hint">${esc(t("rbal.fb_hint"))}</span></label>
     </div>
     ${
-      (S.rule_traffic && S.rule_traffic.state === "ok") || r.quota
+      ["ok", "light"].includes(S.rule_traffic?.state) || r.quota
         ? `<div class="row2">
       <label class="field"><span>${esc(t("rq.quota"))}</span>
         <input type="number" id="rw-quota" data-field="rule_quota_${at}" min="0" step="any" inputmode="decimal" placeholder="${esc(t("cl.no_limit"))}" value="${r.quota ? +(r.quota / 1024 ** 3).toFixed(3) : ""}"></label>
@@ -630,6 +632,7 @@ function viewRouting() {
   <section class="section">
     <div class="section-head"><div><h2>${esc(t("rt.title"))}</h2><p class="muted small">${esc(t("rt.subtitle"))}</p></div></div>
     <div class="add-row rules-add"><button class="btn primary" id="g-add">${esc(t("rw.add"))}</button>${routingCountryButtons()}</div>
+    <p id="rt-light" class="small muted" style="margin:0 0 8px" ${S.rule_traffic?.state === "light" ? "" : "hidden"}>${esc(t("rt.light"))}</p>
     ${S.rule_traffic && S.rule_traffic.state === "off" ? `<p class="small muted" style="margin:0 0 8px">${esc(t("rt.off"))}</p>` : ""}
     <div id="g-rules">${ruleRowsHtml(S.routing.rules, "g")}</div>
     <div class="default-row" style="margin-top:8px">

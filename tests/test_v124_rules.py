@@ -377,6 +377,35 @@ class EngineRulesTest(unittest.TestCase):
 
 
 class RuleTrafficApiTest(unittest.TestCase):
+    def test_light_settings_validation_and_backup(self):
+        from app.api import backup
+        st = {"settings": {}}
+        with mock.patch.object(api_state.store, "mutate", side_effect=lambda fn: fn(st)), \
+                mock.patch.object(api_state.engine, "trigger") as trigger:
+            with self.assertRaises(HTTPError):
+                api_state.put_settings(Req({"light_stats": "false"}))
+            trigger.assert_not_called()
+            api_state.put_settings(Req({"light_stats": True}))
+            trigger.assert_called_once()
+            self.assertTrue(backup.clean_backup_state(st)["settings"]["light_stats"])
+            api_state.put_settings(Req({"light_stats": False}))
+            self.assertFalse(backup.clean_backup_state(st)["settings"]["light_stats"])
+
+    def test_light_proxy_still_counts_exit_without_backfill(self):
+        e = panel.engine
+        st = {"upstreams": []}
+        with tempfile.TemporaryDirectory() as d, mock.patch.object(e, "traffic", Traffic(os.path.join(d, "t.json"))), \
+                mock.patch.object(e, "clients", [{"ip": "10.8.1.2", "public_key": "pk"}]), \
+                mock.patch.object(e.store, "snapshot", return_value=st), mock.patch.object(e, "_labels", True), \
+                mock.patch.object(e, "rule_keys", return_value=lambda ip, slot: ("r", "r")), \
+                mock.patch("app.engine.sni.SNI_STATS", os.path.join(d, "sni.json")):
+            for value, paused in ((10, False), (80, True), (90, False)):
+                with open(os.path.join(d, "sni.json"), "w") as f:
+                    json.dump({"pid": 7, "bytes": {"10.8.1.2|direct|0": [value, value]}}, f)
+                e._sni_account(paused=paused)
+            self.assertEqual(e.traffic.rules_month(), {"r": [20, 20]})
+            self.assertEqual(e.traffic.out_used("direct"), 180)
+
     def test_endpoints(self):
         """Вход: трафик клиента по правилу. Ожидание: /api/rule-traffic отдаёт его правила за месяц, /api/rule-top —
         клиентов по убыванию с именами; /api/state — итоги правил и состояние учёта."""

@@ -135,6 +135,7 @@ class CloudflareCheckTest(unittest.TestCase):
         e = urllib.error.HTTPError(tlsmgr.CF_API, 401, "x", {}, io.BytesIO(b'{"success":false,"errors":[]}'))
         with mock.patch.object(tlsmgr.urllib.request, "urlopen", side_effect=e):
             self.assertEqual(tlsmgr._cf_get("/zones", TOKEN), (401, {"success": False, "errors": []}))
+        self.assertTrue(e.closed)
 
 
 class ApiTest(unittest.TestCase):

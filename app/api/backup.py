@@ -635,7 +635,7 @@ def clean_backup_state(new: dict) -> dict:
     if dns := {pk: at(f"client_dns.{pk}", lambda: users.check_client_dns(value, old_v6=True))
                for pk, value in obj("client_dns").items() if pk in st["keys"]}:
         st["client_dns"] = dns
-    for k in ("panel_dns", "dom_filter"):
+    for k in ("panel_dns", "dom_filter", "light_stats"):
         if (v := soft(lambda: users.check_flag(s.get(k)), None)) is not None:
             out[k] = v
     if v := soft(lambda: users.check_dns_enc(s.get("panel_dns_enc")), None):

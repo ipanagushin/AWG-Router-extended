@@ -105,10 +105,10 @@ class CpuMeter:
         self._lock = threading.Lock()
         self._prev = self._read()
         self._at = time.monotonic()
-        self._pct: float | None = None
+        self._sample = {"cpu": None, "softirq": None, "steal": None}
 
-    def _read(self) -> tuple[int, int] | None:
-        """(всего, простой) в тиках по строке «cpu»: простой — idle + iowait."""
+    def _read(self) -> tuple | None:
+        """Всего, idle + iowait, softirq и steal в тиках по строке cpu."""
         try:
             with open(self.path) as f:
                 v = [int(x) for x in f.readline().split()[1:]]
@@ -116,20 +116,88 @@ class CpuMeter:
             return None
         if len(v) < 5:
             return None
-        return sum(v[:8]), v[3] + v[4]          # guest уже входит в user — дальше 8 полей не считаем
+        return sum(v[:8]), v[3] + v[4], *v[6:8]  # guest уже входит в user
 
     def percent(self) -> float | None:
+        return self.details()["cpu"]
+
+    def details(self) -> dict:
         with self._lock:
             now = time.monotonic()
-            if now - self._at < self.MIN_GAP and self._pct is not None:
-                return self._pct
+            if now - self._at < self.MIN_GAP and self._sample["cpu"] is not None:
+                return self._sample.copy()
             cur = self._read()
             if cur and self._prev and cur[0] > self._prev[0]:
                 total, idle = cur[0] - self._prev[0], cur[1] - self._prev[1]
-                self._pct = round(max(0.0, min(100.0, 100.0 * (total - idle) / total)), 1)
+                self._sample["cpu"] = round(max(0.0, min(100.0, 100.0 * (total - idle) / total)), 1)
+                for i, key in enumerate(("softirq", "steal"), 2):
+                    delta = cur[i] - self._prev[i] if min(len(cur), len(self._prev)) > i else -1
+                    self._sample[key] = round(100 * delta / total, 1) if 0 <= delta <= total else None
             if cur:
                 self._prev, self._at = cur, now
-            return self._pct
+            return self._sample.copy()
+
+
+class UplinkMeter:
+    """Интерфейс основного IPv4-маршрута хоста. Без опроса каждого туннеля и внешних команд."""
+
+    def __init__(self, proc="/proc/net", sys_net="/sys/class/net"):
+        self.proc, self.sys_net = proc, sys_net
+        self._lock = threading.Lock()
+        self._prev = self._sample = self._at = None
+
+    def _read(self):
+        routes = []
+        with open(os.path.join(self.proc, "route")) as f:
+            for line in f:
+                p = line.split()
+                if len(p) >= 8 and p[1] == p[7] == "00000000" and int(p[3], 16) & 1:
+                    routes.append((int(p[6]), p[0]))
+        if not routes:
+            return None
+        iface = min(routes)[1]
+        if "/" in iface or iface in (".", ".."):
+            return None
+        with open(os.path.join(self.proc, "dev")) as f:
+            for line in f:
+                name, _, data = line.rpartition(":")
+                if name.strip() == iface:
+                    fields = data.split()
+                    return iface, int(fields[1]), int(fields[9])
+
+    def sample(self) -> dict | None:
+        with self._lock:
+            now = time.monotonic()
+            elapsed = now - self._at if self._at is not None else 0
+            if self._at is not None and elapsed < 1:
+                return self._sample
+            try:
+                cur = self._read()
+            except (OSError, IndexError, ValueError):
+                cur = None
+            prev, self._prev, self._at = self._prev, cur, now
+            if not cur:
+                self._sample = None
+                return None
+            result = {"iface": cur[0]}
+            if prev and cur[0] == prev[0] and 0 < elapsed <= 30:
+                for i, key in enumerate(("rx_pps", "tx_pps"), 1):
+                    if cur[i] >= prev[i]:
+                        result[key] = round((cur[i] - prev[i]) / elapsed)
+            path = os.path.join(self.sys_net, cur[0])
+            try:
+                with open(os.path.join(path, "mtu")) as f:
+                    result["mtu"] = int(f.read())
+            except (OSError, ValueError):
+                pass
+            try:
+                names = os.listdir(os.path.join(path, "queues"))
+                for prefix in ("rx", "tx"):
+                    result[prefix + "_queues"] = sum(name.startswith(prefix + "-") for name in names)
+            except OSError:
+                pass
+            self._sample = result
+            return result
 
 
 def loadavg(path: str = "/proc/loadavg") -> list[float] | None:
@@ -141,12 +209,13 @@ def loadavg(path: str = "/proc/loadavg") -> list[float] | None:
 
 
 cpu = CpuMeter()
+uplink = UplinkMeter()
 
 
 def system_view() -> dict:
     """Шапка панели: процессор и память сервера. Маленький словарь — уходит в каждый /api/state."""
     mem = memory()
-    return {"cpu": cpu.percent(), "cores": os.cpu_count(), "load": loadavg(),
+    return {**cpu.details(), "uplink": uplink.sample(), "cores": os.cpu_count(), "load": loadavg(),
             "mem": list(mem) if mem else None}
 
 

@@ -763,6 +763,12 @@ function qualityLoad(load) {
   ]) {
     if (Number.isFinite(value)) parts.push(`${label} ${fmtNum(value)} ${t("u.mbps")}`);
   }
+  for (const [label, value] of [
+    ["RX", load.rx_pps],
+    ["TX", load.tx_pps]
+  ]) {
+    if (Number.isFinite(value)) parts.push(`${label} ${fmtNum(value)} ${t("sy.pps")}`);
+  }
   if (!parts.length) return "";
   return `<div class="quality-load" title="${esc(t("quality.load_help"))}">
     ${typeof load.high === "boolean" ? `<strong>${esc(t(load.high ? "quality.loaded" : "quality.normal_load"))}</strong>` : ""}

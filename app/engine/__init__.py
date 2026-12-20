@@ -104,7 +104,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._rlim_ok: bool | None = None
         self._rlim_key = None
         self._rlim_ids: dict[str, int] = {}
-        self.racct_state: str | None = None      # учёт по правилам: ok | off | None (ещё не было)
+        self.racct_state: str | None = None      # учёт по правилам: ok | light | off | None (ещё не было)
         self._quic_key = None                    # для какой цели это известно
         self.switching = False                         # идёт ручная смена движка (switch_engine)
         # смена движка или перезапуск сервера из панели: (что, когда) — до первого удачного прохода с поднятым
@@ -637,9 +637,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     log.exception("speed sample")
             try:
                 self._account(t, st)
+                paused = self.racct_state == "light"
                 self._account_rules(t, st)
                 if not config.DRY_RUN:
-                    self._sni_account()
+                    # Прирост счётчиков посредника относится к предыдущему интервалу.
+                    self._sni_account(paused=paused)
                 self._exit_quotas(st)
                 self._rule_quotas(st)
                 self._monthly_report(st)

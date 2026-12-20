@@ -187,7 +187,8 @@ def panel_apply(global_policy, clients, upstream_alive=True, labels=False, balan
     for k in ("all", "default", "awgr1"):
         sysctl("amz", f"net.ipv4.conf.{k}.rp_filter", 2)
     ups = [{"num": 1, "snat": "10.8.1.3", "mtu": 1280}] if upstream_alive else []
-    nft("amz", nftgen.generate("awg0", {"ru": ["77.88.0.0/18", "5.3.0.0/16"]}, ups,
+    lists = {"ru": ["77.88.0.0/18", "5.3.0.0/16"], "extra": ["5.3.0.0/17", "8.8.8.8/32"]}
+    nft("amz", nftgen.generate("awg0", lists, ups,
                                global_policy, clients, balance, labels=labels))
     exit_route(1, upstream_alive)
 
@@ -468,10 +469,36 @@ def main():
         results += [check("учёт по правилам: правило RU (номер 0) — в обе стороны", all(r.get(("10.8.1.2", 0), [0, 0]))),
                     check("учёт по правилам: «По умолчанию» — в обе стороны", all(r.get(("10.8.1.2", d), [0, 0])))]
         panel_apply(lg, {}, labels=True)
-        nft("amz", nftgen.racct_ruleset("awg0", [0, 1, 2, d]))     # правил стало больше: цепочки — заново
+        slots = [*range(48), d]
+        nft("amz", nftgen.racct_ruleset("awg0", slots))
         r2 = racct()
         results += [check("учёт по правилам: счётчики пережили новую основную таблицу и новые строки",
                           r2.get(("10.8.1.2", 0), [0, 0])[1] >= r[("10.8.1.2", 0)][1] > 0)]
+        merged = {"rules": [(["ru", "extra"], "direct")], "slots": [47], "default": 1}
+        panel_apply(merged, {}, labels=True)
+        results += [expect("объединённые сети, первая часть", "russian", "DIRECT"),
+                    expect("объединённые сети, вторая часть", "foreign", "DIRECT")]
+        r3 = racct()
+        results += [check("метка 47 в обе стороны", all(r3.get(("10.8.1.2", 47), [0, 0])))]
+        nft("amz", nftgen.racct_ruleset("awg0", []))
+        results += [expect("лёгкий режим сохраняет маршрут", "foreign", "DIRECT"),
+                    check("счётчики правил на паузе", racct() == r3)]
+        nft("amz", nftgen.racct_ruleset("awg0", slots))
+        results += [expect("возврат полного учёта", "foreign", "DIRECT"),
+                    check("учёт возобновился", racct()[("10.8.1.2", 47)][0] > r3[("10.8.1.2", 47)][0])]
+        nft("amz", """table ip extra_labels {
+            chain f {
+                type filter hook forward priority 10; policy accept;
+                iifname "awg0" ct label set 7 ct label set 35 ct label set 63 ct label set 71
+            }
+        }
+        """)
+        before = racct()
+        results += [expect("несколько меток на одном соединении", "russian", "DIRECT")]
+        after = racct()
+        results += [check("в обе стороны учитывается только младшая метка",
+                          all(after.pop(("10.8.1.2", 7), [0, 0])) and before == after)]
+        assert sh("amz", "nft", "delete", "table", "ip", "extra_labels").returncode == 0
         # балансировка в правиле (1.24.0): правило по адресам ведёт в Sticky-выход — соединение держится на выходе
         panel_apply({"rules": [(["ru"], nftgen.Sticky(1))], "default": "direct"}, {}, balance={1})
         results += [expect("балансировка в правиле: RU через выход группы", "russian", "UP1 from 10.8.1.3"),
