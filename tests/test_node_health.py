@@ -81,7 +81,7 @@ class NodeMonitorTest(unittest.TestCase):
         target.ns.return_value = SimpleNamespace(
             returncode=0, stdout='{"tls":[2,2],"tls_ms":[92,21],"latency_ms":21,"max_latency_ms":92,"route_missing":false}')
         monitor._run(target, "node")
-        self.assertEqual(target.ns.call_args.args[0][2:], ["0", "--node-health"])
+        self.assertEqual(target.ns.call_args.args[0][3:], ["0", "--node-health"])
         self.assertTrue(monitor.known_path)
         self.assertEqual(monitor.samples[-1]["max_latency_ms"], 92)
         self.assertEqual(monitor.samples[-1]["tls_ms"], [92, 21])

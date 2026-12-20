@@ -29,7 +29,18 @@ jobs:
       - name: Check pinned dependencies for new versions
         run: python3 tools/upstream.py --out "$RUNNER_TEMP/up"
 
+      - name: Summarize pinned dependencies
+        run: |
+          if [ -s "$RUNNER_TEMP/up/body.md" ]; then
+            cat "$RUNNER_TEMP/up/body.md" >> "$GITHUB_STEP_SUMMARY"
+          elif [ -e "$RUNNER_TEMP/up/incomplete" ]; then
+            echo "Some version checks were unavailable." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "No new versions found." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
       - name: Open, update or close the issue
+        if: github.event.repository.has_issues
         env:
           GH_TOKEN: ${{ github.token }}
           OUT: ${{ runner.temp }}/up

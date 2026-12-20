@@ -519,7 +519,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         probes = [window[-1] for u in st["upstreams"] if u.get("enabled", True)
                   and (rt := self.rt.get(u["id"])) and (window := rt.group_probes)
                   and window[-1].get("_owner") == u.get("owner")]
-        node = self.node_monitor.update(target, probes, demo=config.DRY_RUN)
+        node = self.node_monitor.update(target, probes, demo=config.DRY_RUN, stagger=bool(self.rt))
         guard = (st["routing"].get("balance") or {}).get("node_guard", balance.GROUP_DEFAULTS["node_guard"])
         node.update(target_key=target.key, hold=bool(guard and node["hold"]) or self._srv_up is False)
         if bool(self.node_health.get("hold")) != node["hold"]:

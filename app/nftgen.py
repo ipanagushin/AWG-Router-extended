@@ -270,8 +270,8 @@ table ip {DOM_TABLE} {{
 \t\tiifname != "{wg_iface}" return
 \t\tip daddr {{ {local} }} return
 \t\t{DOM_CLEAR}
-\t\tip daddr @{DOM_SET} tcp dport {{ 80, 443 }} meta mark set meta mark | {config.DOM_BIT:#x}
-\t\tip daddr @{DOM_SET} udp dport 443 meta mark set meta mark | {config.DOM_BIT:#x}
+\t\ttcp dport {{ 80, 443 }} ip daddr @{DOM_SET} meta mark set meta mark | {config.DOM_BIT:#x}
+\t\tudp dport 443 ip daddr @{DOM_SET} meta mark set meta mark | {config.DOM_BIT:#x}
 \t}}
 }}
 """
@@ -519,7 +519,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
                  f"ct mark set meta mark | {config.QUIC_CT_BIT:#x} accept\n") if quic else ""
     if quic:
         for num in sorted(restricted, reverse=True):
-            quic_line = (f"\t\tip saddr != @exit_clients_{num} meta mark & {0xFFFFFFFF ^ bits:#x} == {mark_for(num):#x} "
+            quic_line = (f"\t\tmeta mark & {0xFFFFFFFF ^ bits:#x} == {mark_for(num):#x} ip saddr != @exit_clients_{num} "
                          "ct mark set 0x0 meta mark set 0x0\n" + quic_line)
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle; policy accept;
@@ -557,6 +557,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
     for n in default_sticky:
         out.append(_sticky_chain(f"obp_u{n}", n, default_alive, n in no_quic, quic))
 
+    mss_in, mss_out = [], []
     fwd = [
         "\tchain c_forward {",
         "\t\ttype filter hook forward priority filter; policy accept;",
@@ -580,10 +581,14 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
                        "reject with icmp type admin-prohibited")
             fwd.append(f'\t\tiifname "{ifn}" oifname "{wg_iface}" ip daddr != {allowed} drop')
         mss = int(u.get("mtu", 1280)) - 40
-        fwd.append(f'\t\toifname "{ifn}" tcp flags & (syn | rst) == syn '
-                   f'tcp option maxseg size > {mss} tcp option maxseg size set {mss}')
-        fwd.append(f'\t\tiifname "{ifn}" tcp flags & (syn | rst) == syn '
-                   f'tcp option maxseg size > {mss} tcp option maxseg size set {mss}')
+        clamp = f"tcp option maxseg size > {mss} tcp option maxseg size set {mss}"
+        mss_out.append(f'\t\toifname "{ifn}" {clamp}')
+        mss_in.append(f'\t\tiifname "{ifn}" {clamp}')
+    # Keep every access check on the forwarding path. Only SYN/SYN-ACK need the MTU lookup.
+    syn = "tcp flags & (syn | rst) == syn"
+    if mss_out:
+        out.append("\tchain mss_forward {\n" + "\n".join(mss_out + mss_in) + "\n\t}")
+        fwd.append(f"\t\t{syn} jump mss_forward")
     fwd.append("\t}")
     out.append("\n".join(fwd))
     out.extend(_limit_chains(wg_iface, limits, labels))
@@ -648,13 +653,10 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
             out.append(_sticky_chain(f"oqbp_u{n}", n, default_alive))
         # MSS clamp для соединений sniproxy.py: они локальные (output), а не транзитные, поэтому
         # правило из c_forward их не видит — без него SYN объявит MSS 1460 под MTU туннеля ~1280
-        mss = [f'\t\toifname "{config.IFACE_PREFIX}{u["num"]}" tcp flags & (syn | rst) == syn '
-               f'tcp option maxseg size > {int(u.get("mtu", 1280)) - 40} '
-               f'tcp option maxseg size set {int(u.get("mtu", 1280)) - 40}'
-               for u in sorted(upstreams, key=lambda x: x["num"])]
-        if mss:
+        if mss_out:
+            out.append("\tchain mss_local {\n" + "\n".join(mss_out) + "\n\t}")
             out.append("\tchain c_mss_out {\n\t\ttype filter hook postrouting priority mangle; policy accept;\n"
-                       + "\n".join(mss) + "\n\t}")
+                       f"\t\t{syn} jump mss_local\n\t}}")
 
     # та же страховка для своих соединений сервера (sniproxy.py, dnsproxy.py, проверки выходов): метка выхода
     # мимо туннеля — в никуда; метка политики sniproxy.py, которой нет в c_output (его настройки и nftables на миг

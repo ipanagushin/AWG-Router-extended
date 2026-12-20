@@ -4,6 +4,13 @@
 
 <a id="en"></a>
 
+## 2.3.4
+
+- Skip per-exit MSS lookups on data packets and stagger direct and tunnel checks.
+- Review CPU and exit throughput alongside individual checks. The panel distinguishes isolated and repeated misses.
+
+[Release notes and upgrade instructions](release-notes/v2.3.4.md#en)
+
 ## 2.3.3
 
 - Up to eight simultaneous exit checks share one Python process to reduce periodic CPU spikes. Each exit retains its routing mark and interface.
@@ -89,6 +96,13 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.3.4
+
+- Проверки MSS по выходам выполняются только для начала TCP-соединения. Прямая и туннельные проверки разнесены по времени.
+- В истории показаны нагрузка CPU и скорость выхода во время проверки. Единичные и повторные пропуски ответов различаются.
+
+[Описание и обновление](release-notes/v2.3.4.md#ru)
 
 ## 2.3.3
 

@@ -1851,11 +1851,28 @@ textarea.short {
     box-shadow: 0 0 0 6px transparent;
   }
 }
+.quality-load {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px 14px;
+  padding-block: 8px;
+  color: var(--muted);
+  font-size: 0.82rem;
+  font-variant-numeric: tabular-nums;
+}
+.quality-load strong {
+  color: var(--ink);
+}
 .quality-stage-deck {
   display: grid;
   grid-template-columns: minmax(0, 1fr) minmax(0, 1.16fr);
   align-items: start;
   gap: 0 14px;
+}
+.quality-stage-deck > .quality-probe {
+  grid-column: 1 / -1;
+  grid-template-columns: auto minmax(0, 1fr) minmax(0, 1.5fr);
 }
 @media (min-width: 981px) {
   .quality-observation > .quality-stage-deck {
