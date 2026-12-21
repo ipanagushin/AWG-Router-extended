@@ -211,6 +211,12 @@ def _recipients(st: dict, cfg: dict, generations: dict | None = None) -> dict[st
             if (target := _admin_target(st, cfg, account, generations))}
 
 
+def _archive_photo(job: dict) -> None:
+    if photo := job.pop("photo", None):
+        job["archived_photo"] = photo
+        job["had_photo"] = True
+
+
 class Scheduler:
     def __init__(self, store, engine, client_targets):
         self.store, self.engine, self.client_targets = store, engine, client_targets
@@ -239,32 +245,66 @@ class Scheduler:
         self.store.mutate(lambda st: _state(st).__setitem__("zone", name))
 
     def create(self, body: dict, now: float | None = None) -> str:
+        return self._save_campaign(body, None, now)
+
+    def edit(self, cid: str, body: dict, now: float | None = None) -> str:
+        return self._save_campaign(body, cid, now)
+
+    def _save_campaign(self, body: dict, existing: str | None, now: float | None) -> str:
         now = time.time() if now is None else now
         content = _content(body)
         photo = content["photo"]
         audience = _audience(body.get("accounts"))
         schedule = ({"mode": "once", "at": now} if body.get("mode") == "now" else
                     _schedule(body.get("anchor"), body.get("mode"), body.get("every"), body.get("unit")))
-        cid = secrets.token_hex(12)
+        cid = existing or secrets.token_hex(12)
         def save(st):
             state = _state(st)
             zone = _zone(state.get("zone", "UTC"))
-            if "anchor" in schedule and datetime.fromisoformat(schedule["anchor"]).replace(tzinfo=zone).timestamp() < now - 60:
-                bad("err.bad_value", field="anchor")
+            campaigns = state.setdefault("campaigns", {})
+            old = campaigns.get(cid, {})
+            unchanged = schedule == old.get("schedule")
+            if not unchanged and "anchor" in schedule:
+                if datetime.fromisoformat(schedule["anchor"]).replace(tzinfo=zone).timestamp() < now - 60:
+                    bad("err.bad_value", field="anchor")
             recipients = _recipients(st, notify.cfg_of(st))
             if audience is not None and not set(audience) <= recipients.keys() or "at" in schedule and not recipients:
                 bad("err.bad_value", field="accounts")
             generations = None if audience is None else {
                 name: st["panel_accounts"][name]["generation"] for name in audience
             }
-            campaigns = state.setdefault("campaigns", {})
-            if photo and sum(len(job.get("photo") or "") for job in campaigns.values()) + len(photo) > PHOTOS_TOTAL:
+            if existing is not None:
+                if not old:
+                    bad("err.not_found", 404)
+                if (old["status"] not in ("active", "paused") or old["run"]
+                        or old["status"] == "paused" and "at" in schedule
+                        or body.get("revision") != old.get("revision", cid)):
+                    bad("err.tg_campaign_changed", 409)
+            used = len(photo or "") + sum(len(job.get("photo") or "")
+                                          for key, job in campaigns.items() if key != cid)
+            if used > PHOTOS_TOTAL:
                 bad("err.tg_photo_space", field="photo")
-            campaigns[cid] = {**content, "accounts": audience,
+            # История уступает место новым вложениям, начиная со старых рассылок.
+            for job in reversed(list(campaigns.values())):
+                size = len(job.get("archived_photo") or "")
+                if size + used > PHOTOS_TOTAL:
+                    job.pop("archived_photo", None)
+                else:
+                    used += size
+            campaigns[cid] = {**content, "accounts": audience, "revision": secrets.token_hex(12),
                               "generations": generations, "schedule": schedule,
-                              "cursor": -1, "status": "active", "run": None, "last": None}
+                              "cursor": old["cursor"] if unchanged else -1,
+                              "status": old.get("status", "active"), "run": None, "last": old.get("last")}
         self.store.mutate(save)
         return cid
+
+    def draft(self, cid: str) -> dict:
+        job = self.store.snapshot().get("telegram_schedule", {}).get("campaigns", {}).get(cid)
+        if not job:
+            bad("err.not_found", 404)
+        return {key: job[key] for key in ("text", "accounts", "schedule", "status")} | {
+            "format": job.get("format", "plain"), "revision": job.get("revision", cid),
+            "photo": job.get("photo") or job.get("archived_photo"), "had_photo": job.get("had_photo", False)}
 
     def cancel(self, kind: str, key: str) -> None:
         if kind not in ("campaigns", "startup"):
@@ -275,7 +315,7 @@ class Scheduler:
                 bad("err.not_found", 404)
             if job["status"] in ("active", "pending", "paused"):
                 job.update(status="cancelled", run=None)
-                job.pop("photo", None)
+                _archive_photo(job)
         self.store.mutate(save)
 
     def resume(self, key: str) -> None:
@@ -291,6 +331,7 @@ class Scheduler:
                 name: st["panel_accounts"][name]["generation"] for name in accounts
             }
             job["status"] = "active"
+            job["revision"] = secrets.token_hex(12)
         self.store.mutate(save)
 
     def view(self, now: float | None = None) -> dict:
@@ -327,7 +368,7 @@ class Scheduler:
                     next_at = campaign["run"]["due"]
             jobs.append({k: campaign[k] for k in ("text", "accounts", "schedule", "status", "last")}
                         | {"id": cid, "next": next_at, "sending": bool(campaign["run"]),
-                           "has_photo": bool(campaign.get("photo"))} | wait(campaign, next_at))
+                           "has_photo": bool(campaign.get("photo") or campaign.get("archived_photo"))} | wait(campaign, next_at))
         return {"zone": name, "accounts": sorted(_recipients(st, cfg)), "campaigns": jobs,
                 "startup": [{"kind": key, "status": job["status"], "due": job["due"], "last": job.get("last")}
                             | wait(job, job["due"], startup=True)
@@ -379,6 +420,7 @@ class Scheduler:
                     def begin(current):
                         if kind == "campaigns":
                             current["cursor"] = due[0]
+                            current["revision"] = secrets.token_hex(12)
                         current["run"] = {"id": secrets.token_hex(12), "due": due[1], "pending": pending,
                                           "bindings": {name: accounts[name].binding for name in pending},
                                           "sent": 0, "failed": 0, "skipped": 0,
@@ -409,7 +451,7 @@ class Scheduler:
                 current["run"] = None
                 if kind == "startup" or current["schedule"]["mode"] == "once":
                     current["status"] = "done"
-                    current.pop("photo", None)
+                    _archive_photo(current)
             self._update(kind, key, job, finish)
             return
         recipient = run["pending"][0]

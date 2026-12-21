@@ -338,7 +338,9 @@ function viewTelegramCampaigns() {
           </div>
         </div>
         </div>
-        <div class="tg-compose-submit"><button type="submit" class="btn primary" disabled>${esc(t("tg.send_now"))}</button></div>
+        <div class="tg-compose-submit">
+          <button type="button" class="btn" id="tg-stop-edit" hidden>${esc(t("btn.cancel"))}</button>
+          <button type="submit" class="btn primary" disabled>${esc(t("tg.send_now"))}</button></div>
       </form>
       <div class="panel panel-pad">
         <div class="manage-row"><b>${esc(t("tg.campaigns_status"))}</b>
@@ -489,6 +491,9 @@ function bindTelegramCampaigns() {
     removePhoto = $("#tg-remove-photo"),
     anchorField = $("#tg-anchor-field"),
     submitCampaign = form.querySelector('button[type="submit"]');
+  const stopEdit = $("#tg-stop-edit");
+  const sendNow = form.elements.mode.querySelector?.('option[value="now"]');
+  let editing = null;
   let photoData = "",
     photoRead = 0,
     linkedCount = 0,
@@ -614,7 +619,7 @@ function bindTelegramCampaigns() {
       anchorField.hidden = immediate;
       form.elements.anchor.required = !immediate;
       form.elements.anchor.disabled = immediate;
-      submitCampaign.textContent = t(immediate ? "tg.send_now" : "tg.schedule_create");
+      submitCampaign.textContent = t(immediate ? "tg.send_now" : editing ? "btn.save" : "tg.schedule_create");
     }
     $("#tg-repeat").hidden = form.elements.mode.value !== "interval";
     form.elements.every.disabled = form.elements.unit.disabled = $("#tg-repeat").hidden;
@@ -629,6 +634,23 @@ function bindTelegramCampaigns() {
     preview();
   };
   mode();
+  const resetDraft = () => {
+    editing = null;
+    if (stopEdit) stopEdit.hidden = true;
+    if (sendNow) sendNow.disabled = false;
+    form.reset();
+    if (toolbar) toolbar.hidden = false;
+    hideLink?.();
+    if (photo) {
+      ++photoRead;
+      photo.setCustomValidity("");
+      setPhoto("");
+    }
+    telegramCampaignSelection.clear();
+    for (const input of accounts.querySelectorAll?.("input") || []) input.checked = false;
+    mode();
+  };
+  if (stopEdit) stopEdit.onclick = resetDraft;
   let latestLoad = 0;
   const busy = new Set();
   const load = async () => {
@@ -674,6 +696,8 @@ function bindTelegramCampaigns() {
           }
         </div>
         <div class="tg-job-actions">
+        ${job.schedule ? `<button type="button" class="btn" data-tg-copy="${esc(job.id)}">${esc(t("btn.copy"))}</button>` : ""}
+        ${job.schedule && cancelPath && !job.sending ? `<button type="button" class="btn" data-tg-edit="${esc(job.id)}">${esc(t("btn.edit"))}</button>` : ""}
         ${resumePath ? `<button type="button" class="btn" data-tg-resume="${esc(resumePath)}">${esc(t("tg.resume"))}</button>` : ""}
         ${cancelPath ? `<button type="button" class="btn" data-tg-cancel="${esc(cancelPath)}">${esc(t("btn.cancel"))}</button>` : ""}
         </div>
@@ -691,7 +715,7 @@ function bindTelegramCampaigns() {
       ...data.campaigns.map((job) =>
         row(
           job.text.slice(0, 100) || t("tg.photo"),
-          job.next,
+          job.next || job.last?.finished,
           job.waiting ? "pending" : job.sending ? "sending" : job.status,
           job,
           ["active", "paused"].includes(job.status) ? "telegram/campaigns/" + job.id : "",
@@ -700,8 +724,59 @@ function bindTelegramCampaigns() {
       )
     ];
     list.innerHTML = rows.join("") || `<p class="muted small">${esc(t("tg.campaigns_empty"))}</p>`;
+    for (const button of list.querySelectorAll("[data-tg-edit], [data-tg-copy]")) {
+      button.onclick = async () => {
+        if (busy.size) return;
+        const id = button.dataset.tgEdit || button.dataset.tgCopy;
+        try {
+          busy.add(button);
+          button.disabled = submitCampaign.disabled = true;
+          const draft = await api("GET", "telegram/campaigns/" + id);
+          if (!root.isConnected) return;
+          if ((message.value || photoData || editing) && !confirm(t("tg.replace_draft"))) return;
+          resetDraft();
+          const fields = form.elements;
+          const schedule = draft.schedule;
+          if (button.dataset.tgEdit) editing = { id, revision: draft.revision };
+          if (sendNow) sendNow.disabled = !!editing && draft.status === "paused";
+          stopEdit.hidden = false;
+          message.value = draft.text;
+          format.value = draft.format;
+          toolbar.hidden = format.value === "plain";
+          fields.mode.value = schedule.mode;
+          fields.anchor.value = editing ? schedule.anchor || "" : "";
+          if (schedule.mode === "interval") {
+            fields.every.value = schedule.every;
+            fields.unit.value = schedule.unit;
+          }
+          fields.audience.value = draft.accounts ? "selected" : "all";
+          for (const input of accounts.querySelectorAll("input")) {
+            input.checked = !!draft.accounts?.includes(input.value);
+            if (input.checked) telegramCampaignSelection.add(input.value);
+          }
+          if (draft.accounts && draft.accounts.length !== telegramCampaignSelection.size)
+            toast(t("err.tg_resume_accounts"), true);
+          const mime = draft.photo?.startsWith("iVBOR") ? "png" : "jpeg";
+          setPhoto(draft.photo ? `data:image/${mime};base64,${draft.photo}` : "");
+          if (draft.had_photo && !draft.photo) toast(t("tg.photo_expired"), true);
+          mode();
+          message.focus();
+        } catch (e) {
+          showError(e);
+        } finally {
+          busy.delete(button);
+          button.disabled = submitCampaign.disabled = false;
+        }
+      };
+    }
     for (const button of list.querySelectorAll("[data-tg-cancel]")) {
-      button.onclick = () => submit(button, () => api("DELETE", button.dataset.tgCancel));
+      button.onclick = () => {
+        if (confirm(t("tg.cancel_confirm")))
+          submit(button, async () => {
+            await api("DELETE", button.dataset.tgCancel);
+            if (editing && button.dataset.tgCancel === "telegram/campaigns/" + editing.id) resetDraft();
+          });
+      };
     }
     for (const button of list.querySelectorAll("[data-tg-resume]")) {
       button.onclick = () => {
@@ -758,7 +833,8 @@ function bindTelegramCampaigns() {
     }
     submit(submitCampaign, async () => {
       const { text, anchor, mode: frequency, audience, every, unit } = form.elements;
-      await api("POST", "telegram/campaigns", {
+      await api(editing ? "PUT" : "POST", editing ? "telegram/campaigns/" + editing.id : "telegram/campaigns", {
+        ...(editing ? { revision: editing.revision } : {}),
         text: text.value,
         ...(format ? { format: format.value } : {}),
         anchor: anchor.value,
@@ -768,15 +844,7 @@ function bindTelegramCampaigns() {
         accounts: audience.value === "all" ? null : [...telegramCampaignSelection],
         ...(photoData ? { photo: photoData.split(",")[1] } : {})
       });
-      form.reset();
-      if (toolbar) toolbar.hidden = false;
-      hideLink?.();
-      if (photo) {
-        ++photoRead;
-        setPhoto("");
-      }
-      telegramCampaignSelection.clear();
-      mode();
+      resetDraft();
     });
   };
   $("#tg-campaign-refresh").onclick = () => load().catch(showError);

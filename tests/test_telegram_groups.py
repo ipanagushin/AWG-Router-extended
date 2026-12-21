@@ -249,6 +249,86 @@ class TelegramGroupsTest(unittest.TestCase):
             "300": tgschedule.Target("300", "en", st.get("client_binding", "initial")),
         })
 
+    def test_edit_moves_one_job_and_rejects_stale_or_running_updates(self):
+        self.link("alpha", "100")
+        service = self.scheduler()
+        start = datetime(2026, 1, 5, 10, tzinfo=timezone.utc).timestamp()
+        body = {"text": "old", "anchor": "2026-01-05T10:00", "mode": "daily", "accounts": ["alpha"]}
+        cid = service.create(body, start)
+        moved = body | {"text": "**new**", "format": "markdown", "anchor": "2026-01-05T11:00",
+                        "revision": service.draft(cid)["revision"]}
+        self.assertEqual(service.edit(cid, moved, start), cid)
+        with self.assertRaises(HTTPError):
+            service.edit(cid, moved, start)
+        self.assertFalse(service.tick(start))
+        with patch.object(notify, "send") as send:
+            service.tick(start + 3600)
+            with self.assertRaises(HTTPError):
+                service.edit(cid, moved | {"revision": service.draft(cid)["revision"]}, start + 3600)
+            service.tick(start + 3600)
+            service.tick(start + 3600)
+            self.assertEqual(send.call_args.args[2], "new")
+            service.edit(cid, moved | {"revision": service.draft(cid)["revision"]}, start + 7200)
+            self.assertFalse(service.tick(start + 7200))
+        service.cancel("campaigns", cid)
+        self.assertEqual(service.draft(cid)["format"], "markdown")
+        self.assertFalse(service.tick(start + 86400 + 3600))
+
+    def test_editing_restored_campaign_keeps_it_paused(self):
+        self.link("alpha", "100")
+        service = self.scheduler()
+        body = {"text": "old", "anchor": "2026-01-05T10:00", "mode": "once"}
+        cid = service.create(body, 1000)
+        restored = tgschedule.clean_schedule(tgschedule.backup_schedule(self.store.snapshot()))
+        self.store.mutate(lambda st: st.update(telegram_schedule=restored))
+        edited = body | {"text": "new", "revision": service.draft(cid)["revision"]}
+        with self.assertRaises(HTTPError):
+            service.edit(cid, edited | {"mode": "now"}, 1000)
+        service.edit(cid, edited, 1000)
+        self.assertEqual(service.draft(cid)["status"], "paused")
+        self.assertFalse(service.tick(1900000000))
+
+    def test_group_rank_is_private_and_admin_export_is_standalone(self):
+        traffic = Traffic(self.path + ".traffic")
+        month = "2026-11"
+        traffic.data = {"client-a": {"months": {month: [10, 20]}}, "client-b": {"months": {month: [50, 1]}}}
+        st = self.store.snapshot()
+        self.assertEqual(tggroups.own_rank(st, traffic, month, "alpha"), (2, 2, 30))
+        bot = tgbot.Bot(self.store, SimpleNamespace(ranking=lambda mk: tggroups.group_ranking(st, traffic, mk)))
+        with patch.object(tgbot, "month_key", return_value="2026-12"), patch.object(notify, "send_photo") as send:
+            bot.show_top({"lang": "ru", "token": "test", "chat_id": "100", "via": "direct"}, None, "prev", export=True)
+            self.assertTrue(send.call_args.args[2].startswith(b"\x89PNG"))
+            caption = send.call_args.args[3]
+            self.assertLess(caption.index("beta"), caption.index("alpha"))
+            self.assertNotIn("markup", send.call_args.kwargs)
+
+    def test_late_exit_subscription_and_retry_do_not_block_other_chats(self):
+        self.link("alpha", "100")
+        self.store.mutate(lambda st: st.update(upstreams=[
+            {"id": "exit", "name": "Office", "owner": "alpha", "shared_groups": ["beta"]}]))
+        engine = SimpleNamespace(stop_ev=threading.Event(), node_health={}, health={"exit": {}})
+        service = tggroups.GroupNotifications(self.store, engine, None)
+        with patch("app.api.state._pool_exit_status", return_value="unavailable") as status:
+            service.exit_status(self.store.snapshot())
+            self.link("beta", "200")
+            service.exit_status(self.store.snapshot())
+            service.exit_status(self.store.snapshot())
+            self.assertEqual(service.events.qsize(), 2)
+            status.return_value = "checking"
+            service.exit_status(self.store.snapshot())
+            with patch.object(notify, "send", side_effect=[notify.NotifyError("busy", net=True, retry_after=60), None]) as send:
+                service.deliver(service.events.get_nowait())
+                service.deliver(service.events.get_nowait())
+                self.assertEqual(send.call_args.args[1], "200")
+                self.assertTrue(send.call_args.args[2].startswith("🔴"))
+            status.return_value = "available"
+            service.exit_status(self.store.snapshot())
+            with patch.object(notify, "send") as send:
+                service.deliver(service.retries[0][2])
+                send.assert_not_called()
+                service.deliver(service.events.get_nowait())
+                self.assertTrue(send.call_args.args[2].startswith("🟢"))
+
     def test_repeated_boot_keeps_one_pair_and_respects_readiness_and_cancel(self):
         self.link("alpha", "100")
         service = self.scheduler(ready=False)
@@ -320,6 +400,36 @@ class TelegramGroupsTest(unittest.TestCase):
             self.assertEqual(send.call_args.args[3:], ("Notice", "auto"))
             self.assertEqual(send.call_args.kwargs["ctype"], "image/png")
         self.assertNotIn("photo", self.store.snapshot()["telegram_schedule"]["campaigns"][cid])
+        self.assertEqual(service.draft(cid)["photo"], photo)
+
+    def test_copy_photo_reclaims_history_but_never_evicts_scheduled_attachments(self):
+        self.link("alpha", "100")
+        service = self.scheduler()
+        photo = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aKioAAAAASUVORK5CYII="
+        body = {"mode": "once", "anchor": "2027-01-05T10:00", "text": "notice", "photo": photo}
+        with patch.object(tgschedule, "PHOTOS_TOTAL", len(photo)):
+            cid = service.create(body, 1000)
+            service.cancel("campaigns", cid)
+            self.assertEqual(service.draft(cid)["photo"], photo)
+            copy = service.create(body, 1000)
+            self.assertTrue(service.draft(cid)["had_photo"])
+            self.assertIsNone(service.draft(cid)["photo"])
+            with self.assertRaises(HTTPError):
+                service.create(body, 1000)
+            self.assertEqual(service.draft(copy)["photo"], photo)
+            self.assertEqual(list(tgschedule.backup_schedule(self.store.snapshot())["campaigns"]), [copy])
+
+    def test_group_top_hides_other_groups_and_supports_previous_month(self):
+        menu = tgcontrol.GroupMenu("alpha", SimpleNamespace(rank=lambda mk: (2, 5, tgbot.GB) if mk == "2026-12" else None))
+        with patch.object(tgcontrol, "month_key", return_value="2027-01"), patch.object(menu, "_show") as show:
+            menu.on_command({"lang": "en"}, "top", "prev")
+            text, markup = show.call_args.args[1:3]
+            self.assertIn("December 2026", text)
+            self.assertIn("2 of 5", text)
+            self.assertNotIn("topphoto", str(markup))
+            self.assertIn("top:now", str(markup))
+            menu.on_command({"lang": "en"}, "top", "")
+            self.assertIn("No traffic", show.call_args.args[1])
 
     def test_campaign_validates_attachment_and_caption_before_creating_a_job(self):
         self.link("alpha", "100")

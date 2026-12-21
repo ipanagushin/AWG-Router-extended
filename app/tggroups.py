@@ -2,6 +2,8 @@
 from __future__ import annotations
 
 import hashlib
+import heapq
+import itertools
 import logging
 import queue
 import secrets
@@ -158,6 +160,25 @@ def set_preferences(store: Store, account: str, generation: str, values: dict) -
     store.mutate(save)
 
 
+def group_ranking(st, traffic, month):
+    totals = {name: [0, 0] for name, account in st.get("panel_accounts", {}).items() if account.get("enabled")}
+    for pk, owner in st.get("client_owners", {}).items():
+        if owner in totals:
+            up, down = traffic.month(pk, month)
+            totals[owner][0] += up
+            totals[owner][1] += down
+    return sorted(((name, values) for name, values in totals.items() if sum(values)),
+                  key=lambda row: (-sum(row[1]), row[0].casefold(), row[0]))
+
+
+def own_rank(st, traffic, month, account):
+    rows = group_ranking(st, traffic, month)
+    for rank, (name, values) in enumerate(rows, 1):
+        if name == account:
+            return rank, len(rows), sum(values)
+    return None
+
+
 def month_data(st: dict, traffic, account: str, month: str, lang: str, *, client: str | None = None) -> dict:
     keys = (pk for pk, owner in st.get("client_owners", {}).items()
             if owner == account and (client is None or pk == client))
@@ -206,14 +227,16 @@ class GroupNotifications:
         self.store, self.engine, self.notifier = store, engine, notifier
         self.events = queue.Queue(maxsize=1000)
         self.exit_states = {}
+        self.retries = []
+        self.sequence = itertools.count()
 
     def start(self) -> None:
         threading.Thread(target=self._loop, name="telegram-groups", daemon=True).start()
 
-    def _enqueue(self, kind: str, subject, audience: list[str], st: dict) -> None:
+    def _enqueue(self, kind: str, subject, audience: list[str], st: dict) -> bool:
         cfg = notify.cfg_of(st)
         if not enabled(cfg, kind):
-            return
+            return False
         for account in audience:
             if binding(st, account, cfg) and _pref(st, account, kind):
                 link_id = _record(st, account)["link"]["id"]
@@ -221,7 +244,8 @@ class GroupNotifications:
                     self.events.put_nowait((time.time(), kind, subject, account, link_id))
                 except queue.Full:
                     log.warning("group Telegram notifications queue is full")
-                    break
+                    return False
+        return True
 
     def client_event(self, key: str, params: dict) -> None:
         kind, pk = CLIENT_EVENTS.get(key), params.get("pk")
@@ -254,21 +278,30 @@ class GroupNotifications:
         from .api.state import _pool_exit_status
         if self.engine.node_health.get("hold"):
             return
+        cfg = notify.cfg_of(st)
         states = {}
         for u in st["upstreams"]:
             uid = u["id"]
-            if not u.get("enabled", True) or uid not in self.engine.health:
+            if not u.get("enabled", True) or not enabled(cfg, "exit"):
                 continue
-            state = _pool_exit_status(st, u, ())
-            key = uid, u.get("owner")
-            old = self.exit_states.get(key)
-            if state == "checking":
-                if old:
-                    states[key] = old
-                continue
-            states[key] = state
-            if old != state and (state in BAD_EXIT or old in BAD_EXIT):
-                self._exit_event(st, u, state)
+            state = _pool_exit_status(st, u, ()) if uid in self.engine.health else "checking"
+            for account in sorted(Store.full_exit_groups(u)):
+                if not binding(st, account, cfg) or not _pref(st, account, "exit"):
+                    continue
+                link = _record(st, account)["link"]["id"]
+                key = uid, u.get("owner"), account, link
+                old = self.exit_states.get(key)
+                if state == "checking":
+                    if old:
+                        states[key] = old
+                    continue
+                if old != state and (state in BAD_EXIT or old in BAD_EXIT):
+                    subject = uid, u.get("owner"), state, None
+                    if not self._enqueue("exit", subject, [account], st):
+                        if old:
+                            states[key] = old
+                        continue
+                states[key] = state
         self.exit_states = states
 
     def balance(self, rows: list[dict]) -> None:
@@ -297,6 +330,10 @@ class GroupNotifications:
                 return notify.render(lang, state, name=u["name"], gb=quota)
             from .api.state import _pool_exit_status
 
+            # Пока идёт проверка, последнее подтверждённое состояние остаётся актуальным.
+            current = _pool_exit_status(st, u, ()) if uid in self.engine.health else "checking"
+            if not u.get("enabled", True) or current not in (state, "checking"):
+                return None
             usable = sum(account in Store.full_exit_groups(x) and _pool_exit_status(st, x, ()) in
                          ("available", "slow", "lossy") for x in st["upstreams"])
             return notify.group_text(lang, "exit_" + state, name=u["name"], count=usable)
@@ -311,10 +348,13 @@ class GroupNotifications:
 
     def _loop(self) -> None:
         while not self.engine.stop_ev.is_set():
-            try:
-                event = self.events.get(timeout=1)
-            except queue.Empty:
-                continue
+            if self.retries and self.retries[0][0] <= time.monotonic():
+                _, _, event = heapq.heappop(self.retries)
+            else:
+                try:
+                    event = self.events.get(timeout=1)
+                except queue.Empty:
+                    continue
             try:
                 self.deliver(event)
             except Exception:
@@ -322,31 +362,36 @@ class GroupNotifications:
 
     def deliver(self, event) -> None:
         created, kind, subject, account, link_id = event
-        while not self.engine.stop_ev.is_set() and time.time() - created < 86400:
-            st = self.store.snapshot()
-            cfg = notify.cfg_of(st)
-            chat = binding(st, account, cfg)
-            if not chat or not enabled(cfg, kind) or not _pref(st, account, kind):
+        if self.engine.stop_ev.is_set() or time.time() - created >= 86400:
+            return
+        st = self.store.snapshot()
+        cfg = notify.cfg_of(st)
+        chat = binding(st, account, cfg)
+        if not chat or not enabled(cfg, kind) or not _pref(st, account, kind):
+            return
+        link = _record(st, account)["link"]
+        if link["id"] != link_id:
+            return
+        lang = link.get("lang") or cfg["lang"]
+        text = self._message(st, kind, subject, account, lang)
+        if not text:
+            return
+        try:
+            markup = self._buttons(kind, subject, link_id, lang) if cfg["control"] else None
+            if markup:
+                notify.send(cfg["token"], chat, text, cfg["via"], markup)
+            else:
+                notify.send(cfg["token"], chat, text, cfg["via"])
+            return
+        except notify.NotifyError as error:
+            if not error.net:
+                log.info("group Telegram notification rejected (code %s)", error.code)
                 return
-            link = _record(st, account)["link"]
-            if link["id"] != link_id:
+            if len(self.retries) >= self.events.maxsize:
+                log.warning("group Telegram retry queue is full")
                 return
-            lang = link.get("lang") or cfg["lang"]
-            text = self._message(st, kind, subject, account, lang)
-            if not text:
-                return
-            try:
-                markup = self._buttons(kind, subject, link_id, lang) if cfg["control"] else None
-                if markup:
-                    notify.send(cfg["token"], chat, text, cfg["via"], markup)
-                else:
-                    notify.send(cfg["token"], chat, text, cfg["via"])
-                return
-            except notify.NotifyError as error:
-                if not error.net:
-                    log.info("group Telegram notification rejected (code %s)", error.code)
-                    return
-                self.engine.stop_ev.wait(max(15, error.retry_after))
+            due = time.monotonic() + max(15, error.retry_after)
+            heapq.heappush(self.retries, (due, next(self.sequence), event))
 
     @staticmethod
     def _buttons(kind, subject, link_id, lang):

@@ -25,6 +25,7 @@ import time
 
 from . import config, limits, notify, qr, tgcard, tggroups, uitext
 from .i18n import Msg
+from .traffic import month_key, previous_month
 
 log = logging.getLogger("awgr.tgbot")
 
@@ -50,8 +51,8 @@ def logo_sum() -> str:
     return _LOGO_SUM[0]
 CAPTION_MAX = 1024         # длиннее подпись к фото Telegram не примет — такой экран идёт текстом
 GB = 1024 ** 3
-COMMANDS = ("status", "clients", "add", "exits", "route", "backup", "panel", "help")
-GROUP_COMMANDS = ("group", "clients", "add", "exits", "month", "panel", "help")
+COMMANDS = ("status", "clients", "add", "exits", "top", "route", "backup", "panel", "help")
+GROUP_COMMANDS = ("group", "clients", "add", "exits", "month", "top", "panel", "help")
 PRIVATE_COMMANDS = ("start", "id")
 COMMAND_SYNC_BATCH = 8
 
@@ -68,6 +69,8 @@ TEXTS = {
         "cmd_status": "Сервер, клиенты и выходы", "cmd_clients": "Клиенты", "cmd_add": "Новый клиент",
         "cmd_exits": "Выходы", "cmd_route": "Куда пойдёт трафик до адреса",
         "cmd_backup": "Резервная копия сейчас", "cmd_help": "Что умеет бот",
+        "cmd_top": "🏆 Топ групп по трафику", "top_photo": "📷 Для пересылки",
+        "top_empty": "Нет трафика за этот месяц.", "top_rank": "Ваша группа занимает {rank} место из {count} · {size}",
         "cmd_group": "Моя группа", "cmd_system": "Системное управление", "cmd_month": "Итоги месяца",
         "cmd_start": "Открыть бота", "cmd_id": "Узнать номер своего чата", "cmd_me": "Мой доступ к VPN",
         "scope_group": "👥 Моя группа · {name}", "scope_system": "🛠 Системное управление",
@@ -213,6 +216,8 @@ TEXTS = {
         "cmd_status": "Server, clients and exits", "cmd_clients": "Clients", "cmd_add": "New client",
         "cmd_exits": "Exits", "cmd_route": "Where traffic to an address goes",
         "cmd_backup": "Backup now", "cmd_help": "What the bot can do",
+        "cmd_top": "🏆 Groups by traffic", "top_photo": "📷 Shareable image",
+        "top_empty": "No traffic this month.", "top_rank": "Your group ranks {rank} of {count} · {size}",
         "cmd_group": "My group", "cmd_system": "System administration", "cmd_month": "Monthly totals",
         "cmd_start": "Open the bot", "cmd_id": "Show my chat ID", "cmd_me": "My VPN access",
         "scope_group": "👥 My group · {name}", "scope_system": "🛠 System administration",
@@ -357,6 +362,8 @@ TEXTS = {
         "cmd_status": "服务器、客户端和出口", "cmd_clients": "客户端", "cmd_add": "新建客户端",
         "cmd_exits": "出口", "cmd_route": "访问某地址的流量走哪里",
         "cmd_backup": "立即备份", "cmd_help": "机器人能做什么",
+        "cmd_top": "🏆 组流量排名", "top_photo": "📷 可转发图片",
+        "top_empty": "本月无流量。", "top_rank": "您的组排名 {rank}/{count} · {size}",
         "cmd_group": "我的组", "cmd_system": "系统管理", "cmd_month": "月度统计",
         "cmd_start": "打开机器人", "cmd_id": "查看我的聊天 ID", "cmd_me": "我的 VPN 访问权限",
         "scope_group": "👥 我的组 · {name}", "scope_system": "🛠 系统管理",
@@ -496,6 +503,8 @@ TEXTS = {
         "cmd_status": "سرور، کلاینت‌ها و خروجی‌ها", "cmd_clients": "کلاینت‌ها", "cmd_add": "کلاینت تازه",
         "cmd_exits": "خروجی‌ها", "cmd_route": "ترافیک به یک نشانی از کجا می‌رود",
         "cmd_backup": "پشتیبان‌گیری همین حالا", "cmd_help": "ربات چه کارهایی می‌کند",
+        "cmd_top": "🏆 رتبه‌بندی ترافیک گروه‌ها", "top_photo": "📷 تصویر قابل ارسال",
+        "top_empty": "در این ماه ترافیکی ثبت نشده است.", "top_rank": "رتبه گروه شما {rank} از {count} · {size}",
         "cmd_group": "گروه من", "cmd_system": "مدیریت سامانه", "cmd_month": "گزارش ماهانه",
         "cmd_start": "باز کردن ربات", "cmd_id": "نمایش شناسهٔ گفت‌وگو", "cmd_me": "دسترسی VPN من",
         "scope_group": "👥 گروه من · {name}", "scope_system": "🛠 مدیریت سامانه",
@@ -1314,6 +1323,7 @@ class Bot:
             self._drop_commands(c)
             return
         sig = f'v2|{c["token"][:12]}|{c["lang"]}|{c["chat_id"]}'
+        sig += "|top"  # обновить ранее зарегистрированные команды
         commands = COMMANDS
         if self._group_selected(c):
             sig += "|group-2"  # обновить ранее зарегистрированное меню с /system
@@ -1919,11 +1929,13 @@ class Bot:
         if cmd in ("start", "menu"):
             self._guard(c, self.show_menu, None)
         elif cmd == "help":
-            self._show(c, tr(c["lang"], "help"), kb(self._back(c)), None)
+            self._show(c, tr(c["lang"], "help") + "\n/top — " + tr(c["lang"], "cmd_top"), kb(self._back(c)), None)
         elif cmd == "panel":
             self._guard(c, self.show_panel, None)
         elif cmd == "status":
             self._guard(c, self.show_status, None)
+        elif cmd == "top":
+            self._guard(c, self.show_top, None, arg)
         elif cmd == "clients":
             self._guard(c, self.show_clients, 0, None)
         elif cmd == "exits":
@@ -1963,6 +1975,8 @@ class Bot:
                 self.show_server(c, msg)
             elif op == "st":
                 self.show_status(c, msg)
+            elif op in ("top", "topphoto"):
+                self.show_top(c, msg, arg, export=op == "topphoto")
             elif op == "cl":
                 self.show_clients(c, int(arg or 0), msg)
             elif op == "c":
@@ -2055,6 +2069,31 @@ class Bot:
     def _back_server(self, c: dict) -> list:
         return [(tr(c["lang"], "b_back_server"), "sv")]
 
+    def show_top(self, c, msg, period="now", *, export=False):
+        lang = c["lang"]
+        period = "prev" if period == "prev" else "now"
+        month = previous_month(month_key()) if period == "prev" else month_key()
+        rows = self.ops.ranking(month)[:PAGE]
+        heading = f"<b>{tr(lang, 'cmd_top')}</b> · {notify.month_title(month, lang)}"
+        lines, cards = [], []
+        for rank, (name, (up, down)) in enumerate(rows, 1):
+            lines.append(f"{rank}. {html.escape(name)} · {fmt_size(up + down, lang)}")
+            short = tgcard.ranking_name(name, rank)
+            label = short if short == f"#{rank}" else f"{rank}. {short}"
+            cards.append((label, size_parts(down, lang), size_parts(up, lang), (up + down) / sum(rows[0][1])))
+        png = self._card(lang, "month-clients", {"rows": cards}) if cards else None
+        text = "\n".join([heading, *(lines or [tr(lang, "top_empty")])])
+        if export and png:
+            notify.send_photo(c["token"], c["chat_id"], png, text if caption_fits(text) else heading,
+                              c["via"], html=True, filename="groups.png")
+            return
+        choice = "now" if period == "prev" else "prev"
+        markup = kb([(notify.group_text(lang, "monthly_" + choice), "top:" + choice),
+                     (tr(lang, "b_refresh"), "top:" + period)],
+                    [(tr(lang, "top_photo"), "topphoto:" + period)] if png else [], self._back(c))
+        if not self._show_picture(c, "groups", png, text, markup, msg):
+            self._show(c, text, markup, msg)
+
     def _menu_kb(self, c: dict, url: bool = True) -> dict:
         L = c["lang"]
         b = lambda key, data: {"text": tr(L, key, False), "callback_data": data}
@@ -2062,7 +2101,8 @@ class Bot:
         panel = ({"text": tr(L, "b_panel", False), "url": p["url"]} if p and not p.get("ssh")
                  else b("b_panel", "pn"))
         # «Обновить» — заново читает цифры в шапке меню
-        rows = [[b("b_server", "sv"), b("b_clients", "cl:0")], [panel, b("b_backup", "bk")], [b("b_refresh", "m")]]
+        rows = [[b("b_server", "sv"), b("b_clients", "cl:0")], [panel, b("b_backup", "bk")],
+                [b("cmd_top", "top:now"), b("b_refresh", "m")]]
         if group := self._system_group(c):
             rows.append([{"text": tr(L, "scope_group", False, name=group[0]), "callback_data": "as_group"}])
         return {"inline_keyboard": rows}

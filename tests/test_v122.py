@@ -398,7 +398,7 @@ class RoleCommandHintsTest(unittest.TestCase):
         self.assertEqual(set(chats), {int(CHAT), 80})
         self.assertIn("backup", {cmd["command"] for cmd in chats[int(CHAT)]["commands"]})
         self.assertEqual([cmd["command"] for cmd in chats[80]["commands"]],
-                         ["group", "clients", "add", "exits", "month", "panel", "help"])
+                         ["group", "clients", "add", "exits", "month", "top", "panel", "help"])
         self.assertEqual(chats[80]["commands"][0]["description"], "Моя группа")
 
         restored = tgbot.Bot(self.bot.store, self.bot.ops)

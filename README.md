@@ -4,7 +4,7 @@ English · [Русский](README.ru.md) · [中文](README.zh.md) · [فارس
 
 AWG Router Extended is a self-hosted AmneziaWG panel for running one VPN installation across several independently managed groups. It is maintained by [ipanagushin](https://github.com/ipanagushin) and based on [AWG Router by r-slashslash](https://github.com/r-slashslash/AWG-Router), starting from upstream [1.24.0](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.24.0).
 
-[Releases](https://github.com/ipanagushin/AWG-Router-extended/releases) · [2.3.5 release notes](release-notes/v2.3.5.md#en) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/ipanagushin/AWG-Router-extended/issues)
+[Releases](https://github.com/ipanagushin/AWG-Router-extended/releases) · [2.3.6 release notes](release-notes/v2.3.6.md#en) · [Changelog](CHANGELOG.md) · [Issues](https://github.com/ipanagushin/AWG-Router-extended/issues)
 
 ![Group overview with exit monitoring, the availability timeline and live speeds](docs/screenshots/overview.png)
 
@@ -28,6 +28,14 @@ AWG Router Extended is a self-hosted AmneziaWG panel for running one VPN install
 | --- | --- |
 | ![Speed peaks and traffic for each exit used by a client](docs/screenshots/client-stats.png) | ![Mobile exit cards with an editable delegated exit](docs/screenshots/mobile.png) |
 
+## Telegram
+
+Under **System → Telegram**, system administrators can edit the text, photo, audience and schedule before dispatch. Cancellation stops remaining deliveries. Messages already delivered stay in the chats. **Copy** opens a new campaign with the date cleared. Photos share a 12 MiB storage budget. Older archived photos may be removed to make room.
+
+Link the bot in your account settings and enable exit notifications. The system administrator must also allow them for groups. Owners and administrators with full access receive 🔴 for an unavailable exit, 🟠 for latency or packet loss and 🟢 for recovery.
+
+Use `/top` to see your group's rank by combined uploads and downloads for this month or last month. The ranking includes enabled groups with traffic and uses current client ownership. System administrators see the top eight and can use **Shareable image** to get a separate picture with group names and traffic.
+
 ## Install
 
 Download and run the fork's installer on an Ubuntu or Debian server. A fresh installation can use an installer-managed AmneziaWG container or AmneziaWG on the host. Release builds provide a server image for amd64 and a panel image for amd64 and arm64.
@@ -39,11 +47,11 @@ sudo bash install.sh
 
 ### Install a specific release
 
-After [v2.3.5](https://github.com/ipanagushin/AWG-Router-extended/releases/tag/v2.3.5) is published, this command installs that exact version.
+After [v2.3.6](https://github.com/ipanagushin/AWG-Router-extended/releases/tag/v2.3.6) is published, this command installs that exact version.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.3.5/install.sh -o install.sh &&
-  sudo env AWGR_TAG=v2.3.5 bash install.sh
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.3.6/install.sh -o install.sh &&
+  sudo env AWGR_TAG=v2.3.6 bash install.sh
 ```
 
 Use the same tag in the URL and in `AWGR_TAG`. The installer fetches that release's archive and verifies its checksum and version. The tag applies to this run. Later updates use the configured release channel.

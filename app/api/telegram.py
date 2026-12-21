@@ -166,6 +166,7 @@ bot_ops = SimpleNamespace(
     resolve=engine.resolve,
     health=lambda uid: engine.health.get(uid, {}),
     over_quota=engine.over_quota,
+    ranking=lambda month: tggroups.group_ranking(store.snapshot(), engine.traffic, month),
     traffic_month=lambda pk: engine.traffic.used(pk, "month"),
     traffic_view=engine.traffic.view,
     out_view=engine.traffic.out_view,
@@ -330,6 +331,7 @@ def _group_bot_ops(account: str, chat: str, link_id: str, token: str):
         balance_rows=lambda: scoped("session", recent_balance),
         refresh_clients=engine.reconcile_soon,
         month=lambda mk, lang: scoped("session", lambda st: tggroups.month_data(st, engine.traffic, account, mk, lang)),
+        rank=lambda mk: scoped("session", lambda st: tggroups.own_rank(st, engine.traffic, mk, account)),
         month_clients=lambda mk: scoped("session", lambda st: month_clients(st, mk)),
         client_month=lambda pk, mk, lang: client(
             pk, lambda st: tggroups.month_data(st, engine.traffic, account, mk, lang, client=pk)),
@@ -429,6 +431,16 @@ def telegram_create_campaign(req):
 @app.post("/api/telegram/campaigns/preview")
 def telegram_campaign_preview(req):
     return tgschedule.preview(req.json(limit=128 * 1024))
+
+
+@app.get("/api/telegram/campaigns/{cid}")
+def telegram_campaign_draft(req, cid):
+    return scheduler.draft(cid)
+
+
+@app.put("/api/telegram/campaigns/{cid}")
+def telegram_edit_campaign(req, cid):
+    return {"id": scheduler.edit(cid, req.json())}
 
 
 @app.delete("/api/telegram/campaigns/{cid}")

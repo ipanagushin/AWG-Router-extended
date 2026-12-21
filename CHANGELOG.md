@@ -4,6 +4,12 @@
 
 <a id="en"></a>
 
+## 2.3.6
+
+- Edit, reschedule and copy Telegram campaigns. Track exit alerts per recipient and retry without holding up other chats. Compare monthly group traffic with `/top` and export a shareable image.
+
+[Release notes and upgrade instructions](release-notes/v2.3.6.md#en)
+
 ## 2.3.5
 
 - Reduce per-packet accounting work with grouped counters and shared IP sets. Optional lightweight statistics pauses per-rule totals while keeping quota safeguards.
@@ -103,6 +109,12 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.3.6
+
+- Рассылки Telegram можно редактировать, переносить и копировать. Бот отслеживает состояние выходов для каждого получателя и повторяет отправку без задержки других чатов. Команда `/top` показывает рейтинг групп по трафику за месяц.
+
+[Описание и обновление](release-notes/v2.3.6.md#ru)
 
 ## 2.3.5
 

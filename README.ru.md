@@ -4,7 +4,7 @@
 
 AWG Router Extended помогает управлять одной установкой AmneziaWG, когда у нескольких администраторов есть свои VPN-клиенты и выходы. Форк поддерживает [ipanagushin](https://github.com/ipanagushin). Проект вырос из [AWG Router от r-slashslash](https://github.com/r-slashslash/AWG-Router) на базе оригинальной версии [1.24.0](https://github.com/r-slashslash/AWG-Router/releases/tag/v1.24.0).
 
-[Релизы](https://github.com/ipanagushin/AWG-Router-extended/releases) · [Что нового в 2.3.5](release-notes/v2.3.5.md#ru) · [История изменений](CHANGELOG.md#ru) · [Задачи](https://github.com/ipanagushin/AWG-Router-extended/issues)
+[Релизы](https://github.com/ipanagushin/AWG-Router-extended/releases) · [Что нового в 2.3.6](release-notes/v2.3.6.md#ru) · [История изменений](CHANGELOG.md#ru) · [Задачи](https://github.com/ipanagushin/AWG-Router-extended/issues)
 
 ![Обзор группы с мониторингом выходов, шкалой доступности и скоростью клиентов](docs/screenshots/overview.png)
 
@@ -28,6 +28,14 @@ AWG Router Extended помогает управлять одной устано�
 | --- | --- |
 | ![Пики скорости и трафик по выходам клиента](docs/screenshots/client-stats.png) | ![Карточки выходов на телефоне с кнопкой редактирования делегированного выхода](docs/screenshots/mobile.png) |
 
+## Telegram
+
+В разделе **Система → Telegram** системный администратор может изменить текст, фото, получателей и расписание до начала отправки. Отмена останавливает оставшиеся отправки. Уже доставленные сообщения остаются в чатах. Кнопка **Копировать** открывает новую рассылку без даты. История хранит фото в пределах общего лимита вложений 12 МиБ, при нехватке места старые фото удаляются.
+
+Для уведомлений о выходах привяжите бота в настройках аккаунта и включите уведомления о выходах. Системный администратор должен разрешить их для групп. 🔴 означает недоступность, 🟠 — задержку или потери пакетов, 🟢 — восстановление. Уведомления получают владелец и администраторы с полным доступом к выходу.
+
+Команда `/top` показывает место группы по сумме загрузки и отдачи её клиентов за текущий или прошлый месяц. Учитываются включённые группы с ненулевым трафиком и текущая принадлежность клиентов. Системный администратор видит восемь лидеров. Кнопка **Для пересылки** отправляет в его чат отдельную картинку с именами групп и трафиком.
+
 ## Установка
 
 Скачайте и запустите установщик форка на сервере Ubuntu или Debian. Можно использовать контейнер AmneziaWG от установщика или сервер AmneziaWG на хосте. Релизная сборка выпускает образ сервера для amd64 и образ панели для amd64 и arm64.
@@ -39,11 +47,11 @@ sudo bash install.sh
 
 ### Установка конкретной версии
 
-После публикации [v2.3.5](https://github.com/ipanagushin/AWG-Router-extended/releases/tag/v2.3.5) эта команда установит именно эту версию.
+После публикации [v2.3.6](https://github.com/ipanagushin/AWG-Router-extended/releases/tag/v2.3.6) эта команда установит именно эту версию.
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.3.5/install.sh -o install.sh &&
-  sudo env AWGR_TAG=v2.3.5 bash install.sh
+curl -fsSL https://raw.githubusercontent.com/ipanagushin/AWG-Router-extended/v2.3.6/install.sh -o install.sh &&
+  sudo env AWGR_TAG=v2.3.6 bash install.sh
 ```
 
 Укажите один и тот же тег в ссылке и в `AWGR_TAG`. Установщик скачает архив этого выпуска и проверит его контрольную сумму и версию. Тег применяется к этому запуску. Дальше обновления идут по настроенному каналу.

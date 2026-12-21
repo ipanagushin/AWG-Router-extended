@@ -11,7 +11,7 @@ from .i18n import Msg
 from .traffic import month_key, previous_month
 
 PREFIX = "g:"
-COMMANDS = {"start", "group", "menu", "status", "clients", "add", "exits", "panel", "help", "month"}
+COMMANDS = {"start", "group", "menu", "status", "clients", "add", "exits", "panel", "help", "month", "top"}
 CALLBACKS = {"m", "st", "cl", "c", "on", "off", "d30", "g10", "cfg", "cq", "cf", "cv",
              "sh", "dl", "dlgo", "add", "eo", "pn"}
 AVAILABLE = ("available", "slow", "lossy")
@@ -103,6 +103,7 @@ class GroupMenu(tgbot.Bot):
         markup = tgbot.kb([(tgbot.tr(lang, "b_clients"), "cl:0"), (tgbot.tr(lang, "b_add"), "add")],
                           [(tgbot.tr(lang, "b_exits"), "ex"), (tgbot.tr(lang, "b_panel"), "pn")],
                           [(tgbot.tr(lang, "b_refresh"), "m"), ("📊 " + label(lang, "tg.group_monthly"), "mo:now")],
+                          [(tgbot.tr(lang, "cmd_top"), "top:now")],
                           [(tgbot.tr(lang, "scope_system"), "as_system")] if c.get("_system_available") else [])
         png = self._card(lang, "group", {"clients": len(rows), "online": online, "exits": (up, len(managed)),
                                          "bytes": overview["bytes"]})
@@ -159,6 +160,17 @@ class GroupMenu(tgbot.Bot):
                     return
         text = "\n".join([title, *(html.escape(line) for line in tggroups.month_lines(data, lang))])
         self._show(c, text, markup, msg)
+
+    def show_top(self, c, msg, period="now"):
+        lang = c["lang"]
+        period, month = self._month(period)
+        rank = self.ops.rank(month)
+        result = (tgbot.tr(lang, "top_rank", rank=rank[0], count=rank[1], size=tgbot.fmt_size(rank[2], lang))
+                  if rank else tgbot.tr(lang, "top_empty"))
+        choice = "prev" if period == "now" else "now"
+        markup = tgbot.kb([(notify.group_text(lang, "monthly_" + choice), "top:" + choice),
+                            (tgbot.tr(lang, "b_refresh"), "top:" + period)], self._back(c))
+        self._show(c, self._month_title(lang, month) + "\n" + tgbot.tr(lang, "cmd_top") + "\n" + result, markup, msg)
 
     def show_month(self, c, msg=None, period="now"):
         lang = c["lang"]
@@ -443,7 +455,8 @@ class GroupMenu(tgbot.Bot):
         if cmd == "month":
             self._guard(c, self.show_month, None, arg)
         elif cmd == "help":
-            self._show(c, TEXT.get(c["lang"], TEXT["en"])[6], tgbot.kb(self._back(c)), None)
+            help_text = TEXT.get(c["lang"], TEXT["en"])[6] + "\n/top — " + tgbot.tr(c["lang"], "cmd_top")
+            self._show(c, help_text, tgbot.kb(self._back(c)), None)
         else:
             super().on_command(c, "menu" if cmd == "group" else cmd, arg)
 
@@ -555,7 +568,9 @@ class GroupControl:
     @staticmethod
     def _group_button(scoped, menu, op, arg, msg):
         uid, _, rest = arg.partition(":")
-        if op == "mo":
+        if op == "top":
+            menu.show_top(scoped, msg, arg)
+        elif op == "mo":
             menu.show_month(scoped, msg, arg)
         elif op == "mc":
             menu.show_month_clients(scoped, msg, uid, int(rest or 0))

@@ -120,7 +120,13 @@ class GroupAccountTest(unittest.TestCase):
             self.assertTrue(self.store.peek(lambda st: st["telegram_groups"]["anna"]["events"]["balance"]))
             telegram.group_telegram_unlink(req)
             self.assertIsNone(self.store.peek(lambda st: tggroups.binding(st, "anna", notify.cfg_of(st))))
-        self.assertIsNone(auth.app.scopes.get(telegram.telegram_create_campaign))
+        for verb, handler in (("GET", telegram.telegram_campaign_draft), ("PUT", telegram.telegram_edit_campaign),
+                              ("DELETE", telegram.telegram_cancel_campaign), ("POST", telegram.telegram_create_campaign)):
+            req = self.request(auth.app.scopes.get(handler), cid="abc")
+            req.method, req.path = verb, "/api/telegram/campaigns" + ("" if verb == "POST" else "/abc")
+            with self.subTest(verb=verb), self.assertRaises(HTTPError) as err:
+                auth.auth_mw(req)
+            self.assertEqual(err.exception.code, 403)
 
     def test_outage_and_balance_notifications_use_group_visibility(self):
         auth.create_account("boris", "boris-test-password")
@@ -830,7 +836,7 @@ class GroupAccountTest(unittest.TestCase):
         draw.assert_called_once_with("ru", "group", {"clients": 1, "online": 0, "exits": (0, 0), "bytes": 3 * tgbot.GB})
         buttons = sent.call_args.kwargs["markup"]["inline_keyboard"]
         self.assertEqual([b["callback_data"] for row in buttons for b in row],
-                         ["g:cl:0", "g:add", "g:ex", "g:pn", "g:m", "g:mo:now", "g:as_system"])
+                         ["g:cl:0", "g:add", "g:ex", "g:pn", "g:m", "g:mo:now", "g:top:now", "g:as_system"])
         menu, scoped = controller.menu_for(chat, {"id": 123}, cfg)
         with (mock.patch.object(menu, "_card", return_value=None), mock.patch.object(menu, "_show") as fallback):
             menu.show_menu(scoped)
@@ -957,7 +963,7 @@ class GroupAccountTest(unittest.TestCase):
         menu = tg.last("setMyCommands")
         self.assertEqual(menu["scope"], {"type": "chat", "chat_id": 123})
         self.assertEqual([item["command"] for item in menu["commands"]],
-                         ["group", "clients", "add", "exits", "month", "panel", "help"])
+                         ["group", "clients", "add", "exits", "month", "top", "panel", "help"])
 
         command("/clients")
         self.assertIn("g:c:own", buttons())
