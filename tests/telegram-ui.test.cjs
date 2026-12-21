@@ -346,3 +346,67 @@ test("the immediate broadcast previews the attachment and sends only after confi
   assert.equal(posts[0][1].photo, "cGhvdG8=");
   assert.equal(posts[0][1].accounts, null);
 });
+
+test("editing updates the existing campaign and copying starts a fresh schedule", async () => {
+  const edit = { dataset: { tgEdit: "abc" } };
+  const copy = { dataset: { tgCopy: "abc" } };
+  const list = { querySelectorAll: (selector) => (selector.includes("data-tg-edit") ? [edit, copy] : []) };
+  const submit = { isConnected: true };
+  const alpha = { value: "alpha" };
+  const input = () => ({ value: "", setCustomValidity() {}, focus() {}, addEventListener() {} });
+  const fields = { audience: input(), text: input(), mode: input(), anchor: input(), every: input(), unit: input() };
+  const form = {
+    elements: fields,
+    querySelector: () => submit,
+    reset() {
+      fields.text.value = "";
+    }
+  };
+  const format = input();
+  const ui = panel({
+    "#tg-campaigns": { isConnected: true },
+    "#tg-zone-form": { elements: { timezone: input() }, querySelector: () => ({}) },
+    "#tg-campaign-form": form,
+    "#tg-campaign-accounts": { querySelectorAll: () => [alpha] },
+    "#tg-campaign-list": list,
+    "#tg-campaign-refresh": {},
+    "#tg-repeat": {},
+    "#tg-anchor-field": {},
+    "#tg-stop-edit": {},
+    "#tg-format": format,
+    "#tg-editor-tools": {},
+    "#tg-link-editor": {},
+    "#tg-link-url": input(),
+    "#tg-insert-link": {},
+    "#tg-cancel-link": {}
+  });
+  const job = {
+    id: "abc", text: "Notice", status: "active", accounts: ["alpha"], format: "plain", revision: "v1",
+    schedule: { mode: "interval", every: 2, unit: "days", anchor: "2027-01-01T10:00" }
+  };
+  const requests = [];
+  ui.api = async (method, path, body) => {
+    if (method === "GET") return path.endsWith("abc") ? job : { zone: "UTC", accounts: ["alpha"], startup: [], campaigns: [job] };
+    requests.push({ method, path, body });
+  };
+  ui.bindTelegramCampaigns();
+  await settle();
+  assert.match(list.innerHTML, /data-tg-edit="abc"/);
+  await edit.onclick();
+  assert.equal(submit.textContent, "btn.save");
+  assert.equal(fields.anchor.value, job.schedule.anchor);
+  assert.equal(alpha.checked, true);
+  fields.anchor.value = "2027-02-01T10:00";
+  form.onsubmit({ preventDefault() {} });
+  await settle();
+  assert.equal(requests[0].method, "PUT");
+  assert.equal(requests[0].path, "telegram/campaigns/abc");
+  assert.equal(requests[0].body.revision, "v1");
+  assert.equal(requests[0].body.anchor, "2027-02-01T10:00");
+  await copy.onclick();
+  assert.equal(fields.anchor.value, "");
+  assert.equal(fields.text.value, "Notice");
+  assert.equal(fields.unit.value, "days");
+  assert.equal(submit.textContent, "tg.schedule_create");
+  assert.equal(requests.length, 1);
+});

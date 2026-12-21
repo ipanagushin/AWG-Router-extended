@@ -75,12 +75,12 @@ class BotTest(unittest.TestCase):
             self.assertIn("inline_keyboard", p["reply_markup"])
 
     def test_menu_layout_in_every_language(self):
-        rows = {"ru": [["🗄 Сервер", "👥 Клиенты"], ["🖥 Панель", "💾 Копия"], ["🔄 Обновить"]]}
+        rows = {"ru": [["🗄 Сервер", "👥 Клиенты"], ["🖥 Панель", "💾 Копия"], ["🏆 Топ групп по трафику", "🔄 Обновить"]]}
         for i, lang in enumerate(tgbot.TEXTS):
             self.c["lang"] = lang
             self.run_updates(msg("/start", uid=i + 1))
             kbd = [[b["text"] for b in row] for row in self.sent()[-1]["reply_markup"]["inline_keyboard"]]
-            self.assertEqual([len(r) for r in kbd], [2, 2, 1])
+            self.assertEqual([len(r) for r in kbd], [2, 2, 2])
             flat = [t for r in kbd for t in r]
             self.assertNotIn(tgbot.TEXTS[lang]["b_route"], flat)
             self.assertIn(tgbot.TEXTS[lang]["b_panel"], flat)
