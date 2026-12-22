@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import math
+from collections import deque
 
 TAU = 30.0               # сглаживание скорости, с
 ACTIVE_BPS = 20_000      # клиент активен: больше 20 КБ/с хотя бы в одну сторону
@@ -38,6 +39,28 @@ QUALITY_RANK = {"stable": 0, "checking": 1, "slow": 2, "lossy": 3, "unreachable"
 LOSS_THRESHOLD = GROUP_DEFAULTS["group_loss"]
 
 
+def load_band(ratio):
+    return sum(ratio >= threshold for threshold in (.2, .5, .8))
+
+
+def improves_delay(source, destination, rates, threshold):
+    """Only leave a slow usable path for meaningful relief with room for this client."""
+    if source.get("quality") != "slow":
+        return True
+    if destination.get("pending_probe"):
+        return False
+    if source.get("latency_ms") is None:
+        return True
+    known = [rate / _bps(destination[key]) for key, rate in zip(("up", "down"), rates) if destination.get(key)]
+    if any(load >= threshold for load in known):
+        return False
+    current = source.get("latency_ms")
+    estimates = [destination.get("latency_ms")]
+    if len(known) == 2:
+        estimates.append(destination.get("profile", {}).get(load_band(max(known))))
+    return all(ms is None or ms <= min(current - 20, current * GAIN) for ms in estimates)
+
+
 def sample_loss(sample: dict) -> int:
     replies, requests = sample.get("tls") or (0, 0)
     if replies >= requests:
@@ -54,7 +77,9 @@ def _sample_quality(sample, latency: int, loss: int) -> str:
             pair and pair[0] for pair in sample.get("udp") or ()) else "unreachable"
     if isinstance(sample, dict) and sample_loss(sample) >= loss:
         return "lossy"
-    return "slow" if ms > latency else "stable"
+    assessment = sample.get("_assessment", {}) if isinstance(sample, dict) else {}
+    slow = assessment["slow"] if assessment.get("limit") == latency else ms > latency
+    return "slow" if slow else "stable"
 
 
 def group_quality(samples: tuple, previous: str, latency: int, count: int, loss: int = LOSS_THRESHOLD) -> str:
@@ -91,6 +116,7 @@ class Balancer:
         self.assign: dict[str, str] = {}       # клиент → id выхода
         self.moved: dict[str, float] = {}      # клиент → когда переносили
         self.manual: set[str] = set()
+        self._measured = deque(maxlen=16)
         self._last: float | None = None
         self._imb_since: float | None = None
         self._last_move = 0.0
@@ -101,6 +127,8 @@ class Balancer:
         """Прирост байт по (выход, клиент) с прошлого вызова → сглаженные скорости."""
         last, self._last = self._last, now
         if last is None or not 0 < now - last <= MAX_GAP:
+            if last != now:
+                self._measured.clear()
             return
         dt = now - last
         a = 1 - math.exp(-dt / TAU)
@@ -114,6 +142,9 @@ class Balancer:
                 c = per_client.setdefault((pk, out), [0, 0])
                 c[0] += d[0]
                 c[1] += d[1]
+        # Observed client traffic, without the probe itself. Interface RX is download.
+        self._measured.append((last, now, {uid: (down * 8e-6 / dt, up * 8e-6 / dt)
+                                           for uid, (up, down) in per_exit.items()}))
         for rates, src in ((self.exit_rate, per_exit), (self.client_rate, per_client)):
             for k in set(rates) | set(src):
                 inst = src.get(k, (0, 0))
@@ -123,6 +154,13 @@ class Balancer:
                     rates.pop(k, None)        # затихло — забываем
                 else:
                     rates[k] = new
+
+    def measured_mbps(self, uid, at):
+        # A probe may return after one or more accounting ticks (UDP/ICMP timeouts).
+        for start, end, rates in reversed(self._measured):
+            if start < at <= end:
+                return rates.get(uid, (0, 0))
+        return (0, 0)
 
     def feed_clients(self, deltas: dict[tuple[str, str], list[int]], now: float) -> None:
         """Только скорости клиентов (балансировка в правиле, 1.24.0): {(выход, клиент): прирост байт трафика правила}.
@@ -223,6 +261,11 @@ class Balancer:
             rank = QUALITY_RANK[current.get("quality", "stable")] if current else 0
             better = [m for m in tested if QUALITY_RANK[m.get("quality", "stable")] < rank and eligible(m, pk)] \
                 if not hold and rank >= QUALITY_RANK["slow"] else []
+            if better and rank == QUALITY_RANK["slow"] and eligible(current, pk):
+                demand = self._estimate(pk, current["id"], per_exit, typical)
+                better = [m for m in better if improves_delay(
+                    current, m, [a + b for a, b in zip(proj[m["id"]], demand)],
+                    current.get("load_threshold", GROUP_DEFAULTS["group_load"] / 100))]
             if requested or current is None or not eligible(current, pk) or better:
                 prev = self.assign.pop(pk, None)
                 uid = requested["id"] if requested else self.pick(better or [m for m in members if eligible(m, pk)], loads)
@@ -239,7 +282,7 @@ class Balancer:
         if hold:
             self._imb_since = None
         else:
-            self._rebalance(members, loads, now)
+            self._rebalance(members, loads, now, proj)
         return dict(self.assign)
 
     def _typical(self) -> list[float]:
@@ -260,13 +303,14 @@ class Balancer:
             return [r[0] / per_exit[prev], r[1] / per_exit[prev]]
         return list(typical)
 
-    def _rebalance(self, members: list[dict], loads: dict[str, float], now: float) -> None:
+    def _rebalance(self, members: list[dict], loads: dict[str, float], now: float, projected) -> None:
         if len(members) < 2:
             self._imb_since = None
             return
         caps = self.capacities(members)
         quality = {m["id"]: QUALITY_RANK[m.get("quality", "stable")] for m in members}
         hi = max(loads, key=loads.get)
+        source = next(m for m in members if m["id"] == hi)
         if max(self.rate(hi)) < BUSY_BPS:
             self._imb_since = None
             return
@@ -283,8 +327,11 @@ class Balancer:
                 lo = m["id"]
                 if lo == hi or quality[lo] > quality[hi] or not eligible(m, pk):
                     continue
-                low = self.rate(lo)
-                new_max = max(new_hi, self._load([low[0] + r[0], low[1] + r[1]], caps[lo]))
+                low = projected[lo]
+                rates = [low[0] + r[0], low[1] + r[1]]
+                if not improves_delay(source, m, rates, source.get("load_threshold", GROUP_DEFAULTS["group_load"] / 100)):
+                    continue
+                new_max = max(new_hi, self._load(rates, caps[lo]))
                 if new_max <= GAIN * loads[hi] and (best is None or new_max < best[0]):
                     best = (new_max, pk, lo)
         if not best:
@@ -380,10 +427,13 @@ class GroupBalancer:
             counts[uid] = counts.get(uid, 0) + 1
             if by_id[uid]["owner"] == owners[pk]:
                 local_counts[uid] = local_counts.get(uid, 0) + 1
-        def projected(pk, uid):
+        def projected_rates(pk, uid):
             r = recent.get(pk, (0, 0))
             base = rates[uid]
-            return stats._load((base[0] + r[0], base[1] + r[1]), caps[uid])
+            return base[0] + r[0], base[1] + r[1]
+
+        def projected(pk, uid):
+            return stats._load(projected_rates(pk, uid), caps[uid])
 
         def weight(uid):
             return min(caps[uid]) * (2 if by_id[uid].get("preference") == "preferred" else 1)
@@ -438,10 +488,22 @@ class GroupBalancer:
                      ("pool_spare", pool_spare), ("own_busy", local), ("shared_busy", granted),
                      ("stable", stable_allowed), ("slow_pool", foreign_slow),
                      ("allowed", slow or allowed))
+            if reason == "high_latency":
+                viable = {uid for uid in stable_allowed
+                          if improves_delay(by_id[src], by_id[uid], projected_rates(pk, uid), threshold)}
+                if not viable:
+                    self.assign[pk] = src
+                    counts[src] = counts.get(src, 0) + 1
+                    if by_id[src]["owner"] == owner:
+                        local_counts[src] = local_counts.get(src, 0) + 1
+                    continue
+                tiers = [(name, [uid for uid in choices if uid in viable]) for name, choices in tiers]
             for selection, choices in tiers:
                 if choices:
                     place(pk, best(choices, owner), reason, selection=selection, candidates=len(choices),
                           own_candidates=len(local), own_with_headroom=len(local_spare))
+                    if reason == "high_latency" and max(recent.get(pk, (0, 0))) >= ACTIVE_BPS:
+                        self.moved[pk] = now
                     break
             else:
                 if src is not None:
@@ -476,6 +538,7 @@ class GroupBalancer:
                     viable = [uid for uid in stable if uid != src and eligible(by_id[uid], pk)
                               and (fuller_access or by_id[uid]["owner"] == owner)
                               and projected(pk, uid) < threshold
+                              and improves_delay(by_id[src], by_id[uid], projected_rates(pk, uid), threshold)
                               and max(remaining, projected(pk, uid)) <= GAIN * loads[src]]
                     if not viable:
                         continue
@@ -489,7 +552,8 @@ class GroupBalancer:
                     # pick the move that does the most to relieve the bottleneck.
                     congested_moves.append(((not pool_only(src, owner), -relief), pk, uid, detail))
                     continue
-                if regular_move is not None:
+                # A normal return to an owned route must not override a declined latency move.
+                if regular_move is not None or by_id[src]["quality"] == "slow":
                     continue
                 if borrowed or src in standby:
                     returns = local if borrowed else regular

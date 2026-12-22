@@ -274,6 +274,14 @@ class GroupNotifications:
         subject = u["id"], u.get("owner"), state, quota
         self._enqueue("exit", subject, sorted(Store.full_exit_groups(u)), st)
 
+    def _waiting_for_probe(self, uid: str) -> bool:
+        health = self.engine.health.get(uid)
+        if self.engine.node_health.get("hold") or health is None:
+            return True
+        if health.get("state") in ("down", "error", "stale") or health.get("path_down"):
+            return False
+        return bool(health.get("group_probe_stale") or health.get("condition") == "checking")
+
     def exit_status(self, st: dict) -> None:
         from .api.state import _pool_exit_status
         if self.engine.node_health.get("hold"):
@@ -284,7 +292,7 @@ class GroupNotifications:
             uid = u["id"]
             if not u.get("enabled", True) or not enabled(cfg, "exit"):
                 continue
-            state = _pool_exit_status(st, u, ()) if uid in self.engine.health else "checking"
+            state = "checking" if self._waiting_for_probe(uid) else _pool_exit_status(st, u, ())
             for account in sorted(Store.full_exit_groups(u)):
                 if not binding(st, account, cfg) or not _pref(st, account, "exit"):
                     continue
@@ -372,6 +380,11 @@ class GroupNotifications:
         link = _record(st, account)["link"]
         if link["id"] != link_id:
             return
+        if kind == "exit" and subject[3] is None and self._waiting_for_probe(subject[0]):
+            u = Store.upstream(st, subject[0])
+            if u and u.get("enabled", True) and u.get("owner") == subject[1] and account in Store.full_exit_groups(u):
+                self._retry(event, 30)
+            return
         lang = link.get("lang") or cfg["lang"]
         text = self._message(st, kind, subject, account, lang)
         if not text:
@@ -387,11 +400,13 @@ class GroupNotifications:
             if not error.net:
                 log.info("group Telegram notification rejected (code %s)", error.code)
                 return
-            if len(self.retries) >= self.events.maxsize:
-                log.warning("group Telegram retry queue is full")
-                return
-            due = time.monotonic() + max(15, error.retry_after)
-            heapq.heappush(self.retries, (due, next(self.sequence), event))
+            self._retry(event, max(15, error.retry_after))
+
+    def _retry(self, event, delay) -> None:
+        if len(self.retries) >= self.events.maxsize:
+            log.warning("group Telegram retry queue is full")
+            return
+        heapq.heappush(self.retries, (time.monotonic() + delay, next(self.sequence), event))
 
     @staticmethod
     def _buttons(kind, subject, link_id, lang):

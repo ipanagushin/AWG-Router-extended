@@ -10,6 +10,7 @@ from collections import deque
 from .. import system
 from ..probe import TARGETS, valid_reply_count
 from .diag import PROBE
+from .probe_worker import ProbeWorker, persistent
 
 EVERY = 30
 MAX_AGE = 100
@@ -19,6 +20,7 @@ EXIT_OFFSET = 5  # seconds after reconciliation, outside the usual exit check bu
 class NodeMonitor:
     def __init__(self):
         self.lock = threading.Lock()
+        self.worker = ProbeWorker()
         self.key = None
         self.running = False
         self.started = -float("inf")
@@ -42,9 +44,12 @@ class NodeMonitor:
                 with self.lock:
                     if self.key != key or target.key != key:
                         return
-            p = target.ns(["python3", "-IS", PROBE, "0", "--node-health"], check=False, timeout=7)
-            if p.returncode == 0:
-                sample = json.loads(p.stdout)
+            if persistent(target):
+                sample = self.worker.request(target, {"direct": True}, 7)
+            else:
+                p = target.ns(["python3", "-IS", PROBE, "0", "--node-health"], check=False, timeout=7)
+                sample = json.loads(p.stdout) if p.returncode == 0 else None
+            if isinstance(sample, dict):
                 latency = sample["latency_ms"]
                 slowest = sample.get("max_latency_ms")
                 if (valid_reply_count(sample["tls"], len(TARGETS))

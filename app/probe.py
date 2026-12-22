@@ -270,7 +270,7 @@ def _counters(iface):
                     name, _, values = line.partition(":")
                     if name.strip() == iface:
                         fields = values.split()
-                        traffic = int(fields[0]), int(fields[8]), int(fields[1]), int(fields[9])
+                        traffic = tuple(int(fields[i]) for i in (0, 8, 1, 9, 3, 11, 2, 10))
                         break
         except (OSError, ValueError, IndexError):
             pass
@@ -295,6 +295,9 @@ def _load(before, after):
         for key, old, new in zip(("rx_pps", "tx_pps"), before[2][2:], after[2][2:]):
             if new >= old:
                 result[key] = round((new - old) / elapsed)
+        for key, old, new in zip(("rx_drops", "tx_drops", "rx_errors", "tx_errors"), before[2][4:], after[2][4:]):
+            if new > old:
+                result[key] = new - old
     return result
 
 
@@ -308,13 +311,17 @@ def path_sample(endpoint, check_udp, route=None):
             timings.append(answer_ms(host, timeout=QUALITY_TIMEOUT, include_connect=True, route=route))
         except OSError:
             continue
+    # UDP/ICMP send their own traffic and can wait seconds for replies. Their
+    # observation window must not move the load attached to this TLS timing.
+    load = _load(before, _counters(iface))
+    observed = time.time()
     datagrams = [quic_sample(host, route) for host in TARGETS] if check_udp else None
     echoes = []
     icmp = endpoint_sample(endpoint, echoes) if endpoint else None
     return {"latency_ms": round(min(timings)) if timings else None,
             "tls": [len(timings), len(TARGETS)],
             "udp": datagrams, "endpoint": icmp, "endpoint_ms": min(echoes, default=None),
-            "load": _load(before, _counters(iface))}
+            "load": load, "observed": observed}
 
 
 def batch_sample(jobs, *, spread=False):
@@ -349,7 +356,20 @@ def batch_sample(jobs, *, spread=False):
     return results
 
 
+def _softnet():
+    # Sample the host once per direct check, regardless of the number of exits.
+    try:
+        with open("/proc/net/softnet_stat") as f:
+            rows = [line.split() for line in f]
+        if rows and all(len(row) >= 13 for row in rows):
+            return tuple(sum(int(row[i], 16) for row in rows) for i in (1, 2, 11))
+    except (OSError, ValueError):
+        pass
+    return None
+
+
 def direct_sample():
+    queues = _softnet()
     before = _counters(None)
     tls_ms = []
     missing_routes = 0
@@ -360,9 +380,16 @@ def direct_sample():
             tls_ms.append(None)
             missing_routes += exc.errno in (errno.ENETUNREACH, errno.ENETDOWN)
     timings = [ms for ms in tls_ms if ms is not None]
+    load = _load(before, _counters(None))
+    after = _softnet()
+    if queues and after:
+        for i, key in enumerate(("softnet_drops", "time_squeeze")):
+            if after[i] > queues[i]:
+                load[key] = after[i] - queues[i]
+        load["backlog"] = after[2]
     return {"tls": [len(timings), len(TARGETS)], "tls_ms": tls_ms,
             "latency_ms": min(timings, default=None), "max_latency_ms": max(timings, default=None),
-            "route_missing": missing_routes == len(TARGETS), "load": _load(before, _counters(None))}
+            "route_missing": missing_routes == len(TARGETS), "load": load}
 
 
 def main():
@@ -370,6 +397,12 @@ def main():
     MARK = int(sys.argv[1]) if len(sys.argv) > 1 else 0
     mode = sys.argv[2] if len(sys.argv) > 2 else ""
     IFACE = sys.argv[3] if mode in ("--health", "--interface") else ""
+    if mode == "--worker":
+        for line in sys.stdin:
+            job = json.loads(line)
+            result = direct_sample() if job.get("direct") else batch_sample(job["jobs"], spread=job["spread"])
+            print(json.dumps(result), flush=True)
+        return
     if mode == "--health-batch":
         print(json.dumps(batch_sample(json.load(sys.stdin), spread="--spread" in sys.argv[3:])))
         return
@@ -378,7 +411,11 @@ def main():
         return
     if mode == "--health":
         endpoint = next((arg.removeprefix("--endpoint=") for arg in sys.argv[4:] if arg.startswith("--endpoint=")), "")
-        print(json.dumps(path_sample(endpoint, "--udp" in sys.argv[4:], (MARK, IFACE))))
+        try:
+            sample = path_sample(endpoint, "--udp" in sys.argv[4:], (MARK, IFACE))
+        except RouteError:
+            sample = None
+        print(json.dumps(sample))
         return
     UDP = "--udp" in sys.argv[2:]
     HOSTS = dict(a.split("=", 1) for a in sys.argv[2:] if "=" in a)

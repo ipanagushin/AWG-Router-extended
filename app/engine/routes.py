@@ -57,6 +57,16 @@ class RoutesMixin:
         member = {"id": u["id"], "num": u["num"], "up": shaping.mbit(u.get("rate_up")),
                   "down": shaping.mbit(u.get("rate_down")),
                   "quality": self.health.get(u["id"], {}).get("group_quality", "stable")}
+        health = self.health.get(u["id"], {})
+        if health.get("condition") == "checking" or health.get("group_probe_stale"):
+            member["pending_probe"] = True
+        if not health.get("group_probe_stale") and health.get("group_latency_ms") is not None:
+            member["latency_ms"] = health["group_latency_ms"]
+            member["load_threshold"] = (st.get("routing", {}).get("balance") or {}).get(
+                "group_load", balance.GROUP_DEFAULTS["group_load"]) / 100
+            runtime = getattr(self, "rt", {}).get(u["id"])
+            if hasattr(runtime, "latency_profile"):
+                member["profile"] = runtime.latency_profile.prediction(time.time())
         if u.get("pool_access"):
             member["allowed_clients"] = {c["public_key"] for c in self.clients
                                          if self._pool_allows(st, u, c["public_key"])}
@@ -609,6 +619,7 @@ class RoutesMixin:
                                fixed_ips={c["ip"] for c in self.clients if c.get("ip")
                                           and st["clients"].get(c["public_key"], {}).get("fixed_exit")},
                                group_tcp=None if hold else self._group_tcp(st, cps),
+                               route_cache=not hold and getattr(self, "_route_cache", True),
                                default_balance=self.default_sticky_nums(st) if not hold else set())
 
     def limit_rates(self, st: dict) -> dict[int, tuple[int, int]]:

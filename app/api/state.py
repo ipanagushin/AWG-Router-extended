@@ -126,7 +126,7 @@ def _visible_group_exits(st: dict, account: str, *,
                      "remaining": max(0, quota - engine.traffic.out_used(uid)) if accounting and quota else None,
                      "speed": [round(x) for x in engine.balancer.rate(uid)]
                      if accounting and status in ("available", "slow", "lossy") else None,
-                     **({"probe_warning": True} if status in ("available", "checking") and health.get("probe_issues") else {})})
+                     **({"condition": health["condition"]} if status == "available" and health.get("condition") else {})})
     return rows, len(active_in_pool) if accounting else None
 
 
@@ -162,6 +162,7 @@ def _quality_row(u: dict, account: str | None) -> dict:
     current = measured and at is not None and (health.get("path_probe") or {}).get("at") == at
     return {"id": uid, "name": u["name"], "scope": _quality_scope(u, account), "status": status,
             "probe": health.get("path_probe") if measured else None,
+            **({"condition": health["condition"]} if status == "stable" and health.get("condition") else {}),
             **({"load": load} if account is None and current and load else {}),
             "icmp_probe": health.get("icmp_probe") if measured else None,
             "transport": transport_observation(health) if measured else None,

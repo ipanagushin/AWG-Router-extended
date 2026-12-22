@@ -8,7 +8,7 @@ import time
 from types import SimpleNamespace
 
 from .. import (checks, config, hostnet, notify,
-                selfupdate, tgbot, tggroups, tgschedule)
+                selfupdate, tgbot, tggroups, tgquality, tgschedule)
 from ..checks import bad
 from ..i18n import Msg, msg_of
 from ..panel import (app, engine, notifier, panel_access, panel_url, store, tls, updates,
@@ -155,6 +155,34 @@ def _bot_backup(c: dict) -> None:
                  .update(backup_last=now, backup_error=None))
 
 
+def _bot_health(uid: str) -> dict:
+    target = engine.target
+    if target is None or not target.exists:
+        return {"state": "monitor_unavailable"}
+    return engine.health.get(uid, {})
+
+
+def _bot_probe(out: str, *, group=False) -> dict:
+    result = engine.probe(out, exact=out != "direct")
+    if getattr(result.get("error"), "key", None) == "quality.transport_down":
+        # Трафик мог уйти на резерв по квоте или из-за ручного отключения.
+        return {"ok": False, "error": Msg("quality.monitor_unavailable")}
+    if group and not result.get("ok"):
+        return {"ok": False, "error": Msg("quality.no_reply")}
+    return result
+
+
+def _bot_exit_quality(uid: str) -> dict:
+    from . import state
+
+    u = Store.upstream(store.snapshot(), uid)
+    if not u:
+        raise tgbot.BotError("gone_exit")
+    row = state._quality_row(u, None)
+    row["timeline"] = engine.exit_availability.last_hour([uid], None, time.time())["exits"][uid]
+    return row
+
+
 # Действия для бота — те же функции, что за кнопками панели в браузере.
 bot_ops = SimpleNamespace(
     version=VERSION,
@@ -164,7 +192,7 @@ bot_ops = SimpleNamespace(
     clients=lambda: list(engine.clients),
     refresh_clients=engine.reconcile_soon,
     resolve=engine.resolve,
-    health=lambda uid: engine.health.get(uid, {}),
+    health=_bot_health,
     over_quota=engine.over_quota,
     ranking=lambda month: tggroups.group_ranking(store.snapshot(), engine.traffic, month),
     traffic_month=lambda pk: engine.traffic.used(pk, "month"),
@@ -190,7 +218,8 @@ bot_ops = SimpleNamespace(
     invite=lambda pk: clients.bot_invite(next(iter(store.peek(lambda st: [
         k for k, v in st.get("shares", {}).items() if v.get("pk") == pk])), "")),
     set_default=set_default_outbound,
-    probe=engine.probe,
+    probe=_bot_probe,
+    exit_quality=_bot_exit_quality,
     trace=lambda target: routing.trace_target(None, target),
     list_name=_list_name,
     backup=_bot_backup,
@@ -256,12 +285,20 @@ def _group_bot_ops(account: str, chat: str, link_id: str, token: str):
         from . import state
 
         primary = Store.group_primary_exits(st).get(account) or {}
-        return [{"id": u["id"], "name": u["name"], "own": u.get("owner") == account,
-                 "enabled": u.get("enabled", True), "primary": u["id"] == primary.get("id"),
-                 "status": state._pool_exit_status(st, u, ()),
-                 "latency": engine.health.get(u["id"], {}).get("group_latency_ms") if u.get("enabled", True) else None,
-                 "grants": len(u.get("shared_groups", ())) if u.get("owner") == account else None}
-                for u in state._quality_exits(st, account)]
+        rows = []
+        for u in state._quality_exits(st, account):
+            uid = u["id"]
+            health = _bot_health(uid)
+            status = state._pool_exit_status(st, u, ())
+            if health.get("state") == "monitor_unavailable":
+                status = "monitor_unavailable"
+            elif not health:
+                status = "checking"
+            rows.append({"id": uid, "name": u["name"], "own": u.get("owner") == account,
+                         "enabled": u.get("enabled", True), "primary": uid == primary.get("id"),
+                         **tgquality.summary(status, health),
+                         "grants": len(u.get("shared_groups", ())) if u.get("owner") == account else None})
+        return rows
 
     def group_overview(st):
         rows = own_clients(st)
@@ -289,13 +326,26 @@ def _group_bot_ops(account: str, chat: str, link_id: str, token: str):
                 stats["speed"] = engine.balancer.rate(uid)
         return stats
 
-    def exit_quality(st, uid):
+    def exit_quality(uid):
         from . import state
 
-        u = Store.upstream(st, uid)
-        quality = state._quality_row(u, account)
-        quality["timeline"] = engine.exit_availability.last_hour([uid], u["owner"], time.time())["exits"][uid]
-        return quality
+        # Чтение SQLite не должно удерживать блокировку маршрутизации. После него
+        # повторно проверяем привязку чата, права группы и владельца истории.
+        owner = scoped("manage-exit", lambda st: Store.upstream(st, uid)["owner"], uid=uid)
+        timeline = engine.exit_availability.last_hour([uid], owner, time.time())["exits"][uid]
+
+        def result(st):
+            u = Store.upstream(st, uid)
+            if u.get("owner") != owner:
+                bad("err.forbidden", 403)
+            row = state._quality_row(u, account)
+            if row["status"] == "stable" and not u.get("verified"):
+                row["status"] = "checking"
+            primary = Store.group_primary_exits(st).get(account) or {}
+            return {**row, "timeline": timeline, "own": owner == account, "enabled": u.get("enabled", True),
+                    "primary": uid == primary.get("id")}
+
+        return scoped("manage-exit", result, uid=uid)
 
     def change_sharing(st, uid, body):
         request = req(**body)
@@ -316,9 +366,7 @@ def _group_bot_ops(account: str, chat: str, link_id: str, token: str):
     def probe_exit(out):
         uid = out.removeprefix("up:")
         scoped("manage-exit", lambda _: None, uid=uid)
-        result = engine.probe(out, exact=True)
-        if not result.get("ok"):
-            result = {"ok": False, "error": Msg("quality.transport_down")}
+        result = _bot_probe("up:" + uid, group=True)
         return scoped("manage-exit", lambda _: result, uid=uid)
 
     def invite(pk):
@@ -338,7 +386,7 @@ def _group_bot_ops(account: str, chat: str, link_id: str, token: str):
         exits=lambda: scoped("session", group_exits), exit_action=exit_action,
         panel=lambda: {"url": panel_url(), "ssh": panel_access() == "ssh"}, probe=probe_exit,
         exit_stats=lambda uid: scoped("manage-exit", lambda st: exit_stats(st, uid), uid=uid),
-        exit_quality=lambda uid: scoped("manage-exit", lambda st: exit_quality(st, uid), uid=uid),
+        exit_quality=exit_quality,
         exit_sharing=lambda uid: scoped("exit", lambda _: exits.get_exit_sharing(req(), uid), uid=uid),
         set_exit_sharing=lambda uid, **body: scoped("exit", lambda st: change_sharing(st, uid, body), uid=uid),
         add_client=lambda name: scoped("create-client", lambda _: clients.add_user(req(name=name))["public_key"]),

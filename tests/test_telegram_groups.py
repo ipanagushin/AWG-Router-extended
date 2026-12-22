@@ -302,6 +302,38 @@ class TelegramGroupsTest(unittest.TestCase):
             self.assertLess(caption.index("beta"), caption.index("alpha"))
             self.assertNotIn("markup", send.call_args.kwargs)
 
+    def test_exit_hints_do_not_alert_or_confirm_recovery_during_a_pause(self):
+        self.link("alpha", "100")
+        self.store.mutate(lambda st: st.update(upstreams=[{"id": "exit", "name": "Office", "owner": "alpha"}]))
+        health = {"healthy": True, "group_quality": "stable"}
+        engine = SimpleNamespace(stop_ev=threading.Event(), node_health={}, health={"exit": health},
+                                 _group_exit_available=lambda st, u, skip: health["healthy"])
+        service = tggroups.GroupNotifications(self.store, engine, None)
+        st = self.store.snapshot()
+        with patch("app.api.state.engine", engine), patch.object(notify, "send") as send:
+            for condition in (None, "loaded", "node_loaded", "udp_unknown", None):
+                health["condition"] = condition
+                service.exit_status(st)
+            self.assertTrue(service.events.empty())
+            health.update(healthy=False, state="stale")
+            service.exit_status(st)
+            engine.node_health["hold"] = True
+            service.deliver(service.events.get_nowait())
+            send.assert_not_called()
+            engine.node_health["hold"] = False
+            service.deliver(service.retries.pop()[2])
+            self.assertTrue(send.call_args.args[2].startswith("🔴"))
+            health.update(healthy=True, state="up", group_probe_stale=True)
+            service.exit_status(st)
+            health.update(group_probe_stale=False, condition="checking")
+            service.exit_status(st)
+            self.assertTrue(service.events.empty())
+            health.update(condition="loaded")
+            service.exit_status(st)
+            service.deliver(service.events.get_nowait())
+            self.assertTrue(send.call_args.args[2].startswith("🟢"))
+            self.assertEqual(send.call_count, 2)
+
     def test_late_exit_subscription_and_retry_do_not_block_other_chats(self):
         self.link("alpha", "100")
         self.store.mutate(lambda st: st.update(upstreams=[

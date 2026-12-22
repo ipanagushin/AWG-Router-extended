@@ -90,6 +90,9 @@ jobs:
           }
           tc -V
 
+      - name: Route cache, live limits, access and accounting in network namespaces
+        run: sudo "$(command -v python)" -B tools/route_lab.py
+
       - name: AmneziaWG and hev-socks5-tunnel from the Dockerfile stages
         run: |
           mkdir -p "$RUNNER_TEMP/bin"

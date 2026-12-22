@@ -11,7 +11,7 @@ import subprocess
 import threading
 import time
 
-from .. import awgconf, balance, config, cps, domains, limits, nftgen, shaping, socks, system, traffic
+from .. import awgconf, balance, config, cps, domains, limits, nftgen, socks, system, traffic
 from ..balance_journal import utc_stamp
 from ..i18n import Msg, msg_of
 from ..store import Store
@@ -20,6 +20,8 @@ from ..exit_availability import observed_icmp, probe_signals, transport_observat
 from ..probe import TARGETS, valid_reply_count
 from .common import KERNEL_MIN, LOG_DIR, RUN_DIR, UpRT, _sha, log
 from .diag import PROBE
+from .quality import CONDITION_TTL, LatencyProfile, exit_caps, load_details as _probe_load, round_outcome, udp_silent
+from .probe_worker import persistent
 
 SOCK_DIR = "/var/run/amneziawg"
 GROUP_PROBE_EVERY = 30
@@ -56,18 +58,6 @@ def _probe_issues(probe: dict, latency_threshold: int) -> list[str]:
     if (probe.get("latency_ms") or 0) > latency_threshold:
         issues.append("latency")
     return issues
-
-
-def _probe_load(probe, upstream):
-    load = probe.get("_load")
-    if not load:
-        return None
-    # Without a configured cap, bitrate alone cannot establish saturation.
-    near_limit = any(cap and load.get(key, 0) >= 0.85 * cap for key, cap in (
-        ("rx_mbps", shaping.mbit(upstream.get("rate_down"))),
-        ("tx_mbps", shaping.mbit(upstream.get("rate_up")))))
-    high = load["cpu"] >= 80 if "cpu" in load else None
-    return {**load, "high": True if near_limit else high}
 
 
 class TunnelsMixin:
@@ -547,11 +537,6 @@ class TunnelsMixin:
             hs = peer["handshake"] if peer else 0
             age = now - hs if hs else None
             healthy = age is not None and age < limit
-            prev = self.health.get(uid, {}).get("handshake_healthy")
-            if prev is not None and prev != healthy:
-                self.event("info" if healthy else "warn",
-                           Msg("ev.upstream_ok" if healthy else "ev.upstream_failed",
-                               name=u["name"], uid=uid))
             if not healthy and now - r.started >= RERESOLVE_AFTER and peer and not config.DRY_RUN:
                 self._reresolve(t, u, r, peer, now)
             connecting = not healthy and not hs and now - r.started < CONNECTING_SECS
@@ -625,8 +610,16 @@ class TunnelsMixin:
             if r:
                 owner = u.get("owner")
                 endpoint = r.socks_ip or awgconf.split_endpoint(health.get("endpoint") or "")[0]
+                identity = owner, endpoint
+                if r.quality_identity is not None and r.quality_identity != identity:
+                    r.group_quality = "checking"
+                    r.beyond_down = False
+                    r.reported_healthy = None
+                    r.latency_profile = LatencyProfile()
+                r.quality_identity = identity
                 issues = []
-                window = tuple(p for p in r.group_probes
+                completed = r.group_probes
+                window = tuple(p for p in completed
                                if p.get("_owner", owner) == owner and p.get("_endpoint", endpoint) == endpoint)[-samples:]
                 icmp_window = tuple(
                     s for s in r.group_icmp_probes if s["_owner"] == owner and s["_endpoint"] == endpoint
@@ -648,29 +641,60 @@ class TunnelsMixin:
                 trusted = tuple(s for s in window if s["at"] >= self._exit_quality_since) if fresh else ()
                 internet_known = True
                 if not config.DRY_RUN and health.get("handshake_healthy"):
-                    rounds = tuple(p for p in r.group_probes if p.get("_owner", owner) == owner
+                    rounds = tuple(p for p in completed if p.get("_owner", owner) == owner
                                    and p.get("_endpoint", endpoint) == endpoint
                                    and p["at"] >= self._exit_quality_since and 0 <= wall - p["at"] <= PROBE_STALE)
-                    was_down = r.beyond_down
                     internet_known = self._awg_internet(uid, r, rounds, st, hold)
-                    if was_down != r.beyond_down:
-                        self.event("warn" if r.beyond_down else "info",
-                                   Msg("ev.upstream_failed" if r.beyond_down else "ev.upstream_ok", name=u["name"], uid=uid))
                     health.update(healthy=not r.beyond_down, path_down=r.beyond_down)
+                # Одно событие по итоговой доступности. Возврат рукопожатия сам по
+                # себе ещё не означает, что восстановился путь за туннелем.
+                healthy = health.get("healthy")
+                if not hold and healthy is not None and health.get("state") != "connecting":
+                    if r.reported_healthy is not None and r.reported_healthy != healthy:
+                        self.event("info" if healthy else "warn",
+                                   Msg("ev.upstream_ok" if healthy else "ev.upstream_failed", name=u["name"], uid=uid))
+                    r.reported_healthy = healthy
+                condition = None
+                assessment = {}
                 if fresh:
+                    if "_client_mbps" not in probe and probe.get("_load") and hasattr(self, "balancer"):
+                        probe["_client_mbps"] = self.balancer.measured_mbps(uid, probe["at"])
+                    assessment = r.latency_profile.observe(probe, u, latency, hold or not trusted)
+                    if assessment:
+                        probe["_assessment"] = assessment
                     if not hold and trusted:
-                        r.group_quality = balance.group_quality(trusted, r.group_quality, latency, samples, loss_limit)
+                        caps = exit_caps(u)
+                        comparable = tuple(s if s.get("_assessment", {}).get("caps", caps) == caps
+                                           else {**s, "_assessment": {}} for s in trusted)
+                        r.group_quality = balance.group_quality(comparable, r.group_quality, latency, samples, loss_limit)
                         if r.group_quality == "unreachable" and not internet_known:
                             r.group_quality = "stable"    # транспорт работает, выход может вести во внутреннюю сеть
                     path_state = r.group_quality
                     issues = _probe_issues(probe, latency)
-                    observations.append((probe["at"], uid, probe.get("_owner", u.get("owner")),
-                                         probe_signals(probe, "latency" in issues)))
+                    if assessment.get("slow") and "latency" not in issues:
+                        issues.append("latency")
+                    if path_state == "stable" and (hold or not trusted or not (probe.get("tls") or [0])[0]):
+                        # The previous routing decision can remain valid during confirmation.
+                        # Do not publish a successful check when no TLS target replied.
+                        condition = "checking"
+                    elif path_state == "stable" and wall - probe["at"] <= CONDITION_TTL:
+                        if udp_silent(completed) and all(
+                                s.get("_owner", owner) == owner and s.get("_endpoint", endpoint) == endpoint
+                                and s["at"] >= self._exit_quality_since for s in completed[-2:]):
+                            condition = "udp_unknown"
+                        else:
+                            condition = assessment.get("condition")
+                    signals = probe_signals(probe, "latency" in issues)
+                    outcome = 0 if hold or not trusted else round_outcome(probe, path_state, condition, issues, loss_limit)
+                    observations.append((probe["at"], uid, probe.get("_owner", u.get("owner")), (*signals, outcome)))
                 elif probe:
                     # A late check cannot disconnect clients on a transport that still works.
                     path_state = r.group_quality
                 # Keep host statistics out of group health, routing journals and shared exit views.
                 load = _probe_load(probe, u) if fresh else None
+                if load and assessment.get("baseline_ms") is not None:
+                    load["baseline_ms"] = assessment["baseline_ms"]
+                    load["threshold_ms"] = assessment["threshold_ms"]
                 r.probe_load = (probe.get("at"), load)
                 probe = {key: value for key, value in probe.items() if not key.startswith("_")}
                 current = probe if fresh else None
@@ -685,20 +709,25 @@ class TunnelsMixin:
                 if current is not None:
                     detail = {"probe": current, "transport": transport_observation(health), "issues": issues,
                               "udp_enabled": health.get("kind") != "socks5" or bool(u.get("quic"))}
+                    if "latency" in issues:
+                        detail["threshold_ms"] = assessment.get("threshold_ms", latency)
                     if icmp_probe and icmp_probe["at"] <= current["at"]:
                         detail["icmp_probe"] = icmp_probe
                     if load:
                         detail["load"] = load
-                    snapshots.append((current["at"], uid, owner, detail))
+                    if condition:
+                        detail["condition"] = condition
+                    snapshots.append((current["at"], uid, owner, detail, outcome))
                 direct = observed_icmp(icmp_probe or {})
                 if direct and direct[0] < direct[1] and "endpoint" not in issues:
                     issues = ["endpoint", *issues]
-                health.update(group_quality=path_state, group_latency_ms=(current or {}).get("latency_ms"),
+                health.update(group_quality=path_state, condition=condition, group_latency_ms=(current or {}).get("latency_ms"),
                               path_probe=current, icmp_probe=icmp_probe, probe_issues=issues,
                               group_probe_stale=bool(probe) and not fresh)
                 # The first reconciliation installs SNAT for this interface after checking its state.
                 if (not config.DRY_RUN and self.applied_hash and wall - r.started >= 2
                         and not r.group_probe_busy and now - r.group_probe_at >= GROUP_PROBE_EVERY):
+                    r.probe_caps = exit_caps(u)
                     pending.append((r.group_probe_at, uid, r, endpoint, not r.socks_ip or bool(u.get("quic")),
                                     owner))
             if not health.get("healthy") and health.get("state") in ("error", "down", "stale"):
@@ -707,7 +736,7 @@ class TunnelsMixin:
             if transport:
                 observations.append((wall, uid, u.get("owner"), (transport, 0, 0, 0)))
             if not hold and path_state != "checking" and (path_state == "transport_down" or
-                                                          fresh and probe["at"] >= self._exit_quality_since):
+                    fresh and health.get("condition") != "checking" and probe["at"] >= self._exit_quality_since):
                 self._exit_incident(events, u, "path", path_state, probe, wall)
         if events:
             self.exit_journal.append(events, wall)
@@ -722,6 +751,7 @@ class TunnelsMixin:
             batch.append((r, endpoint, udp, owner))
         if not batch:
             return
+        worker = getattr(self, "exit_worker", None)
 
         def release():
             for r, *_ in batch:
@@ -730,7 +760,7 @@ class TunnelsMixin:
 
         def run():
             try:
-                self._probe_group_batch(t, batch)
+                self._probe_group_batch(t, batch, worker)
             finally:
                 release()
 
@@ -778,10 +808,10 @@ class TunnelsMixin:
         TunnelsMixin._probe_group_batch(t, [(r, endpoint, udp, owner)])
 
     @staticmethod
-    def _probe_group_batch(t: system.Target, batch: list) -> None:
+    def _probe_group_batch(t: system.Target, batch: list, worker=None) -> None:
         now = time.monotonic()
         wall = time.time()
-        busy = any(load and load.get("high") and at is not None and 0 <= wall - at <= PROBE_STALE
+        busy = any(load and load.get("high") and at is not None and 0 <= wall - at <= CONDITION_TTL
                    for r, *_ in batch for at, load in (r.probe_load,))
         jobs = []
         for r, endpoint, udp, _ in batch:
@@ -791,18 +821,21 @@ class TunnelsMixin:
             check_icmp = endpoint and now >= r.group_icmp_due + (90 if busy else 0)
             jobs.append((nftgen.mark_for(r.num), r.iface, endpoint if check_icmp else "", udp))
         try:
-            if len(jobs) == 1:
-                mark, iface, addr, udp = jobs[0]
-                extra = ([f"--endpoint={addr}"] if addr else []) + (["--udp"] if udp else [])
-                p = t.ns(["python3", "-IS", PROBE, str(mark), "--health", iface, *extra], check=False, timeout=12)
+            if worker and persistent(t) and not worker.lock.locked():
+                results = worker.request(t, {"jobs": jobs, "spread": busy}, 12)
             else:
-                extra = ["--spread"] if busy else []
-                p = t.ns(["python3", "-IS", PROBE, "0", "--health-batch", *extra], input=json.dumps(jobs),
-                         check=False, timeout=12)
-            if p.returncode:
-                return
-            raw = json.loads(p.stdout)
-            results = [raw] if len(jobs) == 1 else raw
+                if len(jobs) == 1:
+                    mark, iface, addr, udp = jobs[0]
+                    extra = ([f"--endpoint={addr}"] if addr else []) + (["--udp"] if udp else [])
+                    p = t.ns(["python3", "-IS", PROBE, str(mark), "--health", iface, *extra], check=False, timeout=12)
+                else:
+                    extra = ["--spread"] if busy else []
+                    p = t.ns(["python3", "-IS", PROBE, "0", "--health-batch", *extra], input=json.dumps(jobs),
+                             check=False, timeout=12)
+                if p.returncode:
+                    return
+                raw = json.loads(p.stdout)
+                results = [raw] if len(jobs) == 1 else raw
             if not isinstance(results, list) or len(results) != len(jobs):
                 return
             for (r, endpoint, _, owner), job, result in zip(batch, jobs, results):
@@ -833,7 +866,11 @@ class TunnelsMixin:
                                              for pair in datagrams)):
             return
         latency = result["latency_ms"]
-        if latency is not None and (type(latency) is not int or latency < 0):
+        if (latency is None) != (tls[0] == 0) or latency is not None and (type(latency) is not int or latency < 0):
+            return
+        now = time.time()
+        wall = result.get("observed", now)
+        if type(wall) not in (int, float) or not 0 <= now - wall <= 15:
             return
         previous = r.group_probes[-1] if r.group_probes else None
         new_endpoint = endpoint != r.group_endpoint or previous is not None and previous.get("_owner") != owner
@@ -852,17 +889,19 @@ class TunnelsMixin:
                 r.group_udp_seen.add(i)
             if pair and i in r.group_udp_seen:
                 rates.append(loss_pct(pair))
-        wall = time.time()
         sample = {"at": wall, "_owner": owner, "_endpoint": endpoint, "latency_ms": latency,
                   "tls": tls, "endpoint": icmp, "udp": datagrams,
                   "endpoint_loss_pct": loss_pct(icmp) if icmp and r.group_endpoint_seen else None,
                   "udp_loss_pct": min(rates, default=None)}
         if icmp and icmp[0] and type(result.get("endpoint_ms")) in (float, int) and 0 <= result["endpoint_ms"] <= 12000:
             sample["endpoint_ms"] = result["endpoint_ms"]
+        if r.probe_caps is not None:
+            sample["_caps"] = r.probe_caps
         load = result.get("load")
         if isinstance(load, dict):
             sample["_load"] = {k: v for k, v in load.items() if k in
-                               ("cpu", "softirq", "steal", "rx_mbps", "tx_mbps", "rx_pps", "tx_pps", "duration_ms")
+                               ("cpu", "softirq", "steal", "rx_mbps", "tx_mbps", "rx_pps", "tx_pps", "duration_ms",
+                                "rx_drops", "tx_drops", "rx_errors", "tx_errors")
                                and type(v) in (float, int) and 0 <= v <= 1e9}
         sample["repeated"] = []
         if not reset and previous and 0 <= wall - previous["at"] <= 2 * GROUP_PROBE_EVERY + 15:
@@ -979,10 +1018,6 @@ class TunnelsMixin:
             threading.Thread(target=run, name=f"socks-{uid}", daemon=True).start()
         alive = r.proc is None or r.proc.poll() is None
         healthy = bool(alive and res and res["ok"] and now - res["at"] < socks.CHECK_FRESH)
-        prev = self.health.get(uid, {}).get("healthy")
-        if prev is not None and prev != healthy:
-            self.event("info" if healthy else "warn",
-                       Msg("ev.upstream_ok" if healthy else "ev.upstream_failed", name=u["name"], uid=uid))
         rx = tx = 0
         if not config.DRY_RUN:
             try:

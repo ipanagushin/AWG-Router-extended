@@ -1612,7 +1612,14 @@ textarea.short {
   color: var(--ink-2);
   font-weight: 600;
 }
-.quality-state:is([data-tone="warn"], [data-tone="bad"]) {
+.quality-state[data-tone="loaded"],
+.quality-choice[data-tone="loaded"] {
+  --quality-tone: #398bea;
+}
+.dot.loaded {
+  background: #398bea;
+}
+.quality-state:is([data-tone="warn"], [data-tone="bad"], [data-tone="loaded"]) {
   color: var(--quality-tone);
 }
 .quality-state .dot {
@@ -1850,6 +1857,12 @@ textarea.short {
   80% {
     box-shadow: 0 0 0 6px transparent;
   }
+}
+.quality-load-details {
+  grid-column: 1 / -1;
+}
+.quality-load-details summary {
+  cursor: pointer;
 }
 .quality-load {
   grid-column: 1 / -1;

@@ -21,7 +21,7 @@ import struct
 import zlib
 from pathlib import Path
 
-from . import uitext
+from . import tgquality, uitext
 from .i18n import Msg
 
 ATLAS = os.path.join(os.path.dirname(__file__), "tgcard.atlas")
@@ -489,6 +489,12 @@ def _size(tx: dict, n: tuple) -> list:
 
 
 # ---------------------------------------------------------------- картинки
+def _exit_color(up, total, pending, disabled=0):
+    if up == 0:
+        return GRAY if pending + disabled == total else RED
+    return GREEN_TEXT if up == total else ORANGE
+
+
 def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None, *, group: bool = False) -> bytes:
     """Главное меню. tx — тексты бота на языке lang (tgbot.TEXTS[lang]); d: host, exits (работают, всего
     включённых), version, clients, online, traffic (число, ключ единицы)."""
@@ -501,7 +507,7 @@ def menu(tx: dict, lang: str, d: dict, atlas: Atlas | None = None, *, group: boo
     y = top + HEAD
     up, total = d["exits"]
     if total:
-        color = GREEN_TEXT if up == total else (RED if up == 0 else ORANGE)
+        color = _exit_color(up, total, d.get("pending", 0), d.get("disabled", 0))
         exits = styled(tx["pc_of"], Seg("val", color, []), Seg("of", GRAY, []), "n", n=str(up), total=str(total))
     else:
         exits = [Seg("of", GRAY, [_p(tx, "pc_none")])]
@@ -581,7 +587,7 @@ def client(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
 
 def exits(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes:
     up, total, disabled = d["up"], d["total"], d["disabled"]
-    color = GREEN_TEXT if up == total else ORANGE if up else RED if total > disabled else GRAY
+    color = _exit_color(up, total, d.get("pending", 0), disabled)
     return _stats(tx, lang, [
         ("exit", "tab.exits", [("a", str(total))], INK),
         ("online", "pc_exits", [("a", str(up))], color),
@@ -614,7 +620,7 @@ def quality(tx: dict, lang: str, d: dict, atlas: Atlas | None = None) -> bytes |
     for protocol, pair in probes.items():
         if pair and pair[1]:
             received, sent = pair
-            color = GREEN_TEXT if received == sent else ORANGE if received else RED
+            color = {"ok": GREEN_TEXT, "warn": ORANGE, "bad": RED}[tgquality.probe_tone(d, protocol)]
             value = [("a", f"{received}/{sent}")]
         else:
             sample = ("p", uitext.text(lang, Msg("quality.no_sample")))

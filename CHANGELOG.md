@@ -4,6 +4,13 @@
 
 <a id="en"></a>
 
+## 2.4.0
+
+- Separate UDP uncertainty and measured load from outages. Compare latency at similar traffic levels, batch history writes and cache eligible established routes.
+- **Telegram.** System and group menus show the same quality indicators and one-hour history. Measured load and unconfirmed UDP replies keep an exit in the available count. Manual checks test only the selected exit. Alerts no longer assume clients switched to a fallback.
+
+[Release notes and upgrade instructions](release-notes/v2.4.0.md#en)
+
 ## 2.3.6
 
 - Edit, reschedule and copy Telegram campaigns. Track exit alerts per recipient and retry without holding up other chats. Compare monthly group traffic with `/top` and export a shareable image.
@@ -109,6 +116,13 @@ First public release in the fork's own version series. AWG Router Extended start
 Internal builds `1.25.0` and `1.25.1` used temporary numbers. Their code history remains available in Git. For earlier original-project releases, see the [upstream changelog at 1.24.0](https://github.com/r-slashslash/AWG-Router/blob/98b740f/CHANGELOG.md).
 
 <a id="ru"></a>
+
+## 2.4.0
+
+- Панель различает пропуски UDP, нагрузку и недоступность. Балансировщик сравнивает задержку при сходном трафике. История сохраняется пакетами, решения для подходящих соединений кэшируются.
+- **Telegram.** В системном и групповом меню доступны одинаковые индикаторы качества и история за час. Выходы под нагрузкой и с неподтверждённым UDP остаются в числе доступных. Ручная проверка относится только к выбранному выходу. Из уведомлений убрано предположение о переключении клиентов на резерв.
+
+[Описание выпуска и обновление](release-notes/v2.4.0.md#ru)
 
 ## 2.3.6
 

@@ -204,7 +204,7 @@ class ServerMixin:
         try:
             path = os.path.join(RUN_DIR, "ruleset.nft")
             with open(path, "w") as f:
-                f.write(self.build_ruleset(t, st, None))
+                f.write(self.build_ruleset(t, st, None, hold=True))
             t.ns(["nft", "-f", path], timeout=60)
         except Exception as e:  # noqa: BLE001  — обычное применение в конце прохода скажет об ошибке само
             log.warning("rules before tunnels: %s", e)

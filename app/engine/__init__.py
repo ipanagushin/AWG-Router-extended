@@ -33,6 +33,7 @@ from .common import DNS_PORT, LOG_DIR, RUN_DIR, HelperRT, UpRT, _sha, log
 from .diag import DiagMixin
 from .dns import DnsMixin
 from .node_health import NodeMonitor
+from .probe_worker import ProbeWorker
 from .routes import RoutesMixin
 from .server import ServerMixin, V6_TABLE
 from .sni import SniMixin
@@ -142,7 +143,8 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.group_access_ready_at = 0
         self.balance_journal = BalanceJournal(os.path.join(os.path.dirname(store.path), "balance-journal"))
         self.exit_journal = BalanceJournal(os.path.join(os.path.dirname(store.path), "exit-journal"))
-        self.exit_availability = ExitAvailability(os.path.join(os.path.dirname(store.path), "exit-availability.sqlite"))
+        history_path = os.path.join(os.path.dirname(store.path), "exit-availability.sqlite")
+        self.exit_availability = ExitAvailability(history_path, buffered=not config.DRY_RUN)
         self._exit_incidents: dict[tuple[str, str | None, str], str] = {}
         self._exit_incidents_loaded = False
         self.group_balance_owners: dict[str, str | None] = {}
@@ -156,6 +158,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self._group_plan_ready = False
         self._group_probe_slots = threading.BoundedSemaphore(probe.BATCH_LIMIT)
         self.node_monitor = NodeMonitor()
+        self.exit_worker = ProbeWorker()
         self.node_health: dict = {}
         self._exit_quality_since = 0.0
         self.bal: dict[str, str] = {}           # балансировка: клиент → id выхода (пусто — выключена)
@@ -189,6 +192,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
         self.wake.set()
 
     def start(self) -> None:
+        self.exit_availability.start()
         threading.Thread(target=self._loop, name="reconcile", daemon=True).start()
         threading.Thread(target=self._lists_loop, name="lists", daemon=True).start()
         threading.Thread(target=self._detect_host, name="public-ip", daemon=True).start()
@@ -528,12 +532,22 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             self.event("warn" if node["hold"] else "info", Msg("ev.node_hold" if node["hold"] else "ev.node_resume"))
         self.node_health = node
 
+    def _release_probe_workers(self) -> None:
+        # A process inside the old namespace keeps its virtual interfaces alive,
+        # even if no more probes will ever be scheduled for that server.
+        self.exit_worker.close()
+        self.node_monitor.worker.close()
+        self.exit_worker = ProbeWorker()
+        self.node_monitor = NodeMonitor()
+
     def reconcile(self) -> None:
         try:
             self._watch_resources()
         except Exception:  # noqa: BLE001  — тревога по ресурсам не должна мешать применению правил
             log.exception("resources")
         with self.lock, self._group_apply_attempt():
+            if self.stop_ev.is_set():
+                return
             self.telegram_vpn_ready = False
             st = self.store.snapshot()
             try:
@@ -543,7 +557,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             except Exception as e:  # noqa: BLE001
                 if self.target is not None:
                     self.event("error", Msg("ev.target_lost", error=msg_of(e)))
+                    self._release_probe_workers()
                 self.target_error = msg_of(e)
+                self.exit_availability.record([], time.time())
                 self._stop_all()
                 self.target = None
                 self.applied_hash = None
@@ -560,6 +576,9 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                     self.srv.init_host(config.AWG_INIT_PORT, config.AWG_INIT_SUBNET)
                     self._runtime_checked = True
             if not t.exists:
+                if self.target is not None and self.target.exists:
+                    self._release_probe_workers()
+                self.exit_availability.record([], time.time())
                 self.target = t
                 self.target_error = Msg("sys.host_no_server")
                 self.clients = []
@@ -572,6 +591,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 # сервер только что перезапущен: у контейнера новый PID, а интерфейс поднимается не сразу —
                 # этот проход не применяет ничего к старой цели, следующий (RECONCILE_INTERVAL) найдёт новую
                 self.applied_hash = None
+                self._release_probe_workers()
                 self.exit_availability.record([], time.time(), node_hold=True)
                 return
             try:
@@ -586,6 +606,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
             if fresh:
                 if self.target is not None and self.target.exists:
                     self.event("warn", Msg("ev.target_restarted"))
+                    self._release_probe_workers()
                 self._stop_all()
                 self._stop_sni()
                 self._stop_dns()
@@ -706,6 +727,7 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
 
             if self._quic_key != t.key:              # другое ядро (новая цель) — проверить заново
                 self._quic_key, self._quic_nft = t.key, None
+                self._route_cache = os.environ.get("AWGR_ROUTE_CACHE", "1") != "0"
             quic = self.quic_wanted(sniff)
             strict = self.strict_blocked(st, sniff)
             if strict != self.strict_on:
@@ -720,7 +742,18 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
                 with open(path, "w") as f:
                     f.write(text)
                 try:
-                    t.ns(["nft", "-f", path], timeout=60)
+                    try:
+                        t.ns(["nft", "-f", path], timeout=60)
+                    except system.SysError:
+                        if "map route_cache {" not in text:
+                            raise
+                        self._route_cache = False
+                        text = self.build_ruleset(t, st, sniff, quic)
+                        h = _sha(text)
+                        with open(path, "w") as f:
+                            f.write(text)
+                        log.warning("retrying nft rules without route cache")
+                        t.ns(["nft", "-f", path], timeout=60)
                 except system.SysError as e:
                     if self.limits_on() and self.rule_limits(st) and "limit" in str(e) and \
                             self._kernel_blames(t, st, sniff, quic, "_rlim_ok"):
@@ -845,7 +878,11 @@ class Engine(TunnelsMixin, RoutesMixin, SniMixin, DnsMixin, ServerMixin, SpeedMi
     def shutdown(self) -> None:
         self.stop_ev.set()
         self.wake.set()
-        self.traffic.save()
+        with self.lock:
+            self.exit_worker.close()
+            self.node_monitor.worker.close()
+            self.traffic.save()
+            self.exit_availability.close()
         st = self.store.snapshot()
         if st["settings"].get("on_stop") == "restore":
             self.teardown(keep_ipv4_only=True)

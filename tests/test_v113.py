@@ -210,7 +210,12 @@ class BotMenuV113Test(unittest.TestCase):
         self.assertEqual(cbs[-1], "sv")
         p = self.press("eo:" + self.uid)
         self.assertIn("Exit113", p["text"])
-        self.assertEqual(self.cbs(p), ["pr:" + self.uid, "df:up:" + self.uid, "ex", "m"])
+        self.assertEqual(self.cbs(p), ["pr:" + self.uid, "df:up:" + self.uid, "eq:" + self.uid, "ex", "m"])
+        p = self.press("eq:" + self.uid)
+        self.assertIn("Exit113", p["text"])
+        self.assertIn("eo:" + self.uid, self.cbs(p))
+        self.press("eo:" + self.uid)
+        panel.engine.reconcile()
         p = self.press("pr:" + self.uid)
         self.assertIn("🔍", p["text"])
         self.assertIn("pr:" + self.uid, self.cbs(p))                # остаёмся на экране выхода
