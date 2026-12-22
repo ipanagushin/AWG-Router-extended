@@ -105,6 +105,46 @@ class ReconcileOrderTest(unittest.TestCase):
         self.reconcile(self.t)
         self.assertIn(("ip", True), self.log)
 
+    def test_route_cache_fallback_is_per_server_and_does_not_disable_enforcement(self):
+        attempts = []
+        policy = {"rules": [([str(i)], 1) for i in range(8)], "slots": list(range(8)),
+                  "lims": [0] * 8, "default": "block"}
+
+        def ns(cmd, **kw):
+            if cmd[:2] == ["nft", "-f"] and cmd[-1].endswith("/ruleset.nft"):
+                with open(cmd[-1]) as f:
+                    text = f.read()
+                attempts.append(text)
+                if "map route_cache {" in text:
+                    raise system.SysError("unsupported dynamic map")
+            return self.ns(cmd, **kw)
+
+        self.t.ns.side_effect = ns
+        self.enterContext(mock.patch.dict(os.environ, AWGR_ROUTE_CACHE="1"))
+        self.enterContext(mock.patch.object(self.e, "_policies", return_value=(policy, {})))
+        self.enterContext(mock.patch.object(self.e, "_cidrs", side_effect=lambda i: [f"11.1.{i}.0/24"]))
+        self.enterContext(mock.patch.object(self.e, "limit_rates", return_value={0: (4096, 4096)}))
+        self.enterContext(mock.patch.object(self.e, "_probe_labels", return_value=True))
+        self.reconcile(self.t)
+        self.reconcile(self.t)
+        startup, optimized, fallback = attempts
+        self.assertNotIn("route_cache", startup)
+        self.assertNotIn("goto o_u1", startup)
+        self.assertIn("goto o_block", startup)
+        self.assertIn("map route_cache {", optimized)
+        self.assertNotIn("route_cache", fallback)
+        self.assertEqual(self.e.ruleset, fallback)
+        self.assertIn("ct label set 0", fallback)
+        self.assertIn('limit name "rl_0_u" drop', fallback)
+        self.assertIn("goto o_block", fallback)
+        old_workers = self.e.exit_worker, self.e.node_monitor.worker
+        self.reconcile(self.target("container:amnezia-awg2:5151:b"))
+        self.assertTrue(all(worker.closed for worker in old_workers))
+        self.assertIn("map route_cache {", self.e.ruleset)
+        with mock.patch.dict(os.environ, AWGR_ROUTE_CACHE="0"):
+            self.reconcile(self.target("container:amnezia-awg2:6161:c"))
+        self.assertNotIn("route_cache", self.e.ruleset)
+
     def test_ip_rule_before_exit_marks(self):
         """Н3. Вход: новая цель, выход ответил в первом же проходе.
         Ожидание: ip rule метки выхода — раньше правил nftables, которые эту метку ставят: помеченный пакет

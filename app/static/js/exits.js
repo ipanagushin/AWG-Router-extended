@@ -21,16 +21,19 @@ function poolLoadHtml(u, compact = false) {
 }
 const POOL_STATUS_DOTS = {
   available: "ok",
+  loaded: "loaded",
+  node_loaded: "loaded",
+  udp_unknown: "warn",
   attention: "warn",
   slow: "warn",
   lossy: "warn",
   checking: "warn",
   unavailable: "bad"
 };
-const EXIT_WARNINGS = ["attention", "slow", "lossy"];
+const EXIT_WARNINGS = ["attention", "slow", "lossy", "udp_unknown"];
 
 function poolDisplayStatus(u) {
-  return ["available", "checking"].includes(u.status) && u.probe_warning ? "attention" : u.status;
+  return u.status === "available" && u.condition ? u.condition : u.status;
 }
 
 function poolStatusHtml(status) {
@@ -198,7 +201,7 @@ function viewExits() {
       const warning =
         h.healthy &&
         h.group_quality !== "unreachable" &&
-        (issues.length > 0 || EXIT_WARNINGS.includes(h.group_quality));
+        (h.condition === "udp_unknown" || EXIT_WARNINGS.includes(h.group_quality));
       const groupReady = h.healthy && u.verified && !["checking", "unreachable"].includes(h.group_quality);
       let st = stateBadge(u);
       if (group && u.enabled && h.healthy) {
@@ -214,7 +217,8 @@ function viewExits() {
         st += ` <span class="muted small">${esc(t("ex.last_handshake", { ago: fmtHandshakeAge(h.handshake_age) }))}</span>`;
       if (u.enabled && h.healthy && !quotaSwitched(u)) {
         if (h.group_quality === "unreachable") st = poolStatusHtml("unavailable");
-        else if (warning) st = poolStatusHtml(EXIT_WARNINGS.includes(h.group_quality) ? h.group_quality : "attention");
+        else if (h.condition) st = poolStatusHtml(h.condition);
+        else if (warning) st = poolStatusHtml(h.group_quality);
       }
       const quality = qualityById.get(u.id);
       if (group && quality && !quotaSwitched(u) && !u.config_error) {
@@ -241,7 +245,7 @@ function viewExits() {
           <div class="exit-health-status">${st}${latency ? ` <span class="small muted">· ${esc(latency)}</span>` : ""}</div>
           ${group ? exitHourPanel(u) : ""}
           ${
-            issues.length
+            warning && issues.length
               ? group
                 ? `<ul class="exit-health-issues small warn-text">${issues.map((issue) => `<li>${esc(t("quality.issue_" + issue))}</li>`).join("")}</ul>`
                 : `<div class="small warn-text">${esc(qualityIssueText(issues))}</div>`

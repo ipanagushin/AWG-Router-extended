@@ -494,7 +494,7 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
              quic: bool = False, strict: bool = False, slots: dict | None = None, labels: bool = False,
              limits: dict[int, tuple[int, int]] | None = None, fixed_ips: set[str] | None = None,
              group_tcp: dict[str, tuple[int, tuple[int, ...]]] | None = None, *,
-             default_balance: set[int] | frozenset | None = None) -> str:
+             default_balance: set[int] | frozenset | None = None, route_cache: bool = False) -> str:
     """sniff_port — где слушает sniproxy.py (правила по доменам);
     None — посредника нет, правила по доменам не действуют, работают только правила по адресам.
     balance — номера рабочих выходов балансировки: соединение, записанное в conntrack на один из них,
@@ -571,11 +571,30 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
         for num in sorted(restricted, reverse=True):
             quic_line = (f"\t\tmeta mark & {0xFFFFFFFF ^ bits:#x} == {mark_for(num):#x} ip saddr != @exit_clients_{num} "
                          "ct mark set 0x0 meta mark set 0x0\n" + quic_line)
+    # Bound to this table generation. A policy/ACL/limit change atomically discards all entries.
+    # Cache only successful static decisions, after labels are set. Never replace foreign ct marks.
+    lookup = save = save_direct = ""
+    if route_cache and any(len(p["rules"]) >= 8 for p in policies.values()):
+        key = "ct id . ip saddr . ip daddr . meta l4proto . th sport . th dport"
+        eligible = "ct state established ct direction original meta l4proto { tcp, udp } ct mark 0 "
+        if marks:
+            eligible += "th dport != { 80, 443 } "
+        out.append(f"""\tmap route_cache {{
+\t\ttypeof {key} : meta mark
+\t\tflags dynamic, timeout
+\t\tsize 32768
+\t\ttimeout 60s
+\t}}""")
+        lookup = f"\t\tmeta mark 0 {eligible}meta mark set {key} map @route_cache accept\n"
+        # Separate accept rule: insertion failure (e.g. full map) must preserve the selected route.
+        insert = f"{eligible}add @route_cache {{ {key} : meta mark }}"
+        save = f"\n\t\t{insert}\n\t\t"
+        save_direct = f"\n\t\tmeta mark 0 {insert}\n\t\t"
     out.append(f"""\tchain c_prerouting {{
 \t\ttype filter hook prerouting priority mangle; policy accept;
 \t\tiifname != "{wg_iface}" return
 \t\tip daddr @local4 return
-{quic_line}\t\tip saddr vmap @clients
+{quic_line}{lookup}\t\tip saddr vmap @clients
 \t\tgoto p_global
 \t}}""")
 
@@ -596,12 +615,12 @@ def generate(wg_iface: str, lists: dict[str, list[str]], upstreams: list[dict],
                        f"ct label set {k} meta mark set meta mark & {strip:#x} return\n" for k in qs)
         out.append(f"\tchain q_lab {{\n{lab}\t\tmeta mark set meta mark & {strip:#x}\n\t}}")
 
-    out.append(f"\tchain o_direct {{\n\t\t{DOM_CLEAR} accept\n\t}}")
+    out.append(f"\tchain o_direct {{\n\t\t{DOM_CLEAR}{save_direct} accept\n\t}}")
     out.append(f"\tchain o_block {{\n\t\tmeta mark set {config.MARK_BLOCK:#x} accept\n\t}}")
     no_quic = {u["num"] for u in upstreams if u.get("no_quic")}
     for u in sorted(upstreams, key=lambda x: x["num"]):
         out.append(f"\tchain o_u{u['num']} {{\n{_no_quic(u['num'] in no_quic)}"
-                   f"\t\tmeta mark set {mark_for(u['num']):#x} accept\n\t}}")
+                   f"\t\tmeta mark set {mark_for(u['num']):#x}{save} accept\n\t}}")
     for n in alive:
         out.append(_sticky_chain(f"ob_u{n}", n, alive, n in no_quic, quic))
     for n in default_sticky:

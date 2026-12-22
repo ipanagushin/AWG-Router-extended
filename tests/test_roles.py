@@ -833,7 +833,8 @@ class GroupAccountTest(unittest.TestCase):
               mock.patch("app.tgcontrol.GroupMenu._card", return_value=b"png") as draw):
             telegram.bot.handle({"message": {"chat": chat, "text": "/group", "from": {"id": 123}}}, cfg)
         self.assertIn("Моя группа", sent.call_args.args[3])
-        draw.assert_called_once_with("ru", "group", {"clients": 1, "online": 0, "exits": (0, 0), "bytes": 3 * tgbot.GB})
+        draw.assert_called_once_with("ru", "group", {"clients": 1, "online": 0, "exits": (0, 0),
+                                                     "pending": 0, "disabled": 0, "bytes": 3 * tgbot.GB})
         buttons = sent.call_args.kwargs["markup"]["inline_keyboard"]
         self.assertEqual([b["callback_data"] for row in buttons for b in row],
                          ["g:cl:0", "g:add", "g:ex", "g:pn", "g:m", "g:mo:now", "g:top:now", "g:as_system"])
@@ -997,6 +998,42 @@ class GroupAccountTest(unittest.TestCase):
         self.assertFalse(bot._group_selected(cfg))
         self.assertNotIn("as_group", buttons())
 
+    def test_group_bot_rechecks_history_owner_without_holding_engine_lock(self):
+        auth.create_account("boris", "boris-test-password")
+        auth.create_account("vera", "vera-test-password")
+        cfg = notify.defaults() | {"enabled": True, "control": True, "token": "12345:t", "chat_id": "123"}
+
+        def seed(st):
+            st["settings"]["telegram"] = cfg
+            st["upstreams"] = [{"id": "test", "num": 1, "name": "Exit", "owner": "boris", "shared_groups": ["anna"]}]
+            generation = st["panel_accounts"]["anna"]["generation"]
+            st["telegram_groups"] = {"anna": {"link": {"chat": "123", "bot": "12345",
+                                                        "id": "linked", "generation": generation}}}
+
+        self.store.mutate(seed)
+        self.enterContext(mock.patch.object(telegram, "store", self.store))
+        ops = telegram._group_bot_ops("anna", "123", "linked", cfg["token"])
+
+        def transfer():
+            if not telegram.engine.lock.acquire(timeout=1):
+                self.fail("history read blocked the routing engine")
+            try:
+                self.store.mutate(lambda st: Store.upstream(st, "test").update(owner="vera"))
+            finally:
+                telegram.engine.lock.release()
+
+        def read(ids, owner, now):
+            self.assertEqual((ids, owner), (["test"], "boris"))
+            with ThreadPoolExecutor(max_workers=1) as pool:
+                pool.submit(transfer).result()
+            return {"exits": {"test": [{"checks": [1, 0, 0]}]}}
+
+        with mock.patch.object(telegram.engine.exit_availability, "last_hour", side_effect=read) as history:
+            with self.assertRaises(HTTPError) as error:
+                ops.exit_quality("test")
+            history.assert_called_once()
+            self.assertEqual(error.exception.code, 403)
+
     def test_group_bot_exit_quality_and_delegation_use_the_same_access_as_the_panel(self):
         from tests.test_v124 import FileTG
 
@@ -1063,7 +1100,7 @@ class GroupAccountTest(unittest.TestCase):
         self.assertIn("TLS · 2/2 · 71 мс", quality)
         self.assertIn("UDP · 5/6", quality)
         self.assertIn("🟩 В норме", quality)
-        self.assertIn("🟨 Пропуски", quality)
+        self.assertIn("🟨 Есть замечания", quality)
 
         ops = telegram._group_bot_ops("anna", "123", "linked", cfg["token"])
         with self.assertRaises(HTTPError):
@@ -1218,7 +1255,7 @@ class GroupAccountTest(unittest.TestCase):
         self.assertEqual(without_accounting[0], {**rows[0], "remaining": None, "speed": None, "active_clients": None})
         self.assertEqual(without_accounting[1], {**rows[1], "active_clients": None})
         self.assertEqual(without_accounting[2], {**rows[2], "remaining": None, "active_clients": None})
-        self.assertEqual(latest[0], {**rows[0], "status": "available", "probe_warning": True})
+        self.assertEqual(latest[0], {**rows[0], "status": "available"})
 
     def test_group_journal_rejects_invalid_page_or_snapshot(self):
         req = SimpleNamespace(account="anna")
@@ -2327,6 +2364,11 @@ class SharedPoolTest(unittest.TestCase):
         good = {"at": now - 60, "_owner": "anna", "_endpoint": "192.0.2.2", "tls": [2, 2], "latency_ms": 35}
         failures = tuple({**good, "at": now - delay, "tls": [0, 2], "latency_ms": None} for delay in (45, 25, 5))
 
+        event = self.enterContext(mock.patch.object(e, "event"))
+
+        def notices():
+            return [call.args[1].key for call in event.call_args_list if call.args[1].key.startswith("ev.upstream_")]
+
         with mock.patch("app.engine.tunnels.config.DRY_RUN", False), mock.patch("app.engine.tunnels.config.DATA_DIR", data):
             r.group_probes = failures
             e._update_group_health(None, st)
@@ -2345,9 +2387,15 @@ class SharedPoolTest(unittest.TestCase):
             self.assertEqual(e.resolve("up:exit", st), "block")
             self.assertTrue(e.health["exit"]["handshake_healthy"])
             self.assertFalse(e._group_exit_available(st, st["upstreams"][0], ()))
+            self.assertEqual(notices(), ["ev.upstream_failed"])
+            for up in (False, True):
+                e.health["exit"].update(state="up" if up else "stale", handshake_healthy=up, healthy=up)
+                e._update_group_health(None, st)
+            self.assertEqual(notices(), ["ev.upstream_failed"])
             r.group_probes = (*failures[1:], {**good, "at": now})
             e._update_group_health(None, st)
             self.assertEqual(e.resolve("up:exit", st), 3)
+            self.assertEqual(notices(), ["ev.upstream_failed", "ev.upstream_ok"])
             r = e.rt["exit"] = UpRT(3, "new-config", "target")
             r.group_probes = failures
             e._update_group_health(None, st)
@@ -2455,7 +2503,7 @@ class SharedPoolTest(unittest.TestCase):
             r.group_icmp_probes = ({**failed_icmp, "at": at - GROUP_ICMP_MIN_INTERVAL}, failed_icmp)
             e._update_group_health(None, st)
             self.assertEqual(state._quality_row(u, "anna")["issues"], ["endpoint"])
-            self.assertTrue(state._visible_group_exits(st, "anna")[0][0]["probe_warning"])
+            self.assertNotIn("probe_warning", state._visible_group_exits(st, "anna")[0][0])
 
             # Compare exactly adjacent 150 s cells even when at is the last second of its cell.
             next_at = at + 150
@@ -2498,6 +2546,7 @@ class SharedPoolTest(unittest.TestCase):
             e._update_group_health(None, st)
             # A restart during an open incident must not create another onset.
             e = Engine(e.store)
+            self.addCleanup(e.exit_availability.close)
             e.health = {"exit": {"healthy": True, "state": "up"}}
             e.rt["exit"] = r
             e._update_group_health(None, st)
@@ -2514,6 +2563,81 @@ class SharedPoolTest(unittest.TestCase):
         history = e.exit_journal.history(time.time(), 7, 0, 10, lambda row: row)
         self.assertEqual([(row["status"], row["previous"]) for row in history],
                          [("stable", "lossy"), ("lossy", "stable")])
+
+    def test_local_load_condition_expires_and_counters_are_admin_only(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        st = e.store.snapshot()
+        u = {"id": "exit", "name": "Exit", "num": 3, "owner": "alice", "rate_down": 100}
+        st["upstreams"] = [u]
+        e.target = SimpleNamespace(exists=True)
+        e.health = {"exit": {"healthy": True, "state": "up"}}
+        r = e.rt["exit"] = UpRT(3, "config", "target")
+        at = time.time()
+        probe = {"at": at, "_owner": "alice", "_endpoint": "", "latency_ms": 71, "tls": [2, 2],
+                 "udp": [[2, 3], [3, 3]], "_load": {"rx_mbps": 86, "cpu": 12, "softirq": 3}}
+        r.group_probes = (probe,)
+        with mock.patch("app.engine.tunnels.config.DRY_RUN", False), mock.patch.object(state, "engine", e):
+            e._update_group_health(None, st)
+            row = state._quality_row(u, "alice")
+            self.assertEqual((row["status"], row["condition"]), ("stable", "loaded"))
+            self.assertNotIn("cpu", json.dumps(row))
+            self.assertEqual(state._quality_row(u, None)["load"]["cpu"], 12)
+            history = e.exit_availability.interval_details("exit", "alice", int(at) // 150 * 150, 150, at)
+            self.assertEqual(history[-1]["state"], 1)
+            state._hide_host_load(history)
+            self.assertNotIn("softirq", json.dumps(history))
+            with mock.patch("app.engine.tunnels.time.time", return_value=at + 90):
+                e._update_group_health(None, st)
+            self.assertNotIn("condition", state._quality_row(u, "alice"))
+            self.assertEqual(e.exit_journal.history(at, 7, 0, 10, lambda row: row), [])
+
+    def test_repeated_delay_is_compared_at_matching_load_and_uncertain_checks_are_neutral(self):
+        data = self.enterContext(tempfile.TemporaryDirectory())
+        e = Engine(Store(os.path.join(data, "state.json")))
+        self.addCleanup(e.exit_availability.close)
+        st = e.store.snapshot()
+        u = {"id": "exit", "name": "Exit", "num": 3, "owner": "alice", "rate_down": 100, "rate_up": 50}
+        st["upstreams"] = [u]
+        e.health = {"exit": {"healthy": True, "state": "up"}}
+        r = e.rt["exit"] = UpRT(3, "config", "target")
+        start = int(time.time()) // 150 * 150
+        self.enterContext(mock.patch("app.engine.tunnels.config.DRY_RUN", False))
+
+        def step(n, ms=50, rx=10, *, silent=False, cpu=12):
+            now = start + n * 30
+            result = {"observed": now, "latency_ms": ms, "tls": [0 if ms is None else 2, 2],
+                      "udp": [[0, 3], [0, 3]] if silent else [[3, 3], [3, 3]], "endpoint": None,
+                      "load": {"rx_mbps": rx, "tx_mbps": 1, "duration_ms": 200, "cpu": cpu}}
+            r.probe_caps = (100, 50)
+            with mock.patch("app.engine.tunnels.time.time", return_value=now):
+                TunnelsMixin._record_probe(r, "", "alice", False, result)
+                e._update_group_health(None, st)
+            health = e.health["exit"]
+            return health["group_quality"], health["condition"]
+
+        for n in range(8):
+            self.assertEqual(step(n), ("stable", None))
+        for n in (8, 9):
+            self.assertEqual(step(n, 260, 55), ("stable", None))
+        self.assertEqual(step(10, 260, 91), ("stable", "loaded"))
+        self.assertEqual(step(11, 260, 10, cpu=90), ("stable", "node_loaded"))
+        self.assertEqual(step(12, 260), ("stable", None))
+        self.assertEqual(step(13, 260), ("slow", None))
+        self.assertEqual(step(14), ("slow", None))
+        self.assertEqual(step(15), ("stable", None))
+        self.assertEqual(step(16, silent=True), ("stable", None))
+        self.assertEqual(step(17, silent=True), ("stable", "udp_unknown"))
+        self.assertEqual(step(18, None, silent=True), ("stable", "checking"))
+        self.assertEqual(step(19), ("stable", None))
+        history = e.exit_availability.interval_details("exit", "alice", start + 450, 150, start + 570)
+        self.assertEqual([row["state"] for row in history], [1, 1, 2, 0, 1])
+        self.assertEqual(history[3]["sample"]["probe"]["tls"], [0, 2])
+        previous = e.exit_availability.interval_details("exit", "alice", start + 300, 150, start + 570)
+        self.assertEqual([row["state"] for row in previous], [1, 1, 0, 2, 1])
+        self.assertEqual(previous[3]["sample"]["threshold_ms"], 150)
+        self.assertEqual([row["status"] for row in e.exit_journal.history(start + 570, 7, 0, 10, lambda row: row)],
+                         ["stable", "slow"])
 
     def test_isolated_udp_misses_remain_visible_without_a_path_incident(self):
         data = self.enterContext(tempfile.TemporaryDirectory())
@@ -2538,7 +2662,7 @@ class SharedPoolTest(unittest.TestCase):
         self.assertEqual(latest["sample"], {
             "probe": {key: value for key, value in probe.items() if not key.startswith("_")},
             "transport": {"kind": "awg", "state": "up", "at": at - 30},
-            "issues": ["udp"], "udp_enabled": True,
+            "issues": ["udp"], "udp_enabled": True, "condition": "udp_unknown",
         })
 
     def test_system_diagnostic_uses_the_effective_fallback_exit(self):

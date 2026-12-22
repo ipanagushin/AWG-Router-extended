@@ -23,9 +23,10 @@ import secrets
 import threading
 import time
 
-from . import config, limits, notify, qr, tgcard, tggroups, uitext
+from . import config, limits, notify, qr, tgcard, tggroups, tgquality, uitext
 from .i18n import Msg
 from .traffic import month_key, previous_month
+from .web import HTTPError
 
 log = logging.getLogger("awgr.tgbot")
 
@@ -94,8 +95,8 @@ TEXTS = {
         "st_balance": "⚖️ Балансировка между выходами",
         "st_balance_hint": "«Сделать основным» выключит балансировку.",
         "cd_exit_bal": "Выход: {out} (балансировка)",
-        "ex_title": "<b>🌐 Выходы</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — выключен",
-        "ex_down": "🔴 {name} — не работает, его трафик: {to}",
+        "ex_title": "<b>🌐 Выходы</b>",
+        "ex_down": "🔴 {name} — недоступен с этого узла, его трафик: {to}",
         "ex_quota": "📦 {name} — лимит исчерпан, его трафик: {to}",
         "ex_none": "Выходов пока нет: весь трафик идёт напрямую. Выходы добавляются в панели.",
         "o_direct": "напрямую", "o_block": "блокируется", "o_exit": "«{name}»",
@@ -108,7 +109,7 @@ TEXTS = {
         "cd_until": "📅 Действует до {date}", "cd_quota_month": "📦 Лимит: {used} из {quota} за месяц",
         "cd_quota_total": "📦 Лимит: {used} из {quota} всего", "cd_exit": "Выход: {out}",
         "cd_app": "📱 Создан в приложении AmneziaVPN: конфиг есть только на устройстве.",
-        "ago_m": "{n} мин", "ago_h": "{n} ч", "ago_d": "{n} дн.",
+        "ago_s": "{n} с", "ago_m": "{n} мин", "ago_h": "{n} ч", "ago_d": "{n} дн.",
         "u_mb": "МБ", "u_gb": "ГБ", "u_tb": "ТБ",
         "ok_on": "▶️ «{name}» включён", "ok_off": "⏸ «{name}» выключен",
         "ok_days": "✅ «{name}» действует до {date}", "ok_gb": "✅ «{name}»: лимит {gb} ГБ",
@@ -124,8 +125,8 @@ TEXTS = {
         "rt_rule": "Правило: список {list} ({net})", "rt_default": "Ни одно правило не подошло: основной выход",
         "rt_now": "Сейчас: {out} (выход не работает)", "rt_local": "Локальный адрес: через выходы не идёт.",
         "rt_bad": "Это не похоже на IPv4-адрес или домен.", "rt_v6": "IPv6 внутри туннеля не маршрутизируется.",
-        "pr_wait": "Проверяю «{name}»…", "pr_ok": "🔍 «{name}»: выход в интернет с {ip} {cc}, {ms} мс", "pr_udp": ", UDP проходит", "pr_no_udp": ", UDP не проходит",
-        "pr_fail": "🔍 «{name}» не отвечает: {error}",
+        "pr_wait": "Проверяю «{name}»…", "pr_ok": "🔍 «{name}»: выход в интернет с {ip} {cc}, {ms} мс", "pr_udp": ", UDP проходит", "pr_no_udp": ", нет ответа UDP",
+        "pr_fail": "🔍 Не удалось проверить «{name}». {error}",
         "df_ok": "⭐ Основной выход: {out}",
         "bk_wait": "Готовлю копию…", "bk_fail": "⚠️ Копия не отправлена: {error}",
         "up_ask": "Обновить панель до {version}? Она перезапустится, это займёт несколько минут. "
@@ -241,8 +242,8 @@ TEXTS = {
         "st_balance": "⚖️ Load balancing across exits",
         "st_balance_hint": "“Make default” turns load balancing off.",
         "cd_exit_bal": "Exit: {out} (load balancing)",
-        "ex_title": "<b>🌐 Exits</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — turned off",
-        "ex_down": "🔴 {name} — not working, its traffic: {to}",
+        "ex_title": "<b>🌐 Exits</b>",
+        "ex_down": "🔴 {name} — unavailable from this node, its traffic: {to}",
         "ex_quota": "📦 {name} — limit used up, its traffic: {to}",
         "ex_none": "No exits yet: all traffic goes direct. Exits are added in the panel.",
         "o_direct": "direct", "o_block": "blocked", "o_exit": "“{name}”",
@@ -255,7 +256,7 @@ TEXTS = {
         "cd_until": "📅 Access until {date}", "cd_quota_month": "📦 Limit: {used} of {quota} this month",
         "cd_quota_total": "📦 Limit: {used} of {quota} in all", "cd_exit": "Exit: {out}",
         "cd_app": "📱 Created in the AmneziaVPN app: the config exists only on the device.",
-        "ago_m": "{n} min", "ago_h": "{n} h", "ago_d": "{n} d",
+        "ago_s": "{n} s", "ago_m": "{n} min", "ago_h": "{n} h", "ago_d": "{n} d",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}” is on", "ok_off": "⏸ “{name}” is off",
         "ok_days": "✅ “{name}” works until {date}", "ok_gb": "✅ “{name}”: limit {gb} GB",
@@ -271,8 +272,8 @@ TEXTS = {
         "rt_rule": "Rule: list {list} ({net})", "rt_default": "No rule matched: the default exit",
         "rt_now": "Right now: {out} (the exit isn't working)", "rt_local": "A local address: it doesn't go through exits.",
         "rt_bad": "That doesn't look like an IPv4 address or a domain.", "rt_v6": "IPv6 isn't routed inside the tunnel.",
-        "pr_wait": "Checking “{name}”…", "pr_ok": "🔍 “{name}”: internet via {ip} {cc}, {ms} ms", "pr_udp": ", UDP passes", "pr_no_udp": ", UDP doesn't pass",
-        "pr_fail": "🔍 “{name}” doesn't answer: {error}",
+        "pr_wait": "Checking “{name}”…", "pr_ok": "🔍 “{name}”: internet via {ip} {cc}, {ms} ms", "pr_udp": ", UDP passes", "pr_no_udp": ", no UDP reply",
+        "pr_fail": "🔍 Could not check “{name}”. {error}",
         "df_ok": "⭐ Default exit: {out}",
         "bk_wait": "Preparing a backup…", "bk_fail": "⚠️ The backup wasn't sent: {error}",
         "up_ask": "Update the panel to {version}? It will restart, which takes a few minutes. "
@@ -387,8 +388,8 @@ TEXTS = {
         "st_balance": "⚖️ 出口负载均衡",
         "st_balance_hint": "“设为默认”会关闭负载均衡。",
         "cd_exit_bal": "出口：{out}（负载均衡）",
-        "ex_title": "<b>🌐 出口</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — 已停用",
-        "ex_down": "🔴 {name} — 无法工作，其流量：{to}",
+        "ex_title": "<b>🌐 出口</b>",
+        "ex_down": "🔴 {name} — 当前节点无法使用，其流量：{to}",
         "ex_quota": "📦 {name} — 限额已用完，其流量：{to}",
         "ex_none": "还没有出口：所有流量直连。出口在面板中添加。",
         "o_direct": "直连", "o_block": "被阻止", "o_exit": "“{name}”",
@@ -401,7 +402,7 @@ TEXTS = {
         "cd_until": "📅 有效期至 {date}", "cd_quota_month": "📦 限额：本月已用 {used}，共 {quota}",
         "cd_quota_total": "📦 限额：总计已用 {used}，共 {quota}", "cd_exit": "出口：{out}",
         "cd_app": "📱 在 AmneziaVPN 应用中创建：配置只存在于设备上。",
-        "ago_m": "{n} 分钟", "ago_h": "{n} 小时", "ago_d": "{n} 天",
+        "ago_s": "{n} 秒", "ago_m": "{n} 分钟", "ago_h": "{n} 小时", "ago_d": "{n} 天",
         "u_mb": "MB", "u_gb": "GB", "u_tb": "TB",
         "ok_on": "▶️ “{name}”已启用", "ok_off": "⏸ “{name}”已停用",
         "ok_days": "✅ “{name}”有效期至 {date}", "ok_gb": "✅ “{name}”：限额 {gb} GB",
@@ -416,8 +417,8 @@ TEXTS = {
         "rt_rule": "规则：列表 {list}（{net}）", "rt_default": "没有匹配的规则：默认出口",
         "rt_now": "当前：{out}（该出口无法工作）", "rt_local": "本地地址：不经过出口。",
         "rt_bad": "这看起来不像 IPv4 地址或域名。", "rt_v6": "隧道内不路由 IPv6。",
-        "pr_wait": "正在检查“{name}”…", "pr_ok": "🔍 “{name}”：经由 {ip} {cc} 访问互联网，{ms} 毫秒", "pr_udp": "，UDP 可通过", "pr_no_udp": "，UDP 不通",
-        "pr_fail": "🔍 “{name}”无响应：{error}",
+        "pr_wait": "正在检查“{name}”…", "pr_ok": "🔍 “{name}”：经由 {ip} {cc} 访问互联网，{ms} 毫秒", "pr_udp": "，UDP 可通过", "pr_no_udp": "，未收到 UDP 回复",
+        "pr_fail": "🔍 无法检查“{name}”。{error}",
         "df_ok": "⭐ 默认出口：{out}",
         "bk_wait": "正在准备备份…", "bk_fail": "⚠️ 备份未发送：{error}",
         "up_ask": "将面板更新到 {version}？面板会重启，需要几分钟。面板恢复后机器人会通知你。",
@@ -528,8 +529,8 @@ TEXTS = {
         "st_balance": "⚖️ توزیع بار بین خروجی‌ها",
         "st_balance_hint": "«اصلی کردن» توزیع بار را خاموش می‌کند.",
         "cd_exit_bal": "خروجی: {out} (توزیع بار)",
-        "ex_title": "<b>🌐 خروجی‌ها</b>", "ex_up": "🟢 {name}", "ex_off": "⚪ {name} — خاموش",
-        "ex_down": "🔴 {name} — کار نمی‌کند، ترافیک آن: {to}",
+        "ex_title": "<b>🌐 خروجی‌ها</b>",
+        "ex_down": "🔴 {name} — از این گره در دسترس نیست، ترافیک آن: {to}",
         "ex_quota": "📦 {name} — سقف تمام شده، ترافیک آن: {to}",
         "ex_none": "هنوز خروجی‌ای نیست: همهٔ ترافیک مستقیم می‌رود. خروجی‌ها در پنل اضافه می‌شوند.",
         "o_direct": "مستقیم", "o_block": "مسدود", "o_exit": "«{name}»",
@@ -542,7 +543,7 @@ TEXTS = {
         "cd_until": "📅 معتبر تا {date}", "cd_quota_month": "📦 سقف: {used} از {quota} در این ماه",
         "cd_quota_total": "📦 سقف: {used} از {quota} در کل", "cd_exit": "خروجی: {out}",
         "cd_app": "📱 در برنامهٔ AmneziaVPN ساخته شده: پیکربندی فقط روی دستگاه است.",
-        "ago_m": "{n} دقیقه", "ago_h": "{n} ساعت", "ago_d": "{n} روز",
+        "ago_s": "{n} ثانیه", "ago_m": "{n} دقیقه", "ago_h": "{n} ساعت", "ago_d": "{n} روز",
         "u_mb": "مگابایت", "u_gb": "گیگابایت", "u_tb": "ترابایت",
         "ok_on": "▶️ «{name}» فعال شد", "ok_off": "⏸ «{name}» غیرفعال شد",
         "ok_days": "✅ «{name}» تا {date} معتبر است", "ok_gb": "✅ «{name}»: سقف {gb} گیگابایت",
@@ -558,8 +559,8 @@ TEXTS = {
         "rt_rule": "قانون: فهرست {list} ({net})", "rt_default": "هیچ قانونی جور نشد: خروجی اصلی",
         "rt_now": "اکنون: {out} (خروجی کار نمی‌کند)", "rt_local": "نشانی محلی: از خروجی‌ها نمی‌رود.",
         "rt_bad": "این شبیه نشانی IPv4 یا دامنه نیست.", "rt_v6": "IPv6 درون تونل مسیریابی نمی‌شود.",
-        "pr_wait": "در حال بررسی «{name}»…", "pr_ok": "🔍 «{name}»: اینترنت از {ip} {cc}، {ms} میلی‌ثانیه", "pr_udp": "، UDP عبور می‌کند", "pr_no_udp": "، UDP عبور نمی‌کند",
-        "pr_fail": "🔍 «{name}» پاسخ نمی‌دهد: {error}",
+        "pr_wait": "در حال بررسی «{name}»…", "pr_ok": "🔍 «{name}»: اینترنت از {ip} {cc}، {ms} میلی‌ثانیه", "pr_udp": "، UDP عبور می‌کند", "pr_no_udp": "، پاسخی از UDP دریافت نشد",
+        "pr_fail": "🔍 بررسی «{name}» ممکن نشد. {error}",
         "df_ok": "⭐ خروجی اصلی: {out}",
         "bk_wait": "در حال آماده کردن پشتیبان…", "bk_fail": "⚠️ پشتیبان فرستاده نشد: {error}",
         "up_ask": "پنل به {version} به‌روزرسانی شود؟ پنل دوباره راه‌اندازی می‌شود و چند دقیقه طول می‌کشد. "
@@ -692,8 +693,10 @@ def _client_status_text(lang, state, handshake, now):
 
 def fmt_ago(sec: float, lang: str) -> str:
     sec = max(0, sec)
+    if sec < 60:
+        return tr(lang, "ago_s", n=int(sec))
     if sec < 3600:
-        return tr(lang, "ago_m", n=max(1, int(sec // 60)))
+        return tr(lang, "ago_m", n=int(sec // 60))
     if sec < 2 * DAY:
         return tr(lang, "ago_h", n=int(sec // 3600))
     return tr(lang, "ago_d", n=int(sec // DAY))
@@ -1529,10 +1532,11 @@ class Bot:
         clients = self.ops.clients()
         now = time.time()
         ups = [u for u in self.ops.snapshot().get("upstreams") or [] if u.get("enabled", True)]
+        counts = tgquality.counts([self._system_exit(u) for u in ups])
         vpn = getattr(self.ops, "vpn_host", None)
         tv = s.get("server_traffic") or {}
         return {"host": (vpn() if vpn else "") or self.ops.panel().get("host") or "—",
-                "exits": (sum(1 for u in ups if self._exit_icon(u) == "🟢"), len(ups)),
+                "exits": (counts["up"], len(ups)), "pending": counts["pending"],
                 "version": (s.get("version") or {}).get("current") or self.ops.version,
                 "clients": len(clients), "online": sum(1 for x in clients if self._online(x, now)),
                 "bytes": tv.get("total_rx", 0) + tv.get("total_tx", 0)}
@@ -2020,6 +2024,8 @@ class Bot:
                 self.show_exits(c, msg)
             elif op == "eo":
                 self.show_exit(c, arg, msg)
+            elif op == "eq":
+                self.show_quality(c, arg, msg)
             elif op == "pr":
                 self._toast(c, qid, tr(L, "pr_wait", False, name=self._exit_name(arg, L)))
                 qid = ""
@@ -2246,18 +2252,41 @@ class Bot:
             out.append(tr(L, "st_dns_upfail"))
         return out
 
-    def _exit_line(self, c: dict, u: dict, st: dict) -> str:
-        L = c["lang"]
+    def _system_exit(self, u: dict) -> dict:
         h = self.ops.health(u["id"])
+        quality = h.get("group_quality")
         if not u.get("enabled", True):
-            return tr(L, "ex_off", name=u["name"])
-        eff = self.ops.resolve("up:" + u["id"], st)
-        to = self.out_label(c, eff, st)
-        if h.get("healthy"):
-            if self.ops.over_quota(u):
-                return tr(L, "ex_quota", name=u["name"], to=to)
-            return tr(L, "ex_up", name=u["name"])
-        return tr(L, "ex_down", name=u["name"], to=to)
+            status = "disabled"
+        elif h.get("state") == "monitor_unavailable":
+            status = "monitor_unavailable"
+        elif not h or h.get("state") == "connecting":
+            status = "checking"
+        elif not h.get("healthy"):
+            status = "unavailable"
+        elif self.ops.over_quota(u):
+            status = "quota"
+        elif quality == "unreachable":
+            status = "unavailable"
+        elif quality in ("slow", "lossy", "checking"):
+            status = quality
+        else:
+            status = "available"
+        return tgquality.summary(status, h)
+
+    @staticmethod
+    def _exit_header(lang, row):
+        state = tgquality.display(row["status"], row.get("condition"))
+        return [f"{tgquality.ICONS[state]} <b>{html.escape(row['name'])}</b>",
+                html.escape(tgquality.description(lang, state, row.get("latency")))]
+
+    def _exit_lines(self, c: dict, u: dict, st: dict) -> list[str]:
+        row = self._system_exit(u)
+        if row["status"] in ("quota", "unavailable"):
+            eff = self.ops.resolve("up:" + u["id"], st)
+            if row["status"] == "quota" or eff != u.get("num"):
+                key = "ex_quota" if row["status"] == "quota" else "ex_down"
+                return [tr(c["lang"], key, name=u["name"], to=self.out_label(c, eff, st))]
+        return self._exit_header(c["lang"], {**row, "name": u["name"]})
 
     @staticmethod
     def _online(x: dict, now: float) -> bool:
@@ -2360,13 +2389,6 @@ class Bot:
         if not self._show_picture(c, "client", picture, "\n".join(caption), markup, msg):
             self._show(c, "\n".join(lines), markup, msg)
 
-    def _exit_icon(self, u: dict) -> str:
-        if not u.get("enabled", True):
-            return "⚪"
-        if not self.ops.health(u["id"]).get("healthy"):
-            return "🔴"
-        return "📦" if self.ops.over_quota(u) else "🟢"
-
     def show_exits(self, c: dict, msg: dict | None, note: str = "") -> None:
         """Список выходов кнопками; выход открывает свой экран (проверить, сделать основным)."""
         L = c["lang"]
@@ -2383,12 +2405,15 @@ class Bot:
             lines += ["", note]
         star = lambda out: " ⭐" if d == out else ""
         rows = [[("🏠 " + tr(L, "ex_direct", False) + star("direct"), "eo:direct")]]
-        icons = [self._exit_icon(u) for u in ups]
-        rows += [[(f"{icon} {u['name']}{star('up:' + u['id'])}", "eo:" + u["id"])] for u, icon in zip(ups, icons)]
+        states = [self._system_exit(u) for u in ups]
+        for u, row in zip(ups, states):
+            state = tgquality.display(row["status"], row["condition"])
+            button = tgquality.button(L, u["name"], star("up:" + u["id"]), state, row["latency"])
+            rows.append([(button, "eo:" + u["id"])])
         rows.append([(tr(L, "b_refresh"), "ex")] + self._back_server(c))
         text, markup = "\n".join(lines), kb(*rows)
         if ups:
-            png = self._card(L, "exits", {"up": icons.count("🟢"), "total": len(ups), "disabled": icons.count("⚪")})
+            png = self._card(L, "exits", tgquality.counts(states))
             if self._show_picture(c, "exits", png, text, markup, msg):
                 return
         self._show(c, text, markup, msg)
@@ -2406,7 +2431,7 @@ class Bot:
             if not u:
                 raise BotError("gone_exit")
             out = "up:" + uid
-            lines = [f"<b>🌐 {html.escape(u['name'])}</b>", self._exit_line(c, u, st)]
+            lines = self._exit_lines(c, u, st)
         if d == out:
             lines.append(tr(L, "eo_default"))
         caption = lines.copy()
@@ -2419,12 +2444,46 @@ class Bot:
             lines += ["", note]
             caption += ["", note]
         markup = kb([(tr(L, "b_probe_one"), "pr:" + uid), (tr(L, "b_make_default"), "df:" + out)],
-                    [(tr(L, "b_back_exits"), "ex")] + self._back(c))
+                    [("📊 " + tgquality.label(L, "quality.title"), "eq:" + uid)] if uid != "direct" else [],
+                    self._exit_back(c))
         if month is not None:
             png = self._card(L, "exit", {"month": size_parts(month, L)})
             if self._show_picture(c, "exit", png, "\n".join(caption), markup, msg):
                 return
         self._show(c, "\n".join(lines), markup, msg)
+
+    def _exit_back(self, c):
+        return [(tr(c["lang"], "b_back_exits"), "ex")] + self._back(c)
+
+    def show_quality(self, c, uid, msg):
+        lang = c["lang"]
+        try:
+            data = self.ops.exit_quality(uid)
+        except HTTPError as error:
+            if error.code in (403, 404):
+                raise BotError("gone_exit") from error
+            raise
+        lines = self._exit_header(lang, data)
+        card = tgquality.readings(data)
+        probe = data.get("probe") or {}
+        if card["probes"]:
+            lines += ["", *tgquality.probe_lines(lang, card, probe.get("latency_ms"))]
+            if stamp := probe.get("at"):
+                age = fmt_ago(max(0, time.time() - stamp), lang)
+                lines.append(html.escape(tgquality.label(lang, "quality.last_check") + " · " + age))
+        timeline = card["timeline"]
+        markup = kb([(tr(lang, "b_refresh"), "eq:" + uid), ("‹ " + data["name"], "eo:" + uid)], self._exit_back(c))
+        caption = lines.copy()
+        if any(timeline):
+            keys = ("quality.no_sample", "quality.timeline_normal", "quality.timeline_warning", "quality.timeline_failed")
+            marks = ("⬜", "🟩", "🟨", "🟥")
+            legend = " · ".join(f"{marks[i]} {html.escape(tgquality.label(lang, keys[i]))}" for i in sorted(set(timeline)))
+            caption.extend(("", legend))
+            lines.extend(("", html.escape(tgquality.label(lang, "quality.timeline_last_hour")),
+                          " ".join(marks[i] for i in timeline), legend))
+        png = self._card(lang, "quality", card)
+        if not self._show_picture(c, "quality", png, "\n".join(caption), markup, msg):
+            self._show(c, "\n".join(lines), markup, msg)
 
     # ------------------------------------------------------------- действия
     def do_days(self, c: dict, pk: str) -> str:

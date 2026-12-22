@@ -63,6 +63,7 @@ SPEED_WINDOW = 15 * 60
 SPEED_LONG_WINDOW = 2 * 60 * 60
 SPEED_HISTORY_WINDOW = 2 * SPEED_LONG_WINDOW
 SPEED_STEP = 30
+SPEED_BATCH = 5
 SPEED_MAX_GAP = max(3 * SPEED_STEP, 2 * config.RECONCILE_INTERVAL)
 SPEED_KEEP_DAYS = 14
 SPEED_DAY = 86400
@@ -210,6 +211,7 @@ class Traffic:
         self.recent: dict[tuple[str, str | None], list[int]] = {}
         self._speed_previous: tuple[str, float, dict[str, tuple[int, int]]] | None = None
         self._speed_history: dict[int, dict[str | None, list[int]]] = {}
+        self._speed_pending = {}
         self._speed_dir = Path(f"{path}.speed-history")
         self._speed_day: str | None = None
         self._speed_hour: str | None = None
@@ -284,7 +286,7 @@ class Traffic:
                     for old in sorted(d["months"])[:-KEEP_MONTHS]:
                         d["months"].pop(old, None)
         if self._dirty and now - self._saved >= SAVE_EVERY:
-            self.save()
+            self.save(flush_speed=False)
 
     def sample_speed(self, clients: list[dict], target: str, owners: dict[str, str], *,
                      now: float | None = None, monotonic: float | None = None) -> None:
@@ -300,6 +302,7 @@ class Traffic:
                        for c in clients if c.get("enabled") and (live := c.get("live"))}
             self._speed_previous = (target, at, current)
             if elapsed is None or not 0 < elapsed <= SPEED_MAX_GAP:
+                self._flush_speed_history()
                 return
             old = previous[2]
             totals: dict[str | None, list[int]] = {}
@@ -339,7 +342,10 @@ class Traffic:
             bucket = int(now) // SPEED_STEP * SPEED_STEP
             if totals:
                 self._speed_history[bucket] = totals
-                self._append_speed_history(bucket, hour, totals)
+                self._speed_pending[bucket] = totals
+            if self._speed_pending and (len(self._speed_pending) >= SPEED_BATCH
+                                        or not 0 <= bucket - min(self._speed_pending) < SPEED_STEP * SPEED_BATCH):
+                self._flush_speed_history()
             self._speed_history = {ts: v for ts, v in self._speed_history.items()
                                    if bucket - SPEED_HISTORY_WINDOW < ts <= bucket}
 
@@ -382,17 +388,25 @@ class Traffic:
         except OSError as e:
             log.warning("speed history load: %s", e)
 
-    def _append_speed_history(self, ts: int, hour: str, rates: dict) -> None:
-        # An append is small even with many groups. The leading newline protects the next sample
-        # from a partial final line after an interrupted write.
-        data = [ts, rates.get(None), {k: v for k, v in rates.items() if k is not None}]
+    def _flush_speed_history(self) -> None:
+        if not self._speed_pending:
+            return
+        # A batch may straddle an hour. A leading newline isolates an interrupted append.
+        batches = {}
+        for ts, rates in self._speed_pending.items():
+            data = [ts, rates.get(None), {k: v for k, v in rates.items() if k is not None}]
+            batches.setdefault(ts // SPEED_HOUR * SPEED_HOUR, []).append(json.dumps(data, separators=(",", ":")))
         try:
             self._speed_dir.mkdir(mode=0o700, exist_ok=True)
-            path = self._speed_dir / f"{hour}.jsonl"
-            with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600), "ab") as f:
-                f.write(b"\n" + json.dumps(data, separators=(",", ":")).encode() + b"\n")
+            for hour, lines in batches.items():
+                path = self._speed_dir / f"{hour}.jsonl"
+                with os.fdopen(os.open(path, os.O_CREAT | os.O_WRONLY | os.O_APPEND, 0o600), "ab") as f:
+                    f.write(("\n" + "\n".join(lines) + "\n").encode())
         except OSError as e:
             log.warning("speed history append: %s", e)
+        finally:
+            # Keep memory bounded even if the disk is unavailable. Charts still use RAM.
+            self._speed_pending.clear()
 
     def _prune_speed(self, field: str, keep: set[str]) -> None:
         for record in self.data.values():
@@ -468,7 +482,7 @@ class Traffic:
                 self.acct_synced = True
                 self._dirty = True
         if self._dirty and now - self._saved >= SAVE_EVERY:
-            self.save()
+            self.save(flush_speed=False)
 
     def take_recent(self) -> dict[tuple[str, str | None], list[int]]:
         """Прирост по (выход, клиент) с прошлого вызова — и обнуление."""
@@ -507,7 +521,7 @@ class Traffic:
                 self.racct_synced = True
                 self._dirty = True
         if self._dirty and now - self._saved >= SAVE_EVERY:
-            self.save()
+            self.save(flush_speed=False)
 
     def _add_rule(self, pk: str | None, keys: tuple, delta: list[int], mk: str) -> None:
         ck, tk = keys
@@ -575,7 +589,7 @@ class Traffic:
                 self.sni = {"pid": pid, "vals": seen}
                 self._dirty = True
         if self._dirty and now - self._saved >= SAVE_EVERY:
-            self.save()
+            self.save(flush_speed=False)
 
     @staticmethod
     def _clean_sni(v) -> dict:
@@ -596,16 +610,19 @@ class Traffic:
                 self._dirty = True
         self.save()
 
-    def save(self) -> None:
+    def save(self, *, flush_speed=True) -> None:
         with self.lock:
+            if flush_speed:
+                self._flush_speed_history()
             if not self._dirty:
                 return
             tmp = self.path + ".tmp"
             try:
                 with open(tmp, "w") as f:
-                    json.dump({"_v": FORMAT, "clients": self.data, "outs": self.outs, "acct": self.acct,
-                               "sni": self.sni, "server": self.server, "rules": self.rules,
-                               "racct": self.racct, "report": self.reported}, f)
+                    snapshot = {"_v": FORMAT, "clients": self.data, "outs": self.outs, "acct": self.acct,
+                                "sni": self.sni, "server": self.server, "rules": self.rules,
+                                "racct": self.racct, "report": self.reported}
+                    f.write(json.dumps(snapshot, separators=(",", ":")))
                     f.flush()
                     os.fsync(f.fileno())
                 os.replace(tmp, self.path)
@@ -665,6 +682,7 @@ class Traffic:
             self.server = server or self._seed_server(out)
             self._speed_previous = None
             self._speed_history.clear()
+            self._speed_pending.clear()
             self._prune_speed_history()
             self._speed_day = None
             self._speed_hour = None

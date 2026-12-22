@@ -10,6 +10,7 @@ import tempfile
 import unittest
 import zlib
 from unittest import mock
+from pathlib import Path
 
 os.environ.setdefault("DATA_DIR", tempfile.mkdtemp())
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), ".."))
@@ -280,21 +281,22 @@ class InitServerTest(unittest.TestCase):
     @unittest.skipUnless(shutil.which("awg"), "нужен awg")
     def test_amnezia_layout(self):
         from app import initserver
-        d = tempfile.mkdtemp()
+        d = self.enterContext(tempfile.TemporaryDirectory())
         self.assertEqual(initserver.main(["--out", d, "--port", "47001"]), 0)
         for f in ("awg0.conf", "wireguard_server_private_key.key", "wireguard_server_public_key.key",
                   "wireguard_psk.key", "clientsTable"):
             self.assertTrue(os.path.exists(os.path.join(d, f)), f)
-        sc = awgserver.parse(open(os.path.join(d, "awg0.conf")).read())
+        path = Path(d) / "awg0.conf"
+        before = path.read_text()
+        sc = awgserver.parse(before)
         self.assertEqual(sc.get("Address"), "10.8.1.0/24")
         self.assertEqual(sc.port, 47001)
         self.assertEqual(sc.next_ip(), "10.8.1.1")          # как первый клиент у AmneziaVPN
         self.assertFalse(any(k == "PostUp" for k, _ in sc.iface))
         self.assertEqual(os.stat(os.path.join(d, "awg0.conf")).st_mode & 0o777, 0o600)
         # повторный запуск не перезаписывает
-        before = open(os.path.join(d, "awg0.conf")).read()
         initserver.main(["--out", d, "--port", "1234"])
-        self.assertEqual(open(os.path.join(d, "awg0.conf")).read(), before)
+        self.assertEqual(path.read_text(), before)
 
 
 class TotpTest(unittest.TestCase):

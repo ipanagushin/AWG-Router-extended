@@ -5,8 +5,7 @@ import html
 import secrets
 import time
 
-from . import notify, tgbot, tgcard, tggroups, uitext
-from .exit_availability import observed_icmp
+from . import notify, tgbot, tgcard, tggroups, tgquality, uitext
 from .i18n import Msg
 from .traffic import month_key, previous_month
 
@@ -14,8 +13,6 @@ PREFIX = "g:"
 COMMANDS = {"start", "group", "menu", "status", "clients", "add", "exits", "panel", "help", "month", "top"}
 CALLBACKS = {"m", "st", "cl", "c", "on", "off", "d30", "g10", "cfg", "cq", "cf", "cv",
              "sh", "dl", "dlgo", "add", "eo", "pn"}
-AVAILABLE = ("available", "slow", "lossy")
-MS = {"ru": "мс", "en": "ms", "zh": "毫秒", "fa": "میلی‌ثانیه"}
 TEXT = {
     "ru": ("Моя группа", "Клиенты: {total} · в сети: {online}", "Доступно выходов: {up} из {total}",
            "Свой выход", "Делегированный выход", "Откройте /group, чтобы обновить меню.",
@@ -96,7 +93,8 @@ class GroupMenu(tgbot.Bot):
         rows, managed = overview["clients"], overview["exits"]
         now = time.time()
         online = sum(self._online(row, now) for row in rows)
-        up = sum(u["status"] in AVAILABLE for u in managed)
+        counts = tgquality.counts(managed)
+        up = counts["up"]
         caption = f"<b>{title}</b> · <code>{html.escape(self.account)}</code>"
         if note:
             caption = note + "\n\n" + caption
@@ -105,8 +103,9 @@ class GroupMenu(tgbot.Bot):
                           [(tgbot.tr(lang, "b_refresh"), "m"), ("📊 " + label(lang, "tg.group_monthly"), "mo:now")],
                           [(tgbot.tr(lang, "cmd_top"), "top:now")],
                           [(tgbot.tr(lang, "scope_system"), "as_system")] if c.get("_system_available") else [])
-        png = self._card(lang, "group", {"clients": len(rows), "online": online, "exits": (up, len(managed)),
-                                         "bytes": overview["bytes"]})
+        png = self._card(lang, "group", {"clients": len(rows), "online": online, "bytes": overview["bytes"],
+                                         "exits": (up, len(managed)), "pending": counts["pending"],
+                                         "disabled": counts["disabled"]})
         if png:
             try:
                 self._show_card(c, "group", png, caption, markup, msg, move)
@@ -236,37 +235,31 @@ class GroupMenu(tgbot.Bot):
         page = max(0, min(page, (len(exits) - 1) // tgbot.PAGE))
         visible, nav = page_rows(exits, page, "ex")
         rows = [[(self._exit_button(lang, u), "eo:" + u["id"])] for u in visible]
-        up = sum(u["status"] in AVAILABLE for u in exits)
-        summary = TEXT.get(lang, TEXT["en"])[2].format(up=up, total=len(exits))
+        counts = tgquality.counts(exits)
+        summary = TEXT.get(lang, TEXT["en"])[2].format(up=counts["up"], total=len(exits))
         text = f"{tgbot.tr(lang, 'ex_title')}\n{html.escape(summary)}"
         if note:
             text += "\n" + note
         markup = tgbot.kb(*rows, nav, [(tgbot.tr(lang, "b_refresh"), f"ex:{page}")] + self._back(c))
         if exits:
-            png = self._card(lang, "exits", {"up": up, "total": len(exits), "disabled": sum(not u["enabled"] for u in exits)})
+            png = self._card(lang, "exits", counts)
             if self._show_picture(c, "exits", png, text, markup, msg):
                 return
         self._show(c, text, markup, msg)
 
     @staticmethod
-    def _exit_icon(row):
-        if not row["enabled"]:
-            return "⚪"
-        return {"available": "🟢", "slow": "🟡", "lossy": "🟡", "checking": "🟡"}.get(row["status"], "🔴")
+    def _exit_state(row):
+        return tgquality.display(row["status"], row.get("condition")) if row["enabled"] else "disabled"
 
     def _exit_button(self, lang, row):
-        name = row["name"] if len(row["name"]) <= 34 else row["name"][:33] + "…"
         marker = " ⭐" if row["primary"] else " 🔗" if not row["own"] else ""
-        latency = f" · {round(row['latency'])} {MS[lang]}" if row["latency"] is not None else ""
-        return f"{self._exit_icon(row)} {name}{marker}{latency}"
+        return tgquality.button(lang, row["name"], marker, self._exit_state(row), row["latency"])
 
     def _exit_header(self, lang, row):
         scope = TEXT.get(lang, TEXT["en"])[3 if row["own"] else 4]
-        key = "pool." + row["status"] if row["enabled"] else "gj.reason_exit_disabled"
-        status = label(lang, key)
-        if row["latency"] is not None:
-            status += f" · {round(row['latency'])} {MS[lang]}"
-        text = [f"{self._exit_icon(row)} <b>{html.escape(row['name'])}</b>", html.escape(f"{scope} · {status}")]
+        state = self._exit_state(row)
+        status = tgquality.description(lang, state, row.get("latency"))
+        text = [f"{tgquality.ICONS[state]} <b>{html.escape(row['name'])}</b>", html.escape(f"{scope} · {status}")]
         if row["primary"]:
             text.append(tgbot.tr(lang, "eo_default"))
         return text
@@ -332,58 +325,6 @@ class GroupMenu(tgbot.Bot):
         png = self._card(lang, "exit", card)
         if not self._show_picture(c, "exit", png, "\n".join(caption), markup, msg):
             self._show(c, "\n".join(lines).strip(), markup, msg)
-
-    def _exit_back(self, c):
-        return [(tgbot.tr(c["lang"], "b_back_exits"), "ex")] + self._back(c)
-
-    @staticmethod
-    def _probe_line(lang, protocol, pair, latency=None):
-        if not pair or not pair[1]:
-            return f"⚪ {protocol} · {html.escape(label(lang, 'quality.no_sample'))}"
-        received, sent = pair
-        icon = "🟢" if received == sent else "🟡" if received else "🔴"
-        line = f"{icon} {protocol} · {received}/{sent}"
-        if latency is not None:
-            line += f" · {round(latency)} {MS[lang]}"
-        return line
-
-    def show_quality(self, c, uid, msg):
-        lang = c["lang"]
-        row = self._exit(uid)
-        data = self.ops.exit_quality(uid)
-        lines = self._exit_header(lang, row)
-        status = data["status"]
-        probes = {}
-        if status in ("transport_down", "monitor_unavailable"):
-            lines.append(html.escape(label(lang, "quality." + status)))
-        if status not in ("disabled", "monitor_unavailable"):
-            probe = data.get("probe") or {}
-            icmp = observed_icmp(data.get("icmp_probe") or {})
-            udp = [sum(counts) for counts in zip(*(probe.get("udp") or []))]
-            probes = {"ICMP": icmp, "TLS": probe.get("tls"), "UDP": udp if data["udp_enabled"] else None}
-            lines += ["", self._probe_line(lang, "ICMP", icmp),
-                      self._probe_line(lang, "TLS", probes["TLS"], probe.get("latency_ms"))]
-            lines.append(self._probe_line(lang, "UDP", udp) if data["udp_enabled"]
-                         else "⚪ " + html.escape(label(lang, "quality.udp_off")))
-            if stamp := probe.get("at"):
-                lines.append(metric(lang, "quality.last_check", tgbot.fmt_ago(max(0, time.time() - stamp), lang)))
-        timeline = []
-        for slot in data["timeline"]:
-            checks, aggregate = slot.get("checks", (0,) * 3), slot.get("aggregated", (0,) * 3)
-            severity = max((i for i, (n, m) in enumerate(zip(checks, aggregate), 1) if n or m), default=0)
-            timeline.append(severity)
-        markup = tgbot.kb([(tgbot.tr(lang, "b_refresh"), "eq:" + uid),
-                           ("‹ " + row["name"], "eo:" + uid)], self._exit_back(c))
-        caption = lines.copy()
-        if any(timeline):
-            keys = ("quality.no_sample", "quality.timeline_normal", "quality.timeline_loss", "quality.timeline_failed")
-            marks = ("⬜", "🟩", "🟨", "🟥")
-            caption.extend(("", " · ".join(f"{marks[i]} {html.escape(label(lang, keys[i]))}"
-                                           for i in sorted(set(timeline)))))
-            lines.extend(("", metric(lang, "quality.timeline_last_hour", " ".join(marks[i] for i in timeline))))
-        png = self._card(lang, "quality", {"probes": probes, "udp_enabled": data["udp_enabled"], "timeline": timeline})
-        if not self._show_picture(c, "quality", png, "\n".join(caption), markup, msg):
-            self._show(c, "\n".join(lines), markup, msg)
 
     def show_sharing(self, c, uid, msg, page=0, note=""):
         lang = c["lang"]

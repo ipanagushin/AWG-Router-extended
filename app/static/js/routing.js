@@ -593,6 +593,7 @@ function poolStatus(u) {
   if (quality === "checking") return t("pool.checking");
   if (!u.health?.healthy || quality === "unreachable") return t("bal.down");
   if (quality === "slow" || quality === "lossy") return t("pool." + quality);
+  if (u.health?.condition) return t("pool." + u.health.condition);
   return t("ex.bal_clients", { n: u.bal_clients + u.group_clients });
 }
 function drawPoolStatus() {

@@ -381,12 +381,18 @@ test("editing updates the existing campaign and copying starts a fresh schedule"
     "#tg-cancel-link": {}
   });
   const job = {
-    id: "abc", text: "Notice", status: "active", accounts: ["alpha"], format: "plain", revision: "v1",
+    id: "abc",
+    text: "Notice",
+    status: "active",
+    accounts: ["alpha"],
+    format: "plain",
+    revision: "v1",
     schedule: { mode: "interval", every: 2, unit: "days", anchor: "2027-01-01T10:00" }
   };
   const requests = [];
   ui.api = async (method, path, body) => {
-    if (method === "GET") return path.endsWith("abc") ? job : { zone: "UTC", accounts: ["alpha"], startup: [], campaigns: [job] };
+    if (method === "GET")
+      return path.endsWith("abc") ? job : { zone: "UTC", accounts: ["alpha"], startup: [], campaigns: [job] };
     requests.push({ method, path, body });
   };
   ui.bindTelegramCampaigns();
@@ -409,4 +415,63 @@ test("editing updates the existing campaign and copying starts a fresh schedule"
   assert.equal(fields.unit.value, "days");
   assert.equal(submit.textContent, "tg.schedule_create");
   assert.equal(requests.length, 1);
+});
+
+test("exit badges reflect confirmed outcomes and hide host counters for groups", () => {
+  const ui = vm.createContext({
+    ResizeObserver: class {},
+    bind: {},
+    window: { addEventListener() {} },
+    groupAdmin: () => true,
+    esc: String,
+    fmtNum: String,
+    t: (key) => key
+  });
+  vm.runInContext(readFileSync(join(__dirname, "../app/static/js/overview.js"), "utf8"), ui);
+  const stable = { status: "stable", issues: ["udp", "endpoint"] };
+  assert.equal(ui.qualityTone(stable), "ok");
+  assert.equal(ui.qualityTone({ ...stable, condition: "checking" }), "idle");
+  assert.match(ui.qualityStateHtml(stable), /pool.available/);
+  assert.match(ui.qualityStateHtml({ ...stable, condition: "udp_unknown" }), /pool.udp_unknown/);
+  assert.match(ui.qualityStateHtml({ ...stable, condition: "loaded" }), /data-tone="loaded"/);
+  assert.match(ui.qualityStateHtml({ status: "slow" }), /pool.slow/);
+  const load = { cpu: 85, high: true, rx_pps: 18 };
+  assert.equal(ui.qualityLoad(load), "");
+  ui.groupAdmin = () => false;
+  assert.match(ui.qualityLoad(load), /<details.*[\s\S]*CPU 85%/);
+  assert.match(ui.qualityLoad({ baseline_ms: 50, threshold_ms: 150 }), /quality.baseline.*quality.threshold/);
+  ui.S = { node_health: { service: "ok", status: "ok" } };
+  const topology = ui.qualityTopology({ ...stable, transport: { state: "up" } }, "ok", "warn");
+  assert.doesNotMatch(topology, /quality.partial_reply/);
+  assert.match(ui.qualityTopology({ ...stable, issues: ["latency"] }, "warn", "ok"), /pool.slow/);
+});
+
+test("history uses the recorded threshold and keeps checks awaiting confirmation visible", () => {
+  const ui = vm.createContext({
+    ResizeObserver: class {},
+    bind: {},
+    window: { addEventListener() {} },
+    document: {},
+    groupAdmin: () => true,
+    esc: String,
+    fmtNum: String,
+    S: { exit_latency_threshold: 100 },
+    dateFmt: (options) => new Intl.DateTimeFormat("en", options),
+    $: () => null,
+    t: (key, vars) => key + (vars?.n ?? "")
+  });
+  vm.runInContext(readFileSync(join(__dirname, "../app/static/js/overview.js"), "utf8"), ui);
+  const body = {};
+  const render = (entry) => {
+    ui.qualityIntervalLog(body, [{ at: 100, ...entry }], "hour", 8, false);
+    return body.innerHTML;
+  };
+  assert.doesNotMatch(render({ state: 1, latency_ms: 130 }), /warn-text/);
+  assert.match(
+    render({ state: 2, latency_ms: 180, slow: true, sample: { threshold_ms: 150 } }),
+    /latency_over_limit150/
+  );
+  assert.match(render({ state: 0, sample: { condition: "checking" } }), /pool.checking/);
+  assert.equal(ui.availabilityDescription({ sample: { probe: { tls: [0, 2] } } }), "pool.checking");
+  assert.equal(ui.availabilityDescription({}), "quality.no_sample");
 });
